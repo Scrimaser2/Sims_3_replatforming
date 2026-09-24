@@ -1,0 +1,755 @@
+use super::*;
+
+pub const CURRENT_COMPACTED_SCHEMA_VERSION: u16 = 1;
+
+/// Archival snapshot containing meaningful state without continuation runtime queues.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CompactedSnapshot {
+    pub schema_version: u16,
+    pub simulation_version: String,
+    pub time: GameTime,
+    pub seed: SimulationSeed,
+    pub rng_draws: u64,
+    pub sims: Vec<CompactedSim>,
+    pub households: Vec<Household>,
+    pub objects: Vec<WorldObject>,
+    pub layout: HouseLayout,
+    pub sim_positions: BTreeMap<SimId, CellId>,
+    pub activities: BTreeMap<SimId, ActivityState>,
+    pub sim_lots: BTreeMap<SimId, LotId>,
+    #[serde(default)]
+    pub household_homes: BTreeMap<HouseholdId, LotId>,
+    #[serde(default)]
+    pub work_definitions: BTreeMap<WorkUnitId, WorkDefinition>,
+    #[serde(default)]
+    pub work_assignments: BTreeMap<SimId, CareerId>,
+    #[serde(default)]
+    pub work_schedules: BTreeMap<ScheduleId, WorkSchedule>,
+    #[serde(default)]
+    pub due_work: BTreeMap<Tick, BTreeSet<ScheduleId>>,
+    #[serde(default)]
+    pub applied_work_transitions: BTreeSet<WorkTransitionKey>,
+    #[serde(default, with = "replatform_simulation::serde_work_effects")]
+    pub work_effects: BTreeMap<WorkTransitionKey, WorkEffect>,
+    #[serde(default)]
+    pub economy: EconomicState,
+    #[serde(default)]
+    pub lifecycle: LifecycleState,
+    #[serde(default)]
+    pub genealogy: GenealogyState,
+    #[serde(default)]
+    pub population: PopulationState,
+    #[serde(default)]
+    pub autonomous_policy: replatform_simulation::AutonomousPolicyConfig,
+    #[serde(default)]
+    pub autonomous_policy_requests: Vec<replatform_simulation::AutonomousPolicyRequest>,
+    #[serde(default)]
+    pub autonomous_career: replatform_simulation::AutonomousCareerConfig,
+    #[serde(default)]
+    pub autonomous_birth: replatform_simulation::AutonomousBirthConfig,
+    #[serde(default)]
+    pub autonomous_mortality: replatform_simulation::AutonomousMortalityConfig,
+    #[serde(default)]
+    pub autonomous_birth_last: BTreeMap<RelationshipKey, Tick>,
+    #[serde(default)]
+    pub estate_decisions: BTreeMap<SimId, replatform_simulation::EstateDecision>,
+    pub traits: BTreeMap<SimId, Traits>,
+    pub relationships: BTreeMap<RelationshipKey, RelationshipState>,
+    #[serde(default)]
+    pub social_decay_last: BTreeMap<RelationshipKey, Tick>,
+    pub emotions: BTreeMap<SimId, Vec<EmotionState>>,
+    pub district: Option<DistrictLayout>,
+    pub historical: Vec<HistoricalSummary>,
+    pub significant_events: Vec<SignificantEvent>,
+}
+
+/// Stable meaningful state for one current Sim; actions are intentionally omitted.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CompactedSim {
+    pub id: SimId,
+    pub household: HouseholdId,
+    pub hunger: Motive,
+    #[serde(default = "replatform_simulation::default_social_need")]
+    pub social_need: Motive,
+    pub next_action_id: u64,
+}
+
+/// Domain-provided summary for a Sim that may no longer be in the active runtime set.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HistoricalSummary {
+    pub sim_id: SimId,
+    pub household: HouseholdId,
+    pub activity: ActivityLevel,
+    pub last_tick: Tick,
+}
+
+/// Explicitly retained gameplay event; this type is not inferred from `SimulationTrace`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SignificantEvent {
+    pub id: u64,
+    pub tick: Tick,
+    pub kind: String,
+    pub subjects: Vec<SimId>,
+    pub content_id: Option<ContentId>,
+}
+
+/// Policy controlling which explicitly supplied significant events are retained.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CompactionPolicy {
+    pub retain_significant_events: bool,
+}
+
+/// Errors raised while validating, encoding, decoding, or materializing a compacted artifact.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CompactionError {
+    InvalidEncoding(String),
+    UnsupportedVersion(u16),
+    IncompatibleSimulationVersion,
+    InvalidSnapshot(String),
+}
+
+/// Raw continuation and compacted encoded byte sizes for one compaction comparison.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CompactionSizeReport {
+    pub raw_bytes: usize,
+    pub compacted_bytes: usize,
+}
+
+/// Builds a canonical compacted candidate without mutating the source payload.
+pub fn compact(
+    payload: &SavePayload,
+    mut historical: Vec<HistoricalSummary>,
+    significant_events: Vec<SignificantEvent>,
+    policy: CompactionPolicy,
+) -> Result<CompactedSnapshot, CompactionError> {
+    validate(payload)
+        .map_err(|error| CompactionError::InvalidSnapshot(format!("source: {error:?}")))?;
+    let sim_ids = payload
+        .world
+        .sims
+        .iter()
+        .map(|sim| sim.id)
+        .collect::<BTreeSet<_>>();
+    historical.sort_by_key(|summary| (summary.sim_id, summary.last_tick));
+    let mut selected_events = if policy.retain_significant_events {
+        significant_events
+    } else {
+        Vec::new()
+    };
+    selected_events.sort_by_key(|event| event.id);
+    let snapshot = CompactedSnapshot {
+        schema_version: CURRENT_COMPACTED_SCHEMA_VERSION,
+        simulation_version: SIMULATION_VERSION.to_owned(),
+        time: payload.world.time,
+        seed: payload.context.seed,
+        rng_draws: payload.context.rng_draws,
+        sims: payload
+            .world
+            .sims
+            .iter()
+            .map(|sim| CompactedSim {
+                id: sim.id,
+                household: sim.household,
+                hunger: sim.hunger,
+                social_need: sim.social_need,
+                next_action_id: sim.next_action_id,
+            })
+            .collect(),
+        households: payload.world.households.clone(),
+        objects: payload.world.objects.clone(),
+        layout: payload.world.layout.clone(),
+        sim_positions: payload.world.sim_positions.clone(),
+        activities: payload.context.activities.clone(),
+        sim_lots: payload.context.sim_lots.clone(),
+        household_homes: payload.context.household_homes.clone(),
+        work_definitions: payload.context.work_definitions.clone(),
+        work_assignments: payload.context.work_assignments.clone(),
+        work_schedules: payload.context.work_schedules.clone(),
+        due_work: payload.context.due_work.clone(),
+        applied_work_transitions: payload.context.applied_work_transitions.clone(),
+        work_effects: payload.context.work_effects.clone(),
+        economy: payload.context.economy.clone(),
+        lifecycle: payload.context.lifecycle.clone(),
+        genealogy: payload.context.genealogy.clone(),
+        population: payload.context.population.clone(),
+        autonomous_policy: payload.context.autonomous_policy.clone(),
+        autonomous_policy_requests: payload.context.autonomous_policy_requests.clone(),
+        autonomous_career: payload.context.autonomous_career.clone(),
+        autonomous_birth: payload.context.autonomous_birth.clone(),
+        autonomous_mortality: payload.context.autonomous_mortality.clone(),
+        autonomous_birth_last: payload.context.autonomous_birth_last.clone(),
+        estate_decisions: payload.context.estate_decisions.clone(),
+        traits: payload.context.traits.clone(),
+        relationships: payload.context.relationships.clone(),
+        social_decay_last: payload.context.social_decay_last.clone(),
+        emotions: payload.context.emotions.clone(),
+        district: payload.district.clone(),
+        historical,
+        significant_events: selected_events,
+    };
+    validate_compacted(&snapshot, &sim_ids)?;
+    Ok(snapshot)
+}
+
+/// Encodes a validated compacted snapshot with schema, simulation version, and checksum metadata.
+pub fn encode_compacted(snapshot: &CompactedSnapshot) -> Result<Vec<u8>, CompactionError> {
+    let sim_ids = snapshot.sims.iter().map(|sim| sim.id).collect();
+    validate_compacted(snapshot, &sim_ids)?;
+    let payload = serde_json::to_vec(snapshot)
+        .map_err(|error| CompactionError::InvalidEncoding(error.to_string()))?;
+    let envelope = (
+        snapshot.schema_version,
+        snapshot.simulation_version.as_str(),
+        checksum(&payload),
+        snapshot,
+    );
+    serde_json::to_vec(&envelope)
+        .map_err(|error| CompactionError::InvalidEncoding(error.to_string()))
+}
+
+/// Decodes and validates a compacted artifact before returning it to callers.
+pub fn decode_compacted(bytes: &[u8]) -> Result<CompactedSnapshot, CompactionError> {
+    let envelope_value: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|error| CompactionError::InvalidEncoding(error.to_string()))?;
+    let (version, simulation_version, expected_checksum, snapshot): (
+        u16,
+        String,
+        u64,
+        CompactedSnapshot,
+    ) = serde_json::from_slice(bytes)
+        .map_err(|error| CompactionError::InvalidEncoding(error.to_string()))?;
+    if version != CURRENT_COMPACTED_SCHEMA_VERSION {
+        return Err(CompactionError::UnsupportedVersion(version));
+    }
+    if snapshot.schema_version != version {
+        return Err(CompactionError::InvalidSnapshot(
+            "envelope and snapshot versions differ".to_owned(),
+        ));
+    }
+    if simulation_version != SIMULATION_VERSION || snapshot.simulation_version != SIMULATION_VERSION
+    {
+        return Err(CompactionError::IncompatibleSimulationVersion);
+    }
+    let payload = serde_json::to_vec(&snapshot)
+        .map_err(|error| CompactionError::InvalidEncoding(error.to_string()))?;
+    let current_checksum = checksum(&payload);
+    let snapshot_value = envelope_value
+        .get(3)
+        .ok_or_else(|| CompactionError::InvalidEncoding("missing snapshot".to_owned()))?;
+    let legacy_checksum = checksum_without_autonomous_policy(snapshot_value)
+        .map_err(CompactionError::InvalidEncoding)?;
+    if current_checksum != expected_checksum
+        && (has_autonomous_policy_fields(snapshot_value) || legacy_checksum != expected_checksum)
+    {
+        return Err(CompactionError::InvalidSnapshot(
+            "compacted checksum mismatch".to_owned(),
+        ));
+    }
+    let sim_ids = snapshot.sims.iter().map(|sim| sim.id).collect();
+    validate_compacted(&snapshot, &sim_ids)?;
+    Ok(snapshot)
+}
+
+fn checksum_without_autonomous_policy(value: &serde_json::Value) -> Result<u64, String> {
+    let mut snapshot = value.clone();
+    if let Some(snapshot) = snapshot.as_object_mut() {
+        snapshot.remove("autonomous_policy");
+        snapshot.remove("autonomous_policy_requests");
+    }
+    serde_json::to_vec(&snapshot)
+        .map(|bytes| checksum(&bytes))
+        .map_err(|error| error.to_string())
+}
+
+fn has_autonomous_policy_fields(value: &serde_json::Value) -> bool {
+    value.as_object().is_some_and(|snapshot| {
+        snapshot.contains_key("autonomous_policy")
+            || snapshot.contains_key("autonomous_policy_requests")
+            || snapshot.get("autonomous_birth").is_some_and(|birth| {
+                serde_json::to_value(replatform_simulation::AutonomousBirthConfig::default())
+                    .map_or(true, |default| *birth != default)
+            })
+            || snapshot.get("autonomous_mortality").is_some_and(|mortality| {
+                serde_json::to_value(replatform_simulation::AutonomousMortalityConfig::default())
+                    .map_or(true, |default| *mortality != default)
+            })
+            || snapshot
+                .get("autonomous_birth_last")
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|births| !births.is_empty())
+    })
+}
+
+/// Rebuilds a valid continuation payload with empty transient runtime structures.
+pub fn materialize_compacted(snapshot: &CompactedSnapshot) -> Result<SavePayload, CompactionError> {
+    let sim_ids = snapshot.sims.iter().map(|sim| sim.id).collect();
+    validate_compacted(snapshot, &sim_ids)?;
+    let payload = SavePayload {
+        world: WorldState {
+            time: snapshot.time,
+            sims: snapshot
+                .sims
+                .iter()
+                .map(|sim| Sim {
+                    id: sim.id,
+                    household: sim.household,
+                    hunger: sim.hunger,
+                    social_need: sim.social_need,
+                    actions: VecDeque::new(),
+                    next_action_id: sim.next_action_id,
+                })
+                .collect(),
+            households: snapshot.households.clone(),
+            objects: snapshot.objects.clone(),
+            layout: snapshot.layout.clone(),
+            sim_positions: snapshot.sim_positions.clone(),
+            movements: BTreeMap::new(),
+        },
+        context: SimulationContextSnapshot {
+            version: snapshot.simulation_version.clone(),
+            seed: snapshot.seed,
+            rng_draws: snapshot.rng_draws,
+            activities: snapshot.activities.clone(),
+            due_activities: BTreeMap::new(),
+            background_events: BTreeMap::new(),
+            sim_lots: snapshot.sim_lots.clone(),
+            household_homes: snapshot.household_homes.clone(),
+            work_definitions: snapshot.work_definitions.clone(),
+            work_assignments: snapshot.work_assignments.clone(),
+            work_schedules: snapshot.work_schedules.clone(),
+            due_work: snapshot.due_work.clone(),
+            applied_work_transitions: snapshot.applied_work_transitions.clone(),
+            work_effects: snapshot.work_effects.clone(),
+            economy: snapshot.economy.clone(),
+            lifecycle: snapshot.lifecycle.clone(),
+            genealogy: snapshot.genealogy.clone(),
+            population: snapshot.population.clone(),
+            traits: snapshot.traits.clone(),
+            relationships: snapshot.relationships.clone(),
+            social_decay_last: snapshot.social_decay_last.clone(),
+            emotions: snapshot.emotions.clone(),
+            applied_interactions: BTreeSet::new(),
+            applied_interaction_order: VecDeque::new(),
+            autonomous_policy: snapshot.autonomous_policy.clone(),
+            autonomous_policy_requests: snapshot.autonomous_policy_requests.clone(),
+            autonomous_career: snapshot.autonomous_career.clone(),
+            autonomous_birth: snapshot.autonomous_birth.clone(),
+            autonomous_mortality: snapshot.autonomous_mortality.clone(),
+            autonomous_birth_last: snapshot.autonomous_birth_last.clone(),
+            estate_decisions: snapshot.estate_decisions.clone(),
+        },
+        district: snapshot.district.clone(),
+        streaming: None,
+    };
+    validate(&payload)
+        .map_err(|error| CompactionError::InvalidSnapshot(format!("materialized: {error:?}")))?;
+    Ok(payload)
+}
+
+/// Measures the existing continuation encoding against the compacted encoding.
+pub fn compaction_size_report(
+    payload: &SavePayload,
+    snapshot: &CompactedSnapshot,
+) -> Result<CompactionSizeReport, CompactionError> {
+    let raw_bytes = encode(payload.clone())
+        .map_err(|error| CompactionError::InvalidSnapshot(format!("source: {error:?}")))?
+        .len();
+    Ok(CompactionSizeReport {
+        raw_bytes,
+        compacted_bytes: encode_compacted(snapshot)?.len(),
+    })
+}
+
+fn validate_compacted(
+    snapshot: &CompactedSnapshot,
+    sim_ids: &BTreeSet<SimId>,
+) -> Result<(), CompactionError> {
+    if snapshot.schema_version != CURRENT_COMPACTED_SCHEMA_VERSION {
+        return Err(CompactionError::UnsupportedVersion(snapshot.schema_version));
+    }
+    if snapshot.simulation_version != SIMULATION_VERSION {
+        return Err(CompactionError::IncompatibleSimulationVersion);
+    }
+    if snapshot.autonomous_policy_requests.len()
+        > replatform_simulation::AUTONOMOUS_POLICY_REQUEST_CAPACITY
+    {
+        return Err(CompactionError::InvalidSnapshot(
+            "autonomous policy request queue exceeds capacity".to_owned(),
+        ));
+    }
+    if snapshot.autonomous_birth_last.len() > replatform_simulation::AUTONOMOUS_BIRTH_PAIR_CAPACITY
+    {
+        return Err(CompactionError::InvalidSnapshot(
+            "autonomous birth cooldown ledger exceeds capacity".to_owned(),
+        ));
+    }
+    if snapshot.estate_decisions.len() > replatform_simulation::ESTATE_DECISION_CAPACITY {
+        return Err(CompactionError::InvalidSnapshot(
+            "estate decision state exceeds capacity".to_owned(),
+        ));
+    }
+    for (deceased, decision) in &snapshot.estate_decisions {
+        if deceased != &decision.deceased
+            || !matches!(
+                decision.disposition,
+                replatform_simulation::EstateDisposition::RetainHouseholdAssets
+                    | replatform_simulation::EstateDisposition::RetainEmptyHousehold
+            )
+            || sim_ids.contains(deceased)
+            || snapshot
+                .lifecycle
+                .records
+                .get(deceased)
+                .is_none_or(|record| record.death_tick.is_none())
+            || !snapshot
+                .households
+                .iter()
+                .any(|household| household.id == decision.household)
+        {
+            return Err(CompactionError::InvalidSnapshot(
+                "invalid estate decision identity or household".to_owned(),
+            ));
+        }
+        match decision.disposition {
+            replatform_simulation::EstateDisposition::RetainHouseholdAssets => {
+                let Some(beneficiary) = decision.beneficiary else {
+                    return Err(CompactionError::InvalidSnapshot(
+                        "estate decision is missing a beneficiary".to_owned(),
+                    ));
+                };
+                if beneficiary == *deceased
+                    || !sim_ids.contains(&beneficiary)
+                    || snapshot
+                        .sims
+                        .iter()
+                        .find(|sim| sim.id == beneficiary)
+                        .is_none_or(|sim| sim.household != decision.household)
+                {
+                    return Err(CompactionError::InvalidSnapshot(
+                        "invalid estate decision beneficiary".to_owned(),
+                    ));
+                }
+            }
+            replatform_simulation::EstateDisposition::RetainEmptyHousehold => {
+                let has_active_member = snapshot
+                    .sims
+                    .iter()
+                    .any(|sim| sim.household == decision.household);
+                let has_economy_reference =
+                    snapshot.economy.accounts.contains_key(&decision.household)
+                        || snapshot
+                            .economy
+                            .ownership
+                            .values()
+                            .any(|owner| *owner == decision.household);
+                if decision.beneficiary.is_some() || has_active_member || has_economy_reference {
+                    return Err(CompactionError::InvalidSnapshot(
+                        "invalid empty-household estate decision".to_owned(),
+                    ));
+                }
+            }
+            _ => unreachable!("rejected dispositions are handled above"),
+        }
+    }
+    if snapshot
+        .sims
+        .iter()
+        .map(|sim| sim.id)
+        .collect::<BTreeSet<_>>()
+        .len()
+        != snapshot.sims.len()
+    {
+        return Err(CompactionError::InvalidSnapshot(
+            "duplicate compacted Sim id".to_owned(),
+        ));
+    }
+    if !snapshot.sims.windows(2).all(|sims| sims[0].id < sims[1].id) {
+        return Err(CompactionError::InvalidSnapshot(
+            "compacted Sims are not in canonical SimId order".to_owned(),
+        ));
+    }
+    let known_birth_ids = sim_ids
+        .iter()
+        .copied()
+        .chain(snapshot.lifecycle.records.keys().copied())
+        .collect::<BTreeSet<_>>();
+    if snapshot.autonomous_birth_last.iter().any(|(pair, tick)| {
+        !known_birth_ids.contains(&pair.0)
+            || !known_birth_ids.contains(&pair.1)
+            || *tick > snapshot.time.tick
+    }) {
+        return Err(CompactionError::InvalidSnapshot(
+            "autonomous birth cooldown ledger has invalid endpoint or tick".to_owned(),
+        ));
+    }
+    let mut economy_context = SimulationContext::new(snapshot.seed);
+    economy_context.economy = snapshot.economy.clone();
+    economy_context.lifecycle = snapshot.lifecycle.clone();
+    economy_context.genealogy = snapshot.genealogy.clone();
+    economy_context.population = snapshot.population.clone();
+    economy_context.autonomous_policy = snapshot.autonomous_policy.clone();
+    economy_context.autonomous_policy_requests = snapshot.autonomous_policy_requests.clone();
+    economy_context.autonomous_career = snapshot.autonomous_career.clone();
+    economy_context.autonomous_birth = snapshot.autonomous_birth.clone();
+    economy_context.autonomous_mortality = snapshot.autonomous_mortality.clone();
+    economy_context.autonomous_birth_last = snapshot.autonomous_birth_last.clone();
+    economy_context.estate_decisions = snapshot.estate_decisions.clone();
+    economy_context.work_definitions = snapshot.work_definitions.clone();
+    economy_context.work_schedules = snapshot.work_schedules.clone();
+    economy_context.applied_work_transitions = snapshot.applied_work_transitions.clone();
+    economy_context.relationships = snapshot.relationships.clone();
+    let population_world = WorldState {
+        time: snapshot.time,
+        sims: snapshot
+            .sims
+            .iter()
+            .map(|sim| Sim {
+                id: sim.id,
+                household: sim.household,
+                hunger: sim.hunger,
+                social_need: sim.social_need,
+                actions: VecDeque::new(),
+                next_action_id: sim.next_action_id,
+            })
+            .collect(),
+        households: snapshot.households.clone(),
+        objects: snapshot.objects.clone(),
+        layout: snapshot.layout.clone(),
+        sim_positions: snapshot.sim_positions.clone(),
+        movements: BTreeMap::new(),
+    };
+    let known_lots = snapshot
+        .district
+        .as_ref()
+        .map(|district| district.lots.keys().copied().collect::<BTreeSet<_>>());
+    if replatform_simulation::validate_population_with_known_lots(
+        &population_world,
+        &economy_context,
+        known_lots.as_ref(),
+    )
+    .is_err()
+    {
+        return Err(CompactionError::InvalidSnapshot(
+            "invalid compacted population state".to_owned(),
+        ));
+    }
+    if replatform_simulation::validate_economy_state(
+        &WorldState {
+            time: snapshot.time,
+            sims: snapshot
+                .sims
+                .iter()
+                .map(|sim| Sim {
+                    id: sim.id,
+                    household: sim.household,
+                    hunger: sim.hunger,
+                    social_need: sim.social_need,
+                    actions: VecDeque::new(),
+                    next_action_id: sim.next_action_id,
+                })
+                .collect(),
+            households: snapshot.households.clone(),
+            objects: snapshot.objects.clone(),
+            layout: snapshot.layout.clone(),
+            sim_positions: snapshot.sim_positions.clone(),
+            movements: BTreeMap::new(),
+        },
+        &economy_context,
+    )
+    .is_err()
+    {
+        return Err(CompactionError::InvalidSnapshot(
+            "invalid compacted economy state".to_owned(),
+        ));
+    }
+    if replatform_simulation::validate_lifecycle_state(
+        &WorldState {
+            time: snapshot.time,
+            sims: snapshot
+                .sims
+                .iter()
+                .map(|sim| Sim {
+                    id: sim.id,
+                    household: sim.household,
+                    hunger: sim.hunger,
+                    social_need: sim.social_need,
+                    actions: VecDeque::new(),
+                    next_action_id: sim.next_action_id,
+                })
+                .collect(),
+            households: snapshot.households.clone(),
+            objects: snapshot.objects.clone(),
+            layout: snapshot.layout.clone(),
+            sim_positions: snapshot.sim_positions.clone(),
+            movements: BTreeMap::new(),
+        },
+        &economy_context,
+    )
+    .is_err()
+    {
+        return Err(CompactionError::InvalidSnapshot(
+            "invalid compacted lifecycle state".to_owned(),
+        ));
+    }
+    if replatform_simulation::validate_genealogy_state(
+        &WorldState {
+            time: snapshot.time,
+            sims: snapshot
+                .sims
+                .iter()
+                .map(|sim| Sim {
+                    id: sim.id,
+                    household: sim.household,
+                    hunger: sim.hunger,
+                    social_need: sim.social_need,
+                    actions: VecDeque::new(),
+                    next_action_id: sim.next_action_id,
+                })
+                .collect(),
+            households: snapshot.households.clone(),
+            objects: snapshot.objects.clone(),
+            layout: snapshot.layout.clone(),
+            sim_positions: snapshot.sim_positions.clone(),
+            movements: BTreeMap::new(),
+        },
+        &economy_context,
+    )
+    .is_err()
+    {
+        return Err(CompactionError::InvalidSnapshot(
+            "invalid compacted genealogy state".to_owned(),
+        ));
+    }
+    if snapshot
+        .work_assignments
+        .keys()
+        .any(|id| !sim_ids.contains(id))
+        || snapshot
+            .work_schedules
+            .values()
+            .any(|schedule| !sim_ids.contains(&schedule.sim_id))
+    {
+        return Err(CompactionError::InvalidSnapshot(
+            "compacted work state references unknown Sim".to_owned(),
+        ));
+    }
+    if snapshot
+        .work_definitions
+        .iter()
+        .any(|(work_unit_id, definition)| *work_unit_id != definition.work_unit_id)
+        || snapshot
+            .work_schedules
+            .iter()
+            .any(|(schedule_id, schedule)| *schedule_id != schedule.id)
+        || snapshot
+            .due_work
+            .values()
+            .flatten()
+            .any(|schedule_id| !snapshot.work_schedules.contains_key(schedule_id))
+        || snapshot
+            .applied_work_transitions
+            .iter()
+            .any(|key| !snapshot.work_schedules.contains_key(&key.schedule_id))
+        || snapshot
+            .work_effects
+            .keys()
+            .any(|key| !snapshot.applied_work_transitions.contains(key))
+        || snapshot
+            .work_effects
+            .iter()
+            .any(|(key, effect)| !replatform_simulation::work_effect_matches(*key, *effect))
+    {
+        return Err(CompactionError::InvalidSnapshot(
+            "invalid compacted work identity or effect reference".to_owned(),
+        ));
+    }
+    let household_ids = snapshot
+        .households
+        .iter()
+        .map(|household| household.id)
+        .collect::<BTreeSet<_>>();
+    if household_ids.len() != snapshot.households.len()
+        || snapshot
+            .sims
+            .iter()
+            .any(|sim| !household_ids.contains(&sim.household))
+        || snapshot
+            .household_homes
+            .keys()
+            .any(|household_id| !household_ids.contains(household_id))
+    {
+        return Err(CompactionError::InvalidSnapshot(
+            "invalid compacted household reference".to_owned(),
+        ));
+    }
+    if let Some(district) = &snapshot.district {
+        if snapshot
+            .household_homes
+            .values()
+            .any(|lot_id| !district.lots.contains_key(lot_id))
+        {
+            return Err(CompactionError::InvalidSnapshot(
+                "compacted household home references unknown lot".to_owned(),
+            ));
+        }
+    }
+    if snapshot
+        .sim_positions
+        .keys()
+        .any(|id| !sim_ids.contains(id))
+        || snapshot.activities.keys().any(|id| !sim_ids.contains(id))
+        || snapshot.sim_lots.keys().any(|id| !sim_ids.contains(id))
+        || snapshot.traits.keys().any(|id| !sim_ids.contains(id))
+        || snapshot.emotions.keys().any(|id| !sim_ids.contains(id))
+    {
+        return Err(CompactionError::InvalidSnapshot(
+            "compacted state references unknown Sim".to_owned(),
+        ));
+    }
+    if snapshot
+        .relationships
+        .keys()
+        .any(|key| key.0 >= key.1 || !sim_ids.contains(&key.0) || !sim_ids.contains(&key.1))
+    {
+        return Err(CompactionError::InvalidSnapshot(
+            "invalid compacted relationship reference".to_owned(),
+        ));
+    }
+    replatform_simulation::validate_social_components(
+        snapshot.time.tick,
+        sim_ids,
+        &snapshot.relationships,
+        &snapshot.social_decay_last,
+        &BTreeSet::new(),
+        &VecDeque::new(),
+    )
+    .map_err(|error| CompactionError::InvalidSnapshot(error.to_owned()))?;
+    let historical_sim_ids = snapshot
+        .historical
+        .iter()
+        .map(|summary| summary.sim_id)
+        .collect::<BTreeSet<_>>();
+    if historical_sim_ids.len() != snapshot.historical.len() {
+        return Err(CompactionError::InvalidSnapshot(
+            "historical summary has a duplicate Sim id".to_owned(),
+        ));
+    }
+    let known_sim_ids = sim_ids
+        .union(&historical_sim_ids)
+        .copied()
+        .collect::<BTreeSet<_>>();
+    if snapshot
+        .significant_events
+        .windows(2)
+        .any(|events| events[0].id >= events[1].id)
+        || snapshot.significant_events.iter().any(|event| {
+            event.kind.trim().is_empty()
+                || event.subjects.iter().any(|id| !known_sim_ids.contains(id))
+        })
+    {
+        return Err(CompactionError::InvalidSnapshot(
+            "invalid significant event policy output".to_owned(),
+        ));
+    }
+    Ok(())
+}

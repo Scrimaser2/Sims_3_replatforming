@@ -1,0 +1,33 @@
+[package]
+name = "replatform-app"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "replatform-headless"
+path = "src/bin/headless.rs"
+
+[[bin]]
+name = "replatform-performance"
+path = "src/bin/performance.rs"
+
+[[bin]]
+name = "replatform-durable-storage-crash"
+path = "src/bin/durable_storage_crash.rs"
+
+[[bin]]
+name = "replatform"
+path = "src/bin/presentation.rs"
+
+[dependencies]
+replatform-autonomy = { path = "../autonomy" }
+replatform-navigation = { path = "../navigation" }
+replatform-persistence = { path = "../persistence", features = ["durable-storage-crash-harness"] }
+replatform-presentation = { path = "../presentation" }
+replatform-simulation = { path = "../simulation" }
+replatform-world = { path = "../world" }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde.workspace = true
