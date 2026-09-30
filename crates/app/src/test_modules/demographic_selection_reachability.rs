@@ -213,7 +213,17 @@ fn local_target_stages_identify_the_first_missing_candidate_condition() {
     assert!(eligible
         .population_actors_with_unbusy_target
         .contains(&actor));
-    assert_eq!(eligible.population_eligible_edges.len(), 1);
+    assert_eq!(eligible.population_eligible_edges.len(), 2);
+    assert!(eligible
+        .population_eligible_edges
+        .contains(&(actor, target)));
+    assert!(eligible
+        .population_eligible_edges
+        .contains(&(target, actor)));
+    assert_eq!(eligible.population_eligible_pairs.len(), 1);
+    assert!(eligible
+        .population_eligible_pairs
+        .contains(&(actor.min(target), actor.max(target))));
 
     context.sim_lots.remove(&target);
     let no_shared_lot = observe_local_target_stages(&world, &context);
@@ -305,9 +315,9 @@ fn actor_only_social_need_filter_does_not_remove_target_candidate() {
 
     assert!(report.population_actor_ids.contains(&actor));
     assert!(!report.population_actor_ids.contains(&target));
-    assert!(report
-        .population_eligible_edges
-        .contains(&(actor.min(target), actor.max(target))));
+    assert!(report.population_eligible_edges.contains(&(actor, target)));
+    assert_eq!(report.population_eligible_edges.len(), 1);
+    assert_eq!(report.population_eligible_pairs.len(), 1);
 }
 
 #[test]
@@ -322,7 +332,8 @@ fn reachability_aggregation_deduplicates_actor_and_edge_identities_across_checkp
     let twice = reachability_profile(73, 1, &evidence);
 
     assert_eq!(once.unique_actors_with_same_lot_target, 2);
-    assert_eq!(once.unique_eligible_local_edges, 1);
+    assert_eq!(once.unique_eligible_local_edges, 2);
+    assert_eq!(once.unique_eligible_local_pairs, 1);
     assert_eq!(
         twice.unique_actors_with_same_lot_target,
         once.unique_actors_with_same_lot_target
@@ -330,6 +341,10 @@ fn reachability_aggregation_deduplicates_actor_and_edge_identities_across_checkp
     assert_eq!(
         twice.unique_eligible_local_edges,
         once.unique_eligible_local_edges
+    );
+    assert_eq!(
+        twice.unique_eligible_local_pairs,
+        once.unique_eligible_local_pairs
     );
 }
 
@@ -354,6 +369,7 @@ fn characterization_report_keeps_reachability_repeatable_and_continuable() {
     );
     assert_eq!(profile.seed, 42);
     assert_eq!(profile.years, 1);
+    assert!(profile.unique_eligible_local_pairs <= profile.unique_eligible_local_edges);
     assert!(
         profile.unique_eligible_actors_in_population >= profile.unique_eligible_actors_in_prefix
     );
