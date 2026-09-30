@@ -2,7 +2,7 @@
 id: TASK-073
 title: "Ordinary Demographic Local-Target Availability"
 status: in_progress
-current_step: impl
+current_step: test
 step_status: completed
 updated: 2026-09-30
 ---
@@ -66,7 +66,7 @@ TASK-073 определена как bounded diagnosis нулевой local-targ
 | --- | --- | --- | --- | --- |
 | spec | - [x] | completed | 2026-09-30 | Проверены TASK-072 result, relationship local-target predicates и dirty baseline; зафиксированы bounded diagnostic contract, scope, acceptance и residual unknowns. Product code/tests/runtime не изменялись/не запускались. Следующий переход требует отдельного явного подтверждения. |
 | impl | - [x] | completed | 2026-09-30 | Observer теперь использует полный candidate set для target-кандидатов и отдельный actor-eligible set, с дедуплицированными actor identities по стадиям same-lot/position/stationary/live-policy/activity/not-busy и canonical eligible edge identities. Headless/API report получил эти counters; production policy не менялась. `cargo fmt --all`, повторный `cargo fmt --all -- --check`, `cargo check -p replatform-app --bin replatform-headless` и `git diff --check` прошли; тесты не менялись и не запускались. Ожидается отдельный переход к `test`. |
-| test | - [ ] | pending | - | Ожидается явное подтверждение перехода. |
+| test | - [x] | completed | 2026-09-30 | `cargo fmt --all -- --check` прошёл. `cargo test -p replatform-app demographic_selection_reachability --lib -- --test-threads=1`: 6/6 passed; regressions проверяют no-shared-lot, missing-position, movement, lifecycle/live-policy, inactive, busy, actor-only social-need vs target candidate, identity de-duplication и staged-count monotonicity. `cargo run -q -p replatform-app --bin replatform-headless -- --demographic-characterization` завершился успешно: 9 profiles, repeated/continuation equal, invariants=0; во всех profiles unique actors with same-lot candidate=500, positioned=0, все дальнейшие stages/eligible edges=0. Это bounded ordinary-workload evidence: first missing predicate stage — target world-position availability; production-wide causality не заявляется. `git diff --check` прошёл. Ожидается явный переход к `review`. |
 | review | - [ ] | pending | - | Ожидается явное подтверждение перехода. |
 | quality | - [ ] | pending | - | Ожидается явное подтверждение перехода. |
 | docs | - [ ] | pending | - | Ожидается явное подтверждение перехода. |

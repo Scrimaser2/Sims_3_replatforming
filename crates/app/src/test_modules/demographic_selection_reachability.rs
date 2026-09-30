@@ -143,6 +143,196 @@ fn reachability_counts_all_eligible_targets_when_selector_prefers_prefix_target(
     )));
 }
 
+fn local_target_stage_fixture() -> (
+    replatform_simulation::WorldState,
+    replatform_simulation::SimulationContext,
+    replatform_simulation::SimId,
+    replatform_simulation::SimId,
+) {
+    let manifest = DistrictMilestoneManifest {
+        schema_version: crate::MILESTONE_SCHEMA_VERSION,
+        seed: 73,
+        sims: 10,
+        households: 2,
+        years: 1,
+        checkpoint_count: 1,
+    };
+    let (mut world, mut context, _, _) = crate::build_milestone_fixture(manifest).unwrap();
+    for sim in &mut world.sims {
+        sim.social_need = Motive::new(0.2, 0.0, world.time);
+        world
+            .sim_positions
+            .insert(sim.id, replatform_simulation::CellId(0));
+    }
+    let actor = world.sims[0].id;
+    let target = world.sims[1].id;
+    context.sim_lots.clear();
+    context
+        .sim_lots
+        .insert(actor, replatform_simulation::LotId(1));
+    context
+        .sim_lots
+        .insert(target, replatform_simulation::LotId(1));
+    (world, context, actor, target)
+}
+
+fn observe_local_target_stages(
+    world: &replatform_simulation::WorldState,
+    context: &replatform_simulation::SimulationContext,
+) -> crate::relationship_policy::RelationshipSelectionReachability {
+    crate::relationship_policy::relationship_selection_reachability(
+        world,
+        context,
+        RELATIONSHIP_CHARACTERIZATION_PREFIX,
+    )
+}
+
+#[test]
+fn local_target_stages_identify_the_first_missing_candidate_condition() {
+    use replatform_simulation::{
+        Action, ActionId, ActionKind, ActivityLevel, ActivityState, LifeStage, SimLifecycle, Tick,
+    };
+
+    let (mut world, mut context, actor, target) = local_target_stage_fixture();
+    let eligible = observe_local_target_stages(&world, &context);
+    assert!(eligible
+        .population_actors_with_same_lot_target
+        .contains(&actor));
+    assert!(eligible
+        .population_actors_with_positioned_target
+        .contains(&actor));
+    assert!(eligible
+        .population_actors_with_stationary_target
+        .contains(&actor));
+    assert!(eligible
+        .population_actors_with_live_policy_target
+        .contains(&actor));
+    assert!(eligible
+        .population_actors_with_socially_active_target
+        .contains(&actor));
+    assert!(eligible
+        .population_actors_with_unbusy_target
+        .contains(&actor));
+    assert_eq!(eligible.population_eligible_edges.len(), 1);
+
+    context.sim_lots.remove(&target);
+    let no_shared_lot = observe_local_target_stages(&world, &context);
+    assert!(!no_shared_lot
+        .population_actors_with_same_lot_target
+        .contains(&actor));
+
+    context
+        .sim_lots
+        .insert(target, replatform_simulation::LotId(1));
+    world.sim_positions.remove(&target);
+    let no_position = observe_local_target_stages(&world, &context);
+    assert!(no_position
+        .population_actors_with_same_lot_target
+        .contains(&actor));
+    assert!(!no_position
+        .population_actors_with_positioned_target
+        .contains(&actor));
+
+    world
+        .sim_positions
+        .insert(target, replatform_simulation::CellId(0));
+    world.movements.insert(
+        target,
+        replatform_simulation::MovementState {
+            route: vec![],
+            next_step: 0,
+        },
+    );
+    let moving = observe_local_target_stages(&world, &context);
+    assert!(moving
+        .population_actors_with_positioned_target
+        .contains(&actor));
+    assert!(!moving
+        .population_actors_with_stationary_target
+        .contains(&actor));
+
+    world.movements.remove(&target);
+    context.lifecycle.records.insert(
+        target,
+        SimLifecycle {
+            birth_tick: Tick(0),
+            stage: LifeStage::Newborn,
+            death_tick: None,
+            death_cause: None,
+        },
+    );
+    let not_live_policy_eligible = observe_local_target_stages(&world, &context);
+    assert!(not_live_policy_eligible
+        .population_actors_with_stationary_target
+        .contains(&actor));
+    assert!(!not_live_policy_eligible
+        .population_actors_with_live_policy_target
+        .contains(&actor));
+    context.lifecycle.records.remove(&target);
+
+    context.activities.insert(
+        target,
+        ActivityState {
+            level: ActivityLevel::Background,
+            next_due_tick: None,
+        },
+    );
+    let inactive = observe_local_target_stages(&world, &context);
+    assert!(inactive
+        .population_actors_with_live_policy_target
+        .contains(&actor));
+    assert!(!inactive
+        .population_actors_with_socially_active_target
+        .contains(&actor));
+    context.activities.remove(&target);
+
+    world.sims[1]
+        .actions
+        .push_back(Action::new(ActionId(1), ActionKind::UseObject, 1));
+    let busy = observe_local_target_stages(&world, &context);
+    assert!(busy
+        .population_actors_with_socially_active_target
+        .contains(&actor));
+    assert!(!busy.population_actors_with_unbusy_target.contains(&actor));
+}
+
+#[test]
+fn actor_only_social_need_filter_does_not_remove_target_candidate() {
+    let (mut world, context, actor, target) = local_target_stage_fixture();
+    world.sims[1].social_need = Motive::new(1.0, 0.0, world.time);
+
+    let report = observe_local_target_stages(&world, &context);
+
+    assert!(report.population_actor_ids.contains(&actor));
+    assert!(!report.population_actor_ids.contains(&target));
+    assert!(report
+        .population_eligible_edges
+        .contains(&(actor.min(target), actor.max(target))));
+}
+
+#[test]
+fn reachability_aggregation_deduplicates_actor_and_edge_identities_across_checkpoints() {
+    let (world, context, _, _) = local_target_stage_fixture();
+    let observation = observe_local_target_stages(&world, &context);
+    let mut evidence = DemographicSelectionReachabilityEvidence::default();
+
+    evidence.record(observation.clone());
+    let once = reachability_profile(73, 1, &evidence);
+    evidence.record(observation);
+    let twice = reachability_profile(73, 1, &evidence);
+
+    assert_eq!(once.unique_actors_with_same_lot_target, 2);
+    assert_eq!(once.unique_eligible_local_edges, 1);
+    assert_eq!(
+        twice.unique_actors_with_same_lot_target,
+        once.unique_actors_with_same_lot_target
+    );
+    assert_eq!(
+        twice.unique_eligible_local_edges,
+        once.unique_eligible_local_edges
+    );
+}
+
 #[test]
 fn characterization_report_keeps_reachability_repeatable_and_continuable() {
     let manifest = DemographicCharacterizationManifest {
@@ -182,6 +372,29 @@ fn characterization_report_keeps_reachability_repeatable_and_continuable() {
     assert!(
         profile.unique_local_pairs_with_outside_prefix_endpoint
             <= profile.unique_local_pairs_in_population
+    );
+    assert!(
+        profile.unique_actors_with_same_lot_target >= profile.unique_actors_with_positioned_target
+    );
+    assert!(
+        profile.unique_actors_with_positioned_target
+            >= profile.unique_actors_with_stationary_target
+    );
+    assert!(
+        profile.unique_actors_with_stationary_target
+            >= profile.unique_actors_with_live_policy_target
+    );
+    assert!(
+        profile.unique_actors_with_live_policy_target
+            >= profile.unique_actors_with_socially_active_target
+    );
+    assert!(
+        profile.unique_actors_with_socially_active_target
+            >= profile.unique_actors_with_unbusy_target
+    );
+    assert_eq!(
+        profile.unique_actors_with_unbusy_target,
+        profile.unique_actors_with_local_target_in_population
     );
 
     let expanded = &diagnostics.expanded_prefix_profiles[0];
