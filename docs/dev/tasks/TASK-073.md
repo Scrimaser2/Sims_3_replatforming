@@ -2,7 +2,7 @@
 id: TASK-073
 title: "Ordinary Demographic Local-Target Availability"
 status: in_progress
-current_step: test
+current_step: review
 step_status: completed
 updated: 2026-09-30
 ---
@@ -69,6 +69,7 @@ TASK-073 определена как bounded diagnosis нулевой local-targ
 | test (previous candidate) | - [x] | completed | 2026-09-30 | На HEAD `0924cc7` focused 6/6 и ordinary characterization smoke прошли с repeat/continuation equality и 0 invariants. Эти результаты сохраняются как исторические, но report edge/pair split из corrective impl ими не проверен; требуется отдельный repeat-test transition. |
 | review (previous candidate) | - [x] | completed | 2026-09-30 | Read-only review candidate: base `8cb77fae81c2936492e075e9cfef36240d97ad97`, HEAD `0924cc747bbeb2bebb6827d1c5893264e25e7bf8`; source/test diff SHA-256 `5f7757dd42f0fd84c19b3bb33bfde4445de57379e13cd4b03147fe7afd6a3ae6`, task contract SHA-256 `9102d8580e7f90bbc3445fa459b41297ff6627a6edee68001e029be7fbcc13f4`. Finding: report stores canonicalized actor-target edges only, so reciprocal directed eligibility collapses into one and cannot satisfy the separate edge/pair contract; CHANGES REQUESTED, no fixes made. Исправление возвращено к impl с явного подтверждения пользователя. |
 | test (corrective) | - [x] | completed | 2026-09-30 | `cargo fmt --all -- --check` passed. `cargo test -p replatform-app demographic_selection_reachability --lib -- --test-threads=1`: 6/6 passed. Positive reciprocal fixture asserts 2 directed edges/1 canonical pair; one-way fixture asserts 1/1; repeated observation dedup preserves both counters. Ordinary smoke `cargo run -q -p replatform-app --bin replatform-headless -- --demographic-characterization` passed: 9 profiles, repeated_equal=true, continuation_equal=true, invariants=0; every profile emitted `unique_eligible_local_edges=0`, `unique_eligible_local_pairs=0` and stages same-lot=500, positioned=0. Это bounded workload output only; production-wide frequency/causality не заявляется. `git diff --check` passed. Следующий переход к `review` требует отдельного явного подтверждения. |
+| review (corrective) | - [x] | completed | 2026-09-30 | Независимый blind review двумя субагентами `gpt-6-luna high` (reviewer и critic), затем взаимный cross-critique. Оба начальных verdict и оба финальных verdict: `APPROVED`; спорных findings не осталось. Повторная привязка непосредственно перед verdict совпала: base `0924cc747bbeb2bebb6827d1c5893264e25e7bf8`, HEAD `b998daf2adc0a8c733f44479edaea0ef7d1aee5e`, source/test diff SHA-256 `ef7e90259b5dab7857f66e8bdcf3c78fa58df915c7cbf3c4783b035488d79df6`, task target-contract SHA-256 `3d30090d7c7104c149544779adc4e8f79ef8fb5d4f88ba2904d38111f4321644`. Предыдущий finding закрыт: directed edge identities и canonical pair identities независимо собираются, дедуплицируются и выводятся; reciprocal и one-way fixtures различают counts; repeat/continuation включает reachability. Production selection/policy path не менялся. Reviewer agents не редактировали файлы и не запускали tests. Следующий переход к `quality` требует отдельного явного подтверждения. |
 | quality | - [ ] | pending | - | Ожидается явное подтверждение перехода. |
 | docs | - [ ] | pending | - | Ожидается явное подтверждение перехода. |
 | done | - [ ] | pending | - | Ожидается явное подтверждение перехода. |
