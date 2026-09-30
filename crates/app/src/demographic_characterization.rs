@@ -380,7 +380,10 @@ pub struct DemographicSelectionReachabilityProfile {
     pub unique_actors_with_live_policy_target: usize,
     pub unique_actors_with_socially_active_target: usize,
     pub unique_actors_with_unbusy_target: usize,
+    /// Unique directed (actor, target) links observed across checkpoints.
     pub unique_eligible_local_edges: usize,
+    /// Unique canonical dyads with at least one eligible directed link.
+    pub unique_eligible_local_pairs: usize,
 }
 
 pub fn run_demographic_characterization(
@@ -531,6 +534,7 @@ fn reachability_profile(
             .len(),
         unique_actors_with_unbusy_target: evidence.actors_with_unbusy_target.len(),
         unique_eligible_local_edges: evidence.eligible_edges.len(),
+        unique_eligible_local_pairs: evidence.eligible_pairs.len(),
     }
 }
 
@@ -582,6 +586,7 @@ struct DemographicSelectionReachabilityEvidence {
     actors_with_socially_active_target: BTreeSet<replatform_simulation::SimId>,
     actors_with_unbusy_target: BTreeSet<replatform_simulation::SimId>,
     eligible_edges: BTreeSet<(replatform_simulation::SimId, replatform_simulation::SimId)>,
+    eligible_pairs: BTreeSet<(replatform_simulation::SimId, replatform_simulation::SimId)>,
 }
 
 impl DemographicSelectionReachabilityEvidence {
@@ -621,6 +626,8 @@ impl DemographicSelectionReachabilityEvidence {
             .extend(observation.population_actors_with_unbusy_target);
         self.eligible_edges
             .extend(observation.population_eligible_edges);
+        self.eligible_pairs
+            .extend(observation.population_eligible_pairs);
     }
 }
 

@@ -94,7 +94,10 @@ pub(crate) struct RelationshipSelectionReachability {
     pub population_actors_with_live_policy_target: BTreeSet<SimId>,
     pub population_actors_with_socially_active_target: BTreeSet<SimId>,
     pub population_actors_with_unbusy_target: BTreeSet<SimId>,
+    /// Directed (actor, target) reachability edges after all target predicates pass.
     pub population_eligible_edges: BTreeSet<(SimId, SimId)>,
+    /// Undirected canonical pairs with at least one eligible actor-to-target edge.
+    pub population_eligible_pairs: BTreeSet<(SimId, SimId)>,
 }
 
 /// Measures the policy's deterministic local-target predicate without dispatching interactions.
@@ -262,11 +265,14 @@ fn collect_local_target_stages(
             continue;
         }
         result.population_actors_with_unbusy_target.insert(actor_id);
-        result.population_eligible_edges.extend(
-            candidates
-                .into_iter()
-                .map(|target_id| (actor_id.min(target_id), actor_id.max(target_id))),
-        );
+        for target_id in candidates {
+            result
+                .population_eligible_edges
+                .insert((actor_id, target_id));
+            result
+                .population_eligible_pairs
+                .insert((actor_id.min(target_id), actor_id.max(target_id)));
+        }
     }
 }
 
