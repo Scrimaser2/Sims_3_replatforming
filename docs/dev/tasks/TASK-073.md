@@ -1,0 +1,73 @@
+---
+id: TASK-073
+title: "Ordinary Demographic Local-Target Availability"
+status: in_progress
+current_step: impl
+step_status: completed
+updated: 2026-09-30
+---
+
+# Цель
+
+Установить, почему обычная bounded demographic characterization не находит eligible local targets даже при full-population candidate execution. Разделить вклад co-location/topology и остальных local-target eligibility predicates, не меняя production social policy.
+
+# Основание и зависимости
+
+TASK-072 завершена. В одинаковых девяти ordinary profiles prefix и full-population diagnostic execution дали ноль local targets/pairs/starts/completions; full-population pass посетил 4,990 кандидатов на profile, а reachability observer сообщил 488 eligible actors outside prefix. Следовательно, расширение candidate set само по себе не локализовало отсутствие пар. Это bounded workload observation, не вывод о production-wide population.
+
+# Проверенное текущее поведение
+
+- `crates/app/src/relationship_policy.rs::eligible_local_targets` выбирает target только если он не actor, live-policy eligible, socially active, разделяет с actor `LotId`, присутствует в `world.sim_positions`, не имеет active movement и не busy (`Queued`/`Running` action). Actor pass дополнительно требует live-policy eligibility, social activity, social need ниже `SOCIAL_NEED_INTENT_THRESHOLD` и отсутствие busy action.
+- `relationship_selection_reachability` в том же модуле повторно использует local-target iterator и измеряет prefix и full-population sets без dispatch/mutation. `crates/app/src/demographic_characterization.rs` агрегирует unique eligible actors/targets, selected targets/pairs и ordinary funnel outcomes.
+- TASK-072 quality evidence: ordinary characterization — 9 profiles, repeated/continuation equality true, invariants 0; prefix visits 80, expanded visits 4,990/profile, eligible outside actors 488/profile, local targets/pairs/starts/completions 0. Это исторически записанный результат; в рамках TASK-073 runtime повторно не запускался.
+- До начала TASK-073 `git status --short` показывал pre-existing modified files `crates/app/src/bin/headless.rs`, `crates/app/src/demographic_characterization.rs`, `crates/app/src/lib.rs`, `crates/app/src/relationship_policy.rs`, `crates/app/src/test_modules/demographic_characterization.rs`, `docs/PROJECT_MAP.md`; untracked `.DS_Store`, `.idea/`, `crates/app/src/demographic_funnel_fixture.rs`, `crates/app/src/test_modules/demographic_funnel.rs`, `crates/app/src/test_modules/demographic_positive_cohort.rs`, `crates/app/src/test_modules/demographic_selection_reachability.rs`, `docs/dev/roadmap.md`, `docs/dev/tasks/TASK-072.md`, `target/`. Они сохранены и не приписываются TASK-073.
+
+# Целевой контракт
+
+- На том же deterministic ordinary workload измерить candidate population и local-target predicate по явным стадиям: actor eligible; target shares lot; target has world position; target has no active movement; target is eligible/socially active/not busy; итоговая unique actor-target edge и canonical pair.
+- Учитывать уникальные SimId и пары отдельно от repeated checkpoint visits; для исключений определить детерминированный precedence либо multi-reason counters, чтобы категории не создавали ложную сумму без пояснения.
+- Сохранить одинаковые seed, horizon, population, checkpoints и setup между сравниваемыми report paths. Не вводить новую policy или изменять commit/dispatch behavior.
+- Если source observations не позволяют различить причины или связать их с нулём пар, сохранить вывод `Unresolved` и назвать недостающие данные.
+- Отчёт остаётся opt-in diagnostic evidence и не утверждает production frequency, demographic realism или причинность вне bounded workload.
+
+# Scope
+
+- In scope: task-local аудит distribution/availability наблюдений для local target predicates в app-owned ordinary characterization; спецификация минимального additive diagnostic report, если существующих aggregate недостаточно; identity/time provenance и deterministic repeat/continuation criteria.
+- Out of scope: production selection policy, relationship/social eligibility rules, scheduler, cross-lot navigation, household/family/birth behavior, default workload, persistence/save schema, GUI, production-wide causality и broad refactor.
+
+# Критерии приемки
+
+- Наблюдения объясняют eligibility stages и unique actor-target reachability, включая co-location и положение/движение, на одной зафиксированной bounded workload-конфигурации.
+- Повторные checkpoint visits не выдаются за distinct actors/targets/edges; детерминированные отчёты имеют repeat и continuation сравнение.
+- Нулевые либо положительные observations интерпретируются только в пределах измеренного workload и не подменяют TASK-070 positive fixture.
+- Production policy, default runtime semantics и persistence/serialized contracts не меняются.
+- Данный spec основан на проверенных predicate implementations и TASK-072 evidence; на spec product code, tests и runtime не меняются. Следующие workflow stages требуют отдельных явных подтверждений.
+
+# План проверки
+
+- Impl после явного подтверждения: минимальный additive/opt-in observer на app characterization boundary, с явными denominators, уникальными identity sets и не меняющими policy predicate owners.
+- Test после отдельного подтверждения: focused predicates на различение no-shared-lot, missing-position, movement/busy/inactive/need exclusion и positive local edge; aggregate uniqueness, deterministic repeat/continuation и report serialization/CLI surface если затронут.
+- Review/quality/docs выполнять только после отдельных подтверждений; quality следовать актуальному repository workflow и фиксировать точные команды.
+
+# Решения и открытые вопросы
+
+- Рабочее предположение для `task-073 spec`: следующий ограниченный диагностический шаг после TASK-072 — объяснить отсутствие local eligible edges внутри обычного workload, а не менять social behavior.
+- Нужно на impl определить, доступны ли необходимые per-Sim observations из текущих characterization checkpoints без сохранения избыточного персонального/дублирующего state; предпочтителен агрегированный report с устойчивыми reason counters и отдельными unique identities лишь там, где нужны linkage assertions.
+- Multi-reason versus exclusive first-failure counters — engineering detail для impl: report обязан документировать denominator и overlap semantics.
+- Этот task-level architectural choice локален и обратим; ADR не требуется. Владельцы остаются `app::relationship_policy` для selection predicates и `app::demographic_characterization` для bounded report; canonical policy/state owners не меняются.
+
+# Вывод spec
+
+TASK-073 определена как bounded diagnosis нулевой local-target reachability после того, как TASK-072 сравнила prefix с full-population candidate execution без обнаружения targets. Source подтверждает, что local edge требует одновременного выполнения same-lot, position, movement, liveness/activity, social-need и busy predicates; имеющиеся aggregate результаты не показывают, какая из них объясняет отсутствие пары. Spec требует разделить эти stages в ordinary characterization, сохраняя уникальные identities, deterministic provenance, `Unresolved` при недостатке evidence и неизменность production policy. Изменены только локальные task/roadmap/project-map документы; runtime, tests и product code не запускались/не менялись. Следующий переход к `impl` требует отдельного явного подтверждения.
+
+## Журнал этапов
+
+| Этап | Готово | Состояние | Дата | Результат / основание |
+| --- | --- | --- | --- | --- |
+| spec | - [x] | completed | 2026-09-30 | Проверены TASK-072 result, relationship local-target predicates и dirty baseline; зафиксированы bounded diagnostic contract, scope, acceptance и residual unknowns. Product code/tests/runtime не изменялись/не запускались. Следующий переход требует отдельного явного подтверждения. |
+| impl | - [x] | completed | 2026-09-30 | Observer теперь использует полный candidate set для target-кандидатов и отдельный actor-eligible set, с дедуплицированными actor identities по стадиям same-lot/position/stationary/live-policy/activity/not-busy и canonical eligible edge identities. Headless/API report получил эти counters; production policy не менялась. `cargo fmt --all`, повторный `cargo fmt --all -- --check`, `cargo check -p replatform-app --bin replatform-headless` и `git diff --check` прошли; тесты не менялись и не запускались. Ожидается отдельный переход к `test`. |
+| test | - [ ] | pending | - | Ожидается явное подтверждение перехода. |
+| review | - [ ] | pending | - | Ожидается явное подтверждение перехода. |
+| quality | - [ ] | pending | - | Ожидается явное подтверждение перехода. |
+| docs | - [ ] | pending | - | Ожидается явное подтверждение перехода. |
+| done | - [ ] | pending | - | Ожидается явное подтверждение перехода. |

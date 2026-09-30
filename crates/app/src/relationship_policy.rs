@@ -75,6 +75,202 @@ pub struct RelationshipSelectionDiagnostics {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+/// Read-only comparison of local relationship reachability at two candidate-prefix sizes.
+pub(crate) struct RelationshipSelectionReachability {
+    pub prefix_sim_ids: BTreeSet<SimId>,
+    pub prefix_actor_ids: BTreeSet<SimId>,
+    pub prefix_actors_with_local_target: BTreeSet<SimId>,
+    pub prefix_eligible_target_ids: BTreeSet<SimId>,
+    pub prefix_selected_target_ids: BTreeSet<SimId>,
+    pub prefix_pairs: BTreeSet<(SimId, SimId)>,
+    pub population_actor_ids: BTreeSet<SimId>,
+    pub population_actors_with_local_target: BTreeSet<SimId>,
+    pub population_eligible_target_ids: BTreeSet<SimId>,
+    pub population_selected_target_ids: BTreeSet<SimId>,
+    pub population_pairs: BTreeSet<(SimId, SimId)>,
+    pub population_actors_with_same_lot_target: BTreeSet<SimId>,
+    pub population_actors_with_positioned_target: BTreeSet<SimId>,
+    pub population_actors_with_stationary_target: BTreeSet<SimId>,
+    pub population_actors_with_live_policy_target: BTreeSet<SimId>,
+    pub population_actors_with_socially_active_target: BTreeSet<SimId>,
+    pub population_actors_with_unbusy_target: BTreeSet<SimId>,
+    pub population_eligible_edges: BTreeSet<(SimId, SimId)>,
+}
+
+/// Measures the policy's deterministic local-target predicate without dispatching interactions.
+///
+/// The ordinary set uses the supplied prefix limit. The comparison set considers the whole world.
+pub(crate) fn relationship_selection_reachability(
+    world: &WorldState,
+    context: &SimulationContext,
+    prefix_limit: usize,
+) -> RelationshipSelectionReachability {
+    if !has_canonical_sim_order(world) {
+        return RelationshipSelectionReachability::default();
+    }
+    let busy_ids = world
+        .sims
+        .iter()
+        .filter(|sim| {
+            sim.actions.front().is_some_and(|action| {
+                matches!(action.status, ActionStatus::Queued | ActionStatus::Running)
+            })
+        })
+        .map(|sim| sim.id)
+        .collect::<BTreeSet<_>>();
+    let eligible_ids = world
+        .sims
+        .iter()
+        .filter(|sim| {
+            replatform_simulation::is_live_policy_eligible(world, context, sim.id)
+                && is_socially_active(context, sim.id)
+                && sim.social_need.value_at(world.time) < SOCIAL_NEED_INTENT_THRESHOLD
+                && !busy_ids.contains(&sim.id)
+        })
+        .map(|sim| sim.id)
+        .collect::<Vec<_>>();
+    let prefix_len = prefix_limit.min(world.sims.len());
+    let prefix_ids = world
+        .sims
+        .iter()
+        .take(prefix_len)
+        .map(|sim| sim.id)
+        .collect::<BTreeSet<_>>();
+    let prefix_actors = eligible_ids
+        .iter()
+        .copied()
+        .filter(|id| prefix_ids.contains(id))
+        .collect::<Vec<_>>();
+    let population_actors = eligible_ids;
+    let prefix_targets = world
+        .sims
+        .iter()
+        .take(prefix_len)
+        .map(|sim| sim.id)
+        .collect::<Vec<_>>();
+    let population_targets = world.sims.iter().map(|sim| sim.id).collect::<Vec<_>>();
+    let mut result = RelationshipSelectionReachability {
+        prefix_sim_ids: prefix_ids,
+        prefix_actor_ids: prefix_actors.iter().copied().collect(),
+        population_actor_ids: population_actors.iter().copied().collect(),
+        ..RelationshipSelectionReachability::default()
+    };
+    for (
+        actor_ids,
+        candidate_ids,
+        actors_with_target,
+        eligible_target_ids,
+        selected_target_ids,
+        pairs,
+    ) in [
+        (
+            prefix_actors.as_slice(),
+            prefix_targets.as_slice(),
+            &mut result.prefix_actors_with_local_target,
+            &mut result.prefix_eligible_target_ids,
+            &mut result.prefix_selected_target_ids,
+            &mut result.prefix_pairs,
+        ),
+        (
+            population_actors.as_slice(),
+            population_targets.as_slice(),
+            &mut result.population_actors_with_local_target,
+            &mut result.population_eligible_target_ids,
+            &mut result.population_selected_target_ids,
+            &mut result.population_pairs,
+        ),
+    ] {
+        for actor_id in actor_ids.iter().copied() {
+            let local_targets =
+                eligible_local_targets(world, context, actor_id, candidate_ids, &busy_ids)
+                    .collect::<Vec<_>>();
+            eligible_target_ids.extend(local_targets.iter().copied());
+            if let Some(target_id) = local_targets.into_iter().min() {
+                actors_with_target.insert(actor_id);
+                selected_target_ids.insert(target_id);
+                pairs.insert((actor_id.min(target_id), actor_id.max(target_id)));
+            }
+        }
+    }
+    collect_local_target_stages(
+        world,
+        context,
+        &population_actors,
+        &population_targets,
+        &busy_ids,
+        &mut result,
+    );
+    result
+}
+
+fn collect_local_target_stages(
+    world: &WorldState,
+    context: &SimulationContext,
+    actors: &[SimId],
+    targets: &[SimId],
+    busy_ids: &BTreeSet<SimId>,
+    result: &mut RelationshipSelectionReachability,
+) {
+    for actor_id in actors.iter().copied() {
+        let actor_lot = context.sim_lots.get(&actor_id).copied();
+        let mut candidates = targets
+            .iter()
+            .copied()
+            .filter(|target_id| *target_id != actor_id)
+            .filter(|target_id| {
+                actor_lot.is_some_and(|lot| context.sim_lots.get(target_id) == Some(&lot))
+            })
+            .collect::<Vec<_>>();
+        if candidates.is_empty() {
+            continue;
+        }
+        result
+            .population_actors_with_same_lot_target
+            .insert(actor_id);
+        candidates.retain(|target_id| world.sim_positions.contains_key(target_id));
+        if candidates.is_empty() {
+            continue;
+        }
+        result
+            .population_actors_with_positioned_target
+            .insert(actor_id);
+        candidates.retain(|target_id| !world.movements.contains_key(target_id));
+        if candidates.is_empty() {
+            continue;
+        }
+        result
+            .population_actors_with_stationary_target
+            .insert(actor_id);
+        candidates.retain(|target_id| {
+            replatform_simulation::is_live_policy_eligible(world, context, *target_id)
+        });
+        if candidates.is_empty() {
+            continue;
+        }
+        result
+            .population_actors_with_live_policy_target
+            .insert(actor_id);
+        candidates.retain(|target_id| is_socially_active(context, *target_id));
+        if candidates.is_empty() {
+            continue;
+        }
+        result
+            .population_actors_with_socially_active_target
+            .insert(actor_id);
+        candidates.retain(|target_id| !busy_ids.contains(target_id));
+        if candidates.is_empty() {
+            continue;
+        }
+        result.population_actors_with_unbusy_target.insert(actor_id);
+        result.population_eligible_edges.extend(
+            candidates
+                .into_iter()
+                .map(|target_id| (actor_id.min(target_id), actor_id.max(target_id))),
+        );
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 /// Bounded observations for dispatch and the coordinator result from one policy pass.
 pub struct RelationshipDispatchDiagnostics {
     pub attempted: usize,
@@ -406,20 +602,31 @@ fn select_local_target(
     candidate_ids: &[SimId],
     busy_ids: &BTreeSet<SimId>,
 ) -> Option<SimId> {
-    let actor_lot = context.sim_lots.get(&actor_id)?;
+    eligible_local_targets(world, context, actor_id, candidate_ids, busy_ids).min()
+}
+
+fn eligible_local_targets<'a>(
+    world: &'a WorldState,
+    context: &'a SimulationContext,
+    actor_id: SimId,
+    candidate_ids: &'a [SimId],
+    busy_ids: &'a BTreeSet<SimId>,
+) -> impl Iterator<Item = SimId> + 'a {
+    let actor_lot = context.sim_lots.get(&actor_id).copied();
     candidate_ids
         .iter()
         .copied()
-        .filter(|candidate_id| *candidate_id != actor_id)
+        .filter(move |candidate_id| *candidate_id != actor_id)
         .filter(|candidate_id| {
             replatform_simulation::is_live_policy_eligible(world, context, *candidate_id)
         })
         .filter(|candidate_id| is_socially_active(context, *candidate_id))
-        .filter(|candidate_id| context.sim_lots.get(candidate_id) == Some(actor_lot))
+        .filter(move |candidate_id| {
+            actor_lot.is_some_and(|lot| context.sim_lots.get(candidate_id) == Some(&lot))
+        })
         .filter(|candidate_id| world.sim_positions.contains_key(candidate_id))
         .filter(|candidate_id| !world.movements.contains_key(candidate_id))
         .filter(|candidate_id| !busy_ids.contains(candidate_id))
-        .min()
 }
 
 fn is_socially_active(context: &SimulationContext, sim_id: SimId) -> bool {

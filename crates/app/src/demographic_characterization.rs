@@ -15,6 +15,13 @@ use replatform_simulation::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+#[path = "test_modules/demographic_funnel.rs"]
+mod demographic_funnel_tests;
+#[cfg(test)]
+#[path = "test_modules/demographic_selection_reachability.rs"]
+mod demographic_selection_reachability_tests;
+
 pub const DEMOGRAPHIC_CHARACTERIZATION_SCHEMA_VERSION: u16 = 1;
 pub const DEMOGRAPHIC_CHARACTERIZATION_MAX_SEEDS: usize = 4;
 pub const DEMOGRAPHIC_CHARACTERIZATION_MAX_HORIZONS: usize = 3;
@@ -65,7 +72,14 @@ pub struct DemographicHorizonReport {
     pub relationship_interactions: u64,
     pub relationship_qualified: u64,
     pub family_decisions: u64,
+    pub family_policy_requests: u64,
+    pub family_policy_queued: u64,
+    pub family_policy_already_present: u64,
+    pub family_policy_rejected: u64,
+    pub family_policy_outcomes: Vec<DemographicFamilyPolicyOutcome>,
+    /// Positive completed interactions divided by completed dyadic interactions.
     pub relationship_rate_bps: Option<u64>,
+    /// Unavailable until family request and owner outcomes share a defined cohort denominator.
     pub family_formation_rate_bps: Option<u64>,
     pub family_formation_attempts: u64,
     pub family_formation_queued: u64,
@@ -92,9 +106,37 @@ pub struct DemographicHorizonReport {
     pub runtime_born_adults: u64,
     pub runtime_born_policy_participants: u64,
     pub runtime_g2_births: u64,
+    pub funnel: DemographicFunnelEvidence,
+    /// Earliest causal stage without an observation in this bounded profile.
+    pub first_missing_causal_stage: &'static str,
     pub generational_status: &'static str,
     pub estate_disposition_distribution: Vec<(&'static str, u64)>,
     pub bottleneck_candidates: Vec<DemographicBottleneckObservation>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+/// Identity-linked outcomes observed inside one seed × horizon profile.
+pub struct DemographicFunnelEvidence {
+    pub positive_interaction_ids: u64,
+    pub positive_interactions_with_family_decision: u64,
+    pub positive_interactions_with_queued_household_join: u64,
+    pub positive_interactions_with_applied_household_join: u64,
+    pub positive_interactions_with_failed_household_join: u64,
+    pub positive_interactions_with_already_present_family_policy: u64,
+    pub positive_interactions_with_rejected_family_policy: u64,
+    pub runtime_born_policy_participant_ids: u64,
+    pub runtime_born_participants_with_subsequent_birth: u64,
+    pub subsequent_births_from_runtime_born_participants: u64,
+    pub runtime_born_participants_with_subsequent_g2_birth: u64,
+    pub subsequent_g2_births_from_runtime_born_participants: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DemographicFamilyPolicyOutcome {
+    pub pair: (replatform_simulation::SimId, replatform_simulation::SimId),
+    pub interaction_id: Option<replatform_simulation::InteractionId>,
+    pub population_event_id: Option<replatform_simulation::PopulationEventId>,
+    pub outcome: crate::AutonomousFamilyFormationProvenanceOutcome,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -288,6 +330,57 @@ pub struct DemographicSelectionProfile {
 pub struct DemographicCharacterizationDiagnostics {
     pub characterization: DemographicCharacterizationReport,
     pub selection_profiles: Vec<DemographicSelectionProfile>,
+    pub selection_reachability_profiles: Vec<DemographicSelectionReachabilityProfile>,
+    pub expanded_prefix_profiles: Vec<DemographicExpandedPrefixProfile>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+/// Full-population policy execution from the same deterministic workload setup.
+pub struct DemographicExpandedPrefixProfile {
+    pub seed: u64,
+    pub years: u64,
+    pub candidate_scope: &'static str,
+    pub profile: DemographicHorizonReport,
+    pub selection: DemographicRelationshipSelection,
+    pub reachability: DemographicSelectionReachabilityProfile,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+/// Per-profile target availability and policy-selected reachability for two candidate scopes.
+pub struct DemographicSelectionReachabilityProfile {
+    pub seed: u64,
+    pub years: u64,
+    pub ordinary_prefix_limit: usize,
+    pub unique_eligible_actors_in_prefix: usize,
+    pub unique_actors_with_local_target_in_prefix: usize,
+    /// Unique local target Sims eligible for at least one actor within the ordinary candidate set.
+    pub unique_eligible_targets_in_prefix: usize,
+    /// Unique target Sims actually chosen by the deterministic selector for prefix actors.
+    pub unique_selected_targets_in_prefix: usize,
+    /// Unique canonical pairs selected by prefix actors.
+    pub unique_local_pairs_in_prefix: usize,
+    pub unique_eligible_actors_in_population: usize,
+    pub unique_eligible_actors_outside_prefix: usize,
+    pub unique_actors_with_local_target_outside_prefix: usize,
+    pub unique_actors_with_local_target_in_population: usize,
+    /// Unique local target Sims eligible for at least one actor with full-population candidates.
+    pub unique_eligible_targets_in_population: usize,
+    /// Eligible target identities outside the ordinary prefix, regardless of selector choice.
+    pub unique_eligible_targets_outside_prefix: usize,
+    /// Unique target Sims actually chosen by the deterministic selector with full-population candidates.
+    pub unique_selected_targets_in_population: usize,
+    /// Selected target identities outside the ordinary prefix.
+    pub unique_selected_targets_outside_prefix: usize,
+    /// Unique canonical pairs selected by full-population candidate evaluation.
+    pub unique_local_pairs_in_population: usize,
+    pub unique_local_pairs_with_outside_prefix_endpoint: usize,
+    pub unique_actors_with_same_lot_target: usize,
+    pub unique_actors_with_positioned_target: usize,
+    pub unique_actors_with_stationary_target: usize,
+    pub unique_actors_with_live_policy_target: usize,
+    pub unique_actors_with_socially_active_target: usize,
+    pub unique_actors_with_unbusy_target: usize,
+    pub unique_eligible_local_edges: usize,
 }
 
 pub fn run_demographic_characterization(
@@ -302,23 +395,67 @@ pub fn run_demographic_characterization_with_diagnostics(
     validate_manifest(&manifest)?;
     let mut profiles = Vec::new();
     let mut selection_profiles = Vec::new();
+    let mut selection_reachability_profiles = Vec::new();
+    let mut expanded_prefix_profiles = Vec::new();
     let mut repeated_equal = true;
     let mut continuation_equal = true;
     for seed in &manifest.seeds {
         for years in &manifest.horizons_years {
-            let first = run_profile(&manifest, *seed, *years, false)?;
-            let repeat = run_profile(&manifest, *seed, *years, false)?;
-            let continued = run_profile(&manifest, *seed, *years, true)?;
+            let first = run_profile(
+                &manifest,
+                *seed,
+                *years,
+                false,
+                RELATIONSHIP_CHARACTERIZATION_PREFIX,
+            )?;
+            let repeat = run_profile(
+                &manifest,
+                *seed,
+                *years,
+                false,
+                RELATIONSHIP_CHARACTERIZATION_PREFIX,
+            )?;
+            let continued = run_profile(
+                &manifest,
+                *seed,
+                *years,
+                true,
+                RELATIONSHIP_CHARACTERIZATION_PREFIX,
+            )?;
             repeated_equal &= first == repeat;
             let profile_continuation_equal = first.world == continued.world
                 && semantic_context_equal(&first.context, &continued.context)
                 && first.report == continued.report
-                && first.relationship_selection == continued.relationship_selection;
+                && first.relationship_selection == continued.relationship_selection
+                && first.reachability == continued.reachability;
             continuation_equal &= profile_continuation_equal;
+            let expanded_first = run_profile(&manifest, *seed, *years, false, usize::MAX)?;
+            let expanded_repeat = run_profile(&manifest, *seed, *years, false, usize::MAX)?;
+            let expanded_continued = run_profile(&manifest, *seed, *years, true, usize::MAX)?;
+            repeated_equal &= expanded_first == expanded_repeat;
+            continuation_equal &= expanded_first.world == expanded_continued.world
+                && semantic_context_equal(&expanded_first.context, &expanded_continued.context)
+                && expanded_first.report == expanded_continued.report
+                && expanded_first.relationship_selection
+                    == expanded_continued.relationship_selection
+                && expanded_first.reachability == expanded_continued.reachability;
             selection_profiles.push(DemographicSelectionProfile {
                 seed: *seed,
                 years: *years,
                 selection: first.relationship_selection,
+            });
+            selection_reachability_profiles.push(reachability_profile(
+                *seed,
+                *years,
+                &first.reachability,
+            ));
+            expanded_prefix_profiles.push(DemographicExpandedPrefixProfile {
+                seed: *seed,
+                years: *years,
+                candidate_scope: "full_current_population",
+                profile: expanded_first.report,
+                selection: expanded_first.relationship_selection,
+                reachability: reachability_profile(*seed, *years, &expanded_first.reachability),
             });
             profiles.push(first.report);
         }
@@ -336,8 +473,68 @@ pub fn run_demographic_characterization_with_diagnostics(
             invariant_violations,
         },
         selection_profiles,
+        selection_reachability_profiles,
+        expanded_prefix_profiles,
     })
 }
+
+fn reachability_profile(
+    seed: u64,
+    years: u64,
+    evidence: &DemographicSelectionReachabilityEvidence,
+) -> DemographicSelectionReachabilityProfile {
+    DemographicSelectionReachabilityProfile {
+        seed,
+        years,
+        ordinary_prefix_limit: RELATIONSHIP_CHARACTERIZATION_PREFIX,
+        unique_eligible_actors_in_prefix: evidence.prefix_actor_ids.len(),
+        unique_actors_with_local_target_in_prefix: evidence.prefix_actors_with_local_target.len(),
+        unique_eligible_targets_in_prefix: evidence.prefix_eligible_target_ids.len(),
+        unique_selected_targets_in_prefix: evidence.prefix_selected_target_ids.len(),
+        unique_local_pairs_in_prefix: evidence.prefix_pairs.len(),
+        unique_eligible_actors_in_population: evidence.population_actor_ids.len(),
+        unique_eligible_actors_outside_prefix: evidence
+            .population_actor_ids
+            .difference(&evidence.prefix_sim_ids)
+            .count(),
+        unique_actors_with_local_target_outside_prefix: evidence
+            .population_actors_with_local_target
+            .difference(&evidence.prefix_sim_ids)
+            .count(),
+        unique_actors_with_local_target_in_population: evidence
+            .population_actors_with_local_target
+            .len(),
+        unique_eligible_targets_in_population: evidence.population_eligible_target_ids.len(),
+        unique_eligible_targets_outside_prefix: evidence
+            .population_eligible_target_ids
+            .difference(&evidence.prefix_sim_ids)
+            .count(),
+        unique_selected_targets_in_population: evidence.population_selected_target_ids.len(),
+        unique_selected_targets_outside_prefix: evidence
+            .population_selected_target_ids
+            .difference(&evidence.prefix_sim_ids)
+            .count(),
+        unique_local_pairs_in_population: evidence.population_pairs.len(),
+        unique_local_pairs_with_outside_prefix_endpoint: evidence
+            .population_pairs
+            .iter()
+            .filter(|(left, right)| {
+                !evidence.prefix_sim_ids.contains(left) || !evidence.prefix_sim_ids.contains(right)
+            })
+            .count(),
+        unique_actors_with_same_lot_target: evidence.actors_with_same_lot_target.len(),
+        unique_actors_with_positioned_target: evidence.actors_with_positioned_target.len(),
+        unique_actors_with_stationary_target: evidence.actors_with_stationary_target.len(),
+        unique_actors_with_live_policy_target: evidence.actors_with_live_policy_target.len(),
+        unique_actors_with_socially_active_target: evidence
+            .actors_with_socially_active_target
+            .len(),
+        unique_actors_with_unbusy_target: evidence.actors_with_unbusy_target.len(),
+        unique_eligible_local_edges: evidence.eligible_edges.len(),
+    }
+}
+
+const RELATIONSHIP_CHARACTERIZATION_PREFIX: usize = 8;
 
 fn semantic_context_equal(
     expected: &SimulationContextSnapshot,
@@ -362,6 +559,69 @@ struct ProfileState {
     context: SimulationContextSnapshot,
     report: DemographicHorizonReport,
     relationship_selection: DemographicRelationshipSelection,
+    reachability: DemographicSelectionReachabilityEvidence,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct DemographicSelectionReachabilityEvidence {
+    prefix_sim_ids: BTreeSet<replatform_simulation::SimId>,
+    prefix_actor_ids: BTreeSet<replatform_simulation::SimId>,
+    prefix_actors_with_local_target: BTreeSet<replatform_simulation::SimId>,
+    prefix_eligible_target_ids: BTreeSet<replatform_simulation::SimId>,
+    prefix_selected_target_ids: BTreeSet<replatform_simulation::SimId>,
+    prefix_pairs: BTreeSet<(replatform_simulation::SimId, replatform_simulation::SimId)>,
+    population_actor_ids: BTreeSet<replatform_simulation::SimId>,
+    population_actors_with_local_target: BTreeSet<replatform_simulation::SimId>,
+    population_eligible_target_ids: BTreeSet<replatform_simulation::SimId>,
+    population_selected_target_ids: BTreeSet<replatform_simulation::SimId>,
+    population_pairs: BTreeSet<(replatform_simulation::SimId, replatform_simulation::SimId)>,
+    actors_with_same_lot_target: BTreeSet<replatform_simulation::SimId>,
+    actors_with_positioned_target: BTreeSet<replatform_simulation::SimId>,
+    actors_with_stationary_target: BTreeSet<replatform_simulation::SimId>,
+    actors_with_live_policy_target: BTreeSet<replatform_simulation::SimId>,
+    actors_with_socially_active_target: BTreeSet<replatform_simulation::SimId>,
+    actors_with_unbusy_target: BTreeSet<replatform_simulation::SimId>,
+    eligible_edges: BTreeSet<(replatform_simulation::SimId, replatform_simulation::SimId)>,
+}
+
+impl DemographicSelectionReachabilityEvidence {
+    fn record(
+        &mut self,
+        observation: crate::relationship_policy::RelationshipSelectionReachability,
+    ) {
+        self.prefix_sim_ids.extend(observation.prefix_sim_ids);
+        self.prefix_actor_ids.extend(observation.prefix_actor_ids);
+        self.prefix_actors_with_local_target
+            .extend(observation.prefix_actors_with_local_target);
+        self.prefix_eligible_target_ids
+            .extend(observation.prefix_eligible_target_ids);
+        self.prefix_selected_target_ids
+            .extend(observation.prefix_selected_target_ids);
+        self.prefix_pairs.extend(observation.prefix_pairs);
+        self.population_actor_ids
+            .extend(observation.population_actor_ids);
+        self.population_actors_with_local_target
+            .extend(observation.population_actors_with_local_target);
+        self.population_eligible_target_ids
+            .extend(observation.population_eligible_target_ids);
+        self.population_selected_target_ids
+            .extend(observation.population_selected_target_ids);
+        self.population_pairs.extend(observation.population_pairs);
+        self.actors_with_same_lot_target
+            .extend(observation.population_actors_with_same_lot_target);
+        self.actors_with_positioned_target
+            .extend(observation.population_actors_with_positioned_target);
+        self.actors_with_stationary_target
+            .extend(observation.population_actors_with_stationary_target);
+        self.actors_with_live_policy_target
+            .extend(observation.population_actors_with_live_policy_target);
+        self.actors_with_socially_active_target
+            .extend(observation.population_actors_with_socially_active_target);
+        self.actors_with_unbusy_target
+            .extend(observation.population_actors_with_unbusy_target);
+        self.eligible_edges
+            .extend(observation.population_eligible_edges);
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -370,6 +630,7 @@ struct ProfileAdvanceConfig {
     checkpoints: u32,
     provenance_capacity: usize,
     split: bool,
+    relationship_max_candidates: usize,
 }
 
 fn run_profile(
@@ -377,6 +638,7 @@ fn run_profile(
     seed: u64,
     years: u64,
     split: bool,
+    relationship_max_candidates: usize,
 ) -> Result<ProfileState, &'static str> {
     let milestone = DistrictMilestoneManifest {
         schema_version: crate::MILESTONE_SCHEMA_VERSION,
@@ -421,6 +683,7 @@ fn run_profile(
             checkpoints: manifest.checkpoints,
             provenance_capacity: manifest.provenance_capacity,
             split,
+            relationship_max_candidates,
         },
     )?;
     state.report.seed = seed;
@@ -443,19 +706,34 @@ fn advance_profile(
     let mut reservations = ReservationTable::default();
     let mut social_eligibility_candidates = 0u64;
     let mut relationship_selection = DemographicRelationshipSelection::default();
+    let mut reachability = DemographicSelectionReachabilityEvidence::default();
     let mut relationship_interactions = 0u64;
     let mut relationship_qualified = 0u64;
     let mut family_decisions = 0u64;
+    let mut family_policy_queued = 0u64;
+    let mut family_policy_already_present = 0u64;
+    let mut family_policy_rejected = 0u64;
+    let mut family_policy_outcomes = Vec::new();
     let mut runtime_born_sims = BTreeSet::new();
     let mut runtime_born_adults = BTreeSet::new();
-    let mut runtime_born_policy_participants = BTreeSet::new();
     let mut runtime_g2_births = BTreeSet::new();
+    let mut runtime_born_participant_ticks = BTreeMap::new();
+    let mut positive_interaction_ids = BTreeSet::new();
+    let mut positive_interactions_with_family_decision = BTreeSet::new();
+    let mut family_event_interactions = BTreeMap::new();
+    let mut positive_interactions_with_queued_join = BTreeSet::new();
+    let mut positive_interactions_with_applied_join = BTreeSet::new();
+    let mut positive_interactions_with_failed_join = BTreeSet::new();
+    let mut positive_interactions_with_already_present_policy = BTreeSet::new();
+    let mut positive_interactions_with_rejected_policy = BTreeSet::new();
     let split_checkpoint = if config.split {
         config.checkpoints / 2
     } else {
         0
     };
     for checkpoint in 1..=config.checkpoints {
+        // Family conversion links only use qualifying interactions from this checkpoint.
+        let mut positive_interaction_ticks = BTreeMap::new();
         let target_tick = config
             .years
             .saturating_mul(365)
@@ -473,6 +751,13 @@ fn advance_profile(
         for sim in &mut world.sims {
             sim.social_need = Motive::new(0.2, 0.0, world.time);
         }
+        reachability.record(
+            crate::relationship_policy::relationship_selection_reachability(
+                &world,
+                &context,
+                RELATIONSHIP_CHARACTERIZATION_PREFIX,
+            ),
+        );
         let (relationship, selection, dispatch) =
             crate::advance_autonomous_relationship_policy_with_dispatch_diagnostics(
                 &mut world,
@@ -482,7 +767,7 @@ fn advance_profile(
                 &mut trace,
                 &crate::AutonomousRelationshipConfig {
                     enabled: true,
-                    max_candidates: 8,
+                    max_candidates: config.relationship_max_candidates,
                     max_pairs_per_step: 2,
                     cooldown_ticks: 2,
                     negative_enabled: false,
@@ -497,25 +782,64 @@ fn advance_profile(
             relationship
                 .completed_interactions
                 .iter()
-                .filter(|completion| completion.after == RelationshipDisposition::Positive)
+                .filter(|completion| {
+                    is_positive_relationship_transition(completion.before, completion.after)
+                })
                 .count() as u64,
         );
+        for completion in &relationship.completed_interactions {
+            if is_positive_relationship_transition(completion.before, completion.after) {
+                positive_interaction_ids.insert(completion.interaction_id);
+                if let Some(key) = replatform_simulation::RelationshipKey::new(
+                    completion.pair.0,
+                    completion.pair.1,
+                ) {
+                    if let Some(interaction_tick) = context
+                        .relationships
+                        .get(&key)
+                        .and_then(|state| state.last_interaction)
+                    {
+                        positive_interaction_ticks
+                            .insert((key.0, key.1, interaction_tick), completion.interaction_id);
+                    }
+                }
+            }
+        }
         for event in context.population.applied.values() {
-            let replatform_simulation::PopulationEventKind::Birth { sim, parents, .. } =
-                &event.kind
-            else {
-                continue;
+            let (parents, children) = match &event.kind {
+                replatform_simulation::PopulationEventKind::Birth { sim, parents, .. } => {
+                    (parents.as_slice(), vec![sim.id])
+                }
+                replatform_simulation::PopulationEventKind::BirthRequest {
+                    parents,
+                    birth_tick,
+                    ..
+                } => (
+                    parents.as_slice(),
+                    applied_birth_request_children(
+                        parents,
+                        *birth_tick,
+                        &context.lifecycle.records,
+                        &context.genealogy.edges,
+                    ),
+                ),
+                _ => continue,
             };
-            if runtime_born_sims.insert(sim.id)
-                && parents.iter().any(|parent| {
-                    context
-                        .genealogy
-                        .edges
-                        .iter()
-                        .any(|edge| edge.child == *parent)
-                })
-            {
-                runtime_g2_births.insert(sim.id);
+            if children.is_empty() {
+                continue;
+            }
+            for child_id in children {
+                if runtime_born_sims.insert(child_id)
+                    && parents.iter().any(|parent| {
+                        context
+                            .genealogy
+                            .edges
+                            .iter()
+                            .any(|edge| edge.child == *parent)
+                    })
+                {
+                    runtime_g2_births.insert(child_id);
+                }
             }
         }
         for sim_id in &runtime_born_sims {
@@ -529,15 +853,77 @@ fn advance_profile(
             }
         }
         for completion in &relationship.completed_interactions {
-            for sim_id in [completion.pair.0, completion.pair.1] {
-                if runtime_born_adults.contains(&sim_id) {
-                    runtime_born_policy_participants.insert(sim_id);
-                }
-            }
+            record_runtime_born_policy_participants(
+                completion.pair,
+                &runtime_born_adults,
+                world.time.tick,
+                &mut runtime_born_participant_ticks,
+            );
         }
         let family =
             crate::advance_autonomous_family_formation_policy(&world, &mut context, &mut trace);
         family_decisions = family_decisions.saturating_add(family.family_decisions as u64);
+        if let Some(pair) = family.pair {
+            let relationship_tick = replatform_simulation::RelationshipKey::new(pair.0, pair.1)
+                .and_then(|key| context.relationships.get(&key))
+                .and_then(|state| state.last_interaction);
+            let family_outcome = project_family_policy_outcome(
+                &family,
+                world.time.tick,
+                relationship_tick,
+                &positive_interaction_ticks,
+            )
+            .expect("family policy pair yields a policy outcome");
+            let linked_interaction = family_outcome.interaction_id;
+            if let Some(interaction_id) = linked_interaction {
+                positive_interactions_with_family_decision.insert(interaction_id);
+            }
+            match family_outcome.outcome {
+                crate::AutonomousFamilyFormationProvenanceOutcome::Queued => {
+                    family_policy_queued = family_policy_queued.saturating_add(1);
+                }
+                crate::AutonomousFamilyFormationProvenanceOutcome::AlreadyPresent => {
+                    family_policy_already_present = family_policy_already_present.saturating_add(1);
+                    if let Some(interaction_id) = linked_interaction {
+                        positive_interactions_with_already_present_policy.insert(interaction_id);
+                    }
+                }
+                crate::AutonomousFamilyFormationProvenanceOutcome::Rejected => {
+                    family_policy_rejected = family_policy_rejected.saturating_add(1);
+                    if let Some(interaction_id) = linked_interaction {
+                        positive_interactions_with_rejected_policy.insert(interaction_id);
+                    }
+                }
+                _ => unreachable!("policy projection emits only request outcomes"),
+            }
+            if let (Some(interaction_id), Some(event_id)) =
+                (linked_interaction, family_outcome.population_event_id)
+            {
+                family_event_interactions.insert(event_id, interaction_id);
+            }
+            if family_outcome.outcome == crate::AutonomousFamilyFormationProvenanceOutcome::Queued {
+                if let Some(interaction_id) = linked_interaction {
+                    positive_interactions_with_queued_join.insert(interaction_id);
+                }
+            }
+            family_policy_outcomes.push(family_outcome);
+        }
+        for event in context.population.applied.values() {
+            let Some(interaction_id) =
+                linked_household_join_interaction(event, &family_event_interactions)
+            else {
+                continue;
+            };
+            positive_interactions_with_applied_join.insert(interaction_id);
+        }
+        for failure in context.population.failed.values() {
+            let Some(interaction_id) =
+                linked_household_join_interaction(&failure.event, &family_event_interactions)
+            else {
+                continue;
+            };
+            positive_interactions_with_failed_join.insert(interaction_id);
+        }
         let _ = advance_lifecycle(&world, &mut context, &mut trace);
         if config.split && checkpoint == split_checkpoint {
             let payload = encode(snapshot(
@@ -639,8 +1025,6 @@ fn advance_profile(
         matches!(
             kind,
             replatform_simulation::PopulationEventKind::HouseholdJoin { .. }
-                | replatform_simulation::PopulationEventKind::CohabitationSplit { .. }
-                | replatform_simulation::PopulationEventKind::SplitHousehold { .. }
         )
     };
     let family_policy_queued = context
@@ -673,8 +1057,10 @@ fn advance_profile(
         .saturating_add(family_formation_failed);
     let family_formation_outcomes =
         family_formation_applied.saturating_add(family_formation_failed);
-    let relationship_rate_bps = rate_bps(relationship_qualified, social_eligibility_candidates);
-    let family_formation_rate_bps = rate_bps(family_formation_applied, family_formation_attempts);
+    let family_policy_requests = family_policy_outcomes.len() as u64;
+    let relationship_rate_bps =
+        relationship_qualification_rate_bps(relationship_interactions, relationship_qualified);
+    let family_formation_rate_bps = None;
     let family_provenance = |event: &replatform_simulation::PopulationEvent,
                              outcome: &'static str,
                              owner: &'static str| {
@@ -690,29 +1076,6 @@ fn advance_profile(
                 owner,
                 outcome,
             }),
-            replatform_simulation::PopulationEventKind::CohabitationSplit {
-                member_ids,
-                relationship_pair,
-                ..
-            } => Some(DemographicProvenance {
-                kind: "family_formation",
-                event_id: Some(event.id.0),
-                subjects: std::iter::once(relationship_pair.0 .0)
-                    .chain(std::iter::once(relationship_pair.1 .0))
-                    .chain(member_ids.iter().map(|id| id.0))
-                    .collect(),
-                owner,
-                outcome,
-            }),
-            replatform_simulation::PopulationEventKind::SplitHousehold { member_ids, .. } => {
-                Some(DemographicProvenance {
-                    kind: "family_formation",
-                    event_id: Some(event.id.0),
-                    subjects: member_ids.iter().map(|id| id.0).collect(),
-                    owner,
-                    outcome,
-                })
-            }
             _ => None,
         }
     };
@@ -772,9 +1135,7 @@ fn advance_profile(
                         outcome: "owner_applied",
                     })
                 }
-                replatform_simulation::PopulationEventKind::HouseholdJoin { .. }
-                | replatform_simulation::PopulationEventKind::CohabitationSplit { .. }
-                | replatform_simulation::PopulationEventKind::SplitHousehold { .. } => {
+                replatform_simulation::PopulationEventKind::HouseholdJoin { .. } => {
                     family_provenance(event, "owner_applied", "simulation::household")
                 }
                 _ => None,
@@ -806,85 +1167,148 @@ fn advance_profile(
     let genealogy_depth = genealogy_depth(&world, &context);
     let household_structure = household_structure(&world, &context);
     let bottleneck_candidates = bottleneck_candidates(BottleneckCandidateConfig {
-        social_eligibility: social_eligibility_candidates,
         interactions: relationship_interactions,
         qualified: relationship_qualified,
-        family_decisions,
-        family_applied: family_formation_applied,
-        births,
-        runtime_born_policy_participants: runtime_born_policy_participants.len() as u64,
-        runtime_g2_births: runtime_g2_births.len() as u64,
+        positive_interactions_with_applied_join: positive_interactions_with_applied_join.len()
+            as u64,
     });
+    let funnel = DemographicFunnelEvidence {
+        positive_interaction_ids: positive_interaction_ids.len() as u64,
+        positive_interactions_with_family_decision: positive_interactions_with_family_decision.len()
+            as u64,
+        positive_interactions_with_queued_household_join: positive_interactions_with_queued_join
+            .len() as u64,
+        positive_interactions_with_applied_household_join: positive_interactions_with_applied_join
+            .len() as u64,
+        positive_interactions_with_failed_household_join: positive_interactions_with_failed_join
+            .len() as u64,
+        positive_interactions_with_already_present_family_policy:
+            positive_interactions_with_already_present_policy.len() as u64,
+        positive_interactions_with_rejected_family_policy:
+            positive_interactions_with_rejected_policy.len() as u64,
+        runtime_born_policy_participant_ids: runtime_born_participant_ticks.len() as u64,
+        runtime_born_participants_with_subsequent_birth: 0,
+        subsequent_births_from_runtime_born_participants: 0,
+        runtime_born_participants_with_subsequent_g2_birth: 0,
+        subsequent_g2_births_from_runtime_born_participants: 0,
+    };
+    let first_missing_causal_stage =
+        first_missing_causal_stage(&relationship_selection, relationship_interactions, &funnel);
+    let mut report = DemographicHorizonReport {
+        seed: 0,
+        years: config.years,
+        final_tick: GameTime::new(Tick(config.years * 365 * TICKS_PER_DAY)).tick,
+        active_sims: active,
+        births,
+        natural_deaths: deaths,
+        newborns,
+        adults,
+        elders,
+        households: context.household_homes.len() as u64,
+        empty_households: context
+            .household_homes
+            .keys()
+            .filter(|id| !occupied.contains(id))
+            .count() as u64,
+        relationship_edges,
+        positive_relationships,
+        social_eligibility_candidates,
+        relationship_interactions,
+        relationship_qualified,
+        family_decisions,
+        family_policy_requests,
+        family_policy_queued,
+        family_policy_already_present,
+        family_policy_rejected,
+        family_policy_outcomes,
+        relationship_rate_bps,
+        family_formation_rate_bps,
+        family_formation_attempts,
+        family_formation_queued,
+        family_formation_applied,
+        family_formation_failed,
+        family_formation_outcomes,
+        genealogy_edges: context.genealogy.edges.len() as u64,
+        estate_outcomes: context.estate_decisions.len() as u64,
+        economy_accounts: context.economy.accounts.len() as u64,
+        pending_events: context.population.pending.len(),
+        applied_events: context.population.applied.len(),
+        failed_events: context.population.failed.len(),
+        invariant_violations,
+        continuation_equal: true,
+        relationship_status: if relationship_edges > 0 {
+            "Verified"
+        } else {
+            "Deferred"
+        },
+        family_status: if family_policy_requests > 0 || family_formation_attempts > 0 {
+            "Verified"
+        } else {
+            "Deferred"
+        },
+        birth_status: if births > 0 { "Verified" } else { "Deferred" },
+        remote_status: "Deferred",
+        provenance_events,
+        provenance_overflow,
+        genealogy_depth,
+        household_structure,
+        bottleneck_candidates,
+        runtime_born_sims: runtime_born_sims.len() as u64,
+        runtime_born_adults: runtime_born_adults.len() as u64,
+        runtime_born_policy_participants: runtime_born_participant_ticks.len() as u64,
+        runtime_g2_births: runtime_g2_births.len() as u64,
+        funnel,
+        first_missing_causal_stage,
+        generational_status: if runtime_g2_births.is_empty() {
+            "Deferred"
+        } else {
+            "Verified"
+        },
+        estate_disposition_distribution: estate_disposition_distribution(&context),
+    };
+    finalize_profile_report(
+        &mut report,
+        &context,
+        &runtime_born_participant_ticks,
+        &relationship_selection,
+    );
     Ok(ProfileState {
         world,
         context: context.snapshot(),
         relationship_selection,
-        report: DemographicHorizonReport {
-            seed: 0,
-            years: config.years,
-            final_tick: GameTime::new(Tick(config.years * 365 * TICKS_PER_DAY)).tick,
-            active_sims: active,
-            births,
-            natural_deaths: deaths,
-            newborns,
-            adults,
-            elders,
-            households: context.household_homes.len() as u64,
-            empty_households: context
-                .household_homes
-                .keys()
-                .filter(|id| !occupied.contains(id))
-                .count() as u64,
-            relationship_edges,
-            positive_relationships,
-            social_eligibility_candidates,
-            relationship_interactions,
-            relationship_qualified,
-            family_decisions,
-            relationship_rate_bps,
-            family_formation_rate_bps,
-            family_formation_attempts,
-            family_formation_queued,
-            family_formation_applied,
-            family_formation_failed,
-            family_formation_outcomes,
-            genealogy_edges: context.genealogy.edges.len() as u64,
-            estate_outcomes: context.estate_decisions.len() as u64,
-            economy_accounts: context.economy.accounts.len() as u64,
-            pending_events: context.population.pending.len(),
-            applied_events: context.population.applied.len(),
-            failed_events: context.population.failed.len(),
-            invariant_violations,
-            continuation_equal: true,
-            relationship_status: if relationship_edges > 0 {
-                "Verified"
-            } else {
-                "Deferred"
-            },
-            family_status: if family_formation_attempts > 0 {
-                "Verified"
-            } else {
-                "Deferred"
-            },
-            birth_status: if births > 0 { "Verified" } else { "Deferred" },
-            remote_status: "Deferred",
-            provenance_events,
-            provenance_overflow,
-            genealogy_depth,
-            household_structure,
-            bottleneck_candidates,
-            runtime_born_sims: runtime_born_sims.len() as u64,
-            runtime_born_adults: runtime_born_adults.len() as u64,
-            runtime_born_policy_participants: runtime_born_policy_participants.len() as u64,
-            runtime_g2_births: runtime_g2_births.len() as u64,
-            generational_status: if runtime_g2_births.is_empty() {
-                "Deferred"
-            } else {
-                "Verified"
-            },
-            estate_disposition_distribution: estate_disposition_distribution(&context),
-        },
+        reachability,
+        report,
     })
+}
+
+fn first_missing_causal_stage(
+    selection: &DemographicRelationshipSelection,
+    completed_interactions: u64,
+    funnel: &DemographicFunnelEvidence,
+) -> &'static str {
+    if selection.actor_candidate_visits == 0 {
+        "eligible_actor"
+    } else if selection.unique_pairs_considered == 0 {
+        "local_pair"
+    } else if selection.interactions_started == 0 {
+        "dispatch_start"
+    } else if completed_interactions == 0 {
+        "interaction_completion"
+    } else if funnel.positive_interaction_ids == 0 {
+        "positive_transition"
+    } else if funnel.positive_interactions_with_family_decision == 0 {
+        "same_checkpoint_family_decision"
+    } else if funnel.positive_interactions_with_applied_household_join == 0 {
+        "applied_household_join"
+    } else if funnel.runtime_born_policy_participant_ids == 0 {
+        "runtime_born_policy_participation"
+    } else if funnel.runtime_born_participants_with_subsequent_birth == 0 {
+        "subsequent_birth"
+    } else {
+        // These profile totals do not identify one cohort across the household
+        // join and later runtime-born participation/birth strands.
+        "cross_stage_cohort_link_unverified"
+    }
 }
 
 fn genealogy_depth(world: &WorldState, context: &SimulationContext) -> DemographicGenealogyDepth {
@@ -1003,27 +1427,16 @@ fn household_structure(
     }
 }
 
-struct BottleneckCandidateConfig {
-    social_eligibility: u64,
-    interactions: u64,
-    qualified: u64,
-    family_decisions: u64,
-    family_applied: u64,
-    births: u64,
-    runtime_born_policy_participants: u64,
-    runtime_g2_births: u64,
+pub(super) struct BottleneckCandidateConfig {
+    pub(super) interactions: u64,
+    pub(super) qualified: u64,
+    pub(super) positive_interactions_with_applied_join: u64,
 }
 
-fn bottleneck_candidates(
+pub(super) fn bottleneck_candidates(
     config: BottleneckCandidateConfig,
 ) -> Vec<DemographicBottleneckObservation> {
     let stages = [
-        (
-            "social_to_interaction",
-            "app::relationship_policy",
-            config.social_eligibility,
-            config.interactions,
-        ),
         (
             "interaction_to_relationship",
             "simulation::social",
@@ -1031,28 +1444,10 @@ fn bottleneck_candidates(
             config.qualified,
         ),
         (
-            "relationship_to_family",
-            "app::household_policy",
-            config.qualified,
-            config.family_decisions,
-        ),
-        (
-            "family_to_household",
+            "positive_interaction_to_household_join",
             "simulation::household",
-            config.family_decisions,
-            config.family_applied,
-        ),
-        (
-            "household_to_birth",
-            "simulation::population",
-            config.family_applied,
-            config.births,
-        ),
-        (
-            "runtime_born_to_next_generation",
-            "simulation::genealogy",
-            config.runtime_born_policy_participants,
-            config.runtime_g2_births,
+            config.qualified,
+            config.positive_interactions_with_applied_join,
         ),
     ];
     let mut candidates = stages
@@ -1110,6 +1505,284 @@ fn estate_disposition_distribution(context: &SimulationContext) -> Vec<(&'static
 
 fn rate_bps(numerator: u64, denominator: u64) -> Option<u64> {
     (denominator > 0).then(|| numerator.saturating_mul(10_000) / denominator)
+}
+
+pub(super) fn relationship_qualification_rate_bps(
+    completed_interactions: u64,
+    positive: u64,
+) -> Option<u64> {
+    rate_bps(positive, completed_interactions)
+}
+
+pub(super) fn is_positive_relationship_transition(
+    before: RelationshipDisposition,
+    after: RelationshipDisposition,
+) -> bool {
+    before != RelationshipDisposition::Positive && after == RelationshipDisposition::Positive
+}
+
+pub(super) fn positive_interaction_for_pair_tick(
+    pair: (replatform_simulation::SimId, replatform_simulation::SimId),
+    tick: Tick,
+    interactions: &BTreeMap<
+        (
+            replatform_simulation::SimId,
+            replatform_simulation::SimId,
+            Tick,
+        ),
+        replatform_simulation::InteractionId,
+    >,
+) -> Option<replatform_simulation::InteractionId> {
+    let pair = replatform_simulation::RelationshipKey::new(pair.0, pair.1)?;
+    interactions.get(&(pair.0, pair.1, tick)).copied()
+}
+
+pub(super) fn project_family_policy_outcome(
+    report: &crate::AutonomousFamilyFormationReport,
+    checkpoint_tick: Tick,
+    relationship_tick: Option<Tick>,
+    interactions: &BTreeMap<
+        (
+            replatform_simulation::SimId,
+            replatform_simulation::SimId,
+            Tick,
+        ),
+        replatform_simulation::InteractionId,
+    >,
+) -> Option<DemographicFamilyPolicyOutcome> {
+    let pair = report.pair?;
+    let outcome = if report.queued_event.is_some() {
+        crate::AutonomousFamilyFormationProvenanceOutcome::Queued
+    } else if report.already_present {
+        crate::AutonomousFamilyFormationProvenanceOutcome::AlreadyPresent
+    } else {
+        crate::AutonomousFamilyFormationProvenanceOutcome::Rejected
+    };
+    Some(DemographicFamilyPolicyOutcome {
+        pair,
+        interaction_id: relationship_tick
+            .filter(|tick| *tick == checkpoint_tick)
+            .and_then(|_| positive_interaction_for_pair_tick(pair, checkpoint_tick, interactions)),
+        population_event_id: report.queued_event,
+        outcome,
+    })
+}
+
+pub(super) fn linked_household_join_interaction(
+    event: &replatform_simulation::PopulationEvent,
+    interactions: &BTreeMap<
+        replatform_simulation::PopulationEventId,
+        replatform_simulation::InteractionId,
+    >,
+) -> Option<replatform_simulation::InteractionId> {
+    matches!(
+        &event.kind,
+        replatform_simulation::PopulationEventKind::HouseholdJoin { .. }
+    )
+    .then(|| interactions.get(&event.id).copied())
+    .flatten()
+}
+
+pub(super) fn parents_with_later_policy_participation(
+    parents: &[replatform_simulation::SimId],
+    birth_tick: Tick,
+    participant_ticks: &BTreeMap<replatform_simulation::SimId, Tick>,
+) -> BTreeSet<replatform_simulation::SimId> {
+    parents
+        .iter()
+        .filter(|parent| {
+            participant_ticks
+                .get(parent)
+                .is_some_and(|participated_at| birth_tick > *participated_at)
+        })
+        .copied()
+        .collect()
+}
+
+pub(super) fn linked_birth_parents(
+    event: &replatform_simulation::PopulationEvent,
+    participant_ticks: &BTreeMap<replatform_simulation::SimId, Tick>,
+) -> BTreeSet<replatform_simulation::SimId> {
+    match &event.kind {
+        replatform_simulation::PopulationEventKind::Birth {
+            birth_tick,
+            parents,
+            ..
+        }
+        | replatform_simulation::PopulationEventKind::BirthRequest {
+            birth_tick,
+            parents,
+            ..
+        } => parents_with_later_policy_participation(parents, *birth_tick, participant_ticks),
+        _ => BTreeSet::new(),
+    }
+}
+
+fn applied_birth_children(
+    event: &replatform_simulation::PopulationEvent,
+    lifecycle_records: &BTreeMap<replatform_simulation::SimId, replatform_simulation::SimLifecycle>,
+    genealogy_edges: &BTreeSet<replatform_simulation::GenealogyEdge>,
+) -> Vec<replatform_simulation::SimId> {
+    match &event.kind {
+        replatform_simulation::PopulationEventKind::Birth { sim, .. } => vec![sim.id],
+        replatform_simulation::PopulationEventKind::BirthRequest {
+            parents,
+            birth_tick,
+            ..
+        } => {
+            applied_birth_request_children(parents, *birth_tick, lifecycle_records, genealogy_edges)
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn record_runtime_born_policy_participants(
+    pair: (replatform_simulation::SimId, replatform_simulation::SimId),
+    runtime_born_adults: &BTreeSet<replatform_simulation::SimId>,
+    tick: Tick,
+    participant_ticks: &mut BTreeMap<replatform_simulation::SimId, Tick>,
+) {
+    for sim_id in [pair.0, pair.1] {
+        if runtime_born_adults.contains(&sim_id) {
+            participant_ticks.entry(sim_id).or_insert(tick);
+        }
+    }
+}
+
+fn apply_birth_funnel_projection(
+    report: &mut DemographicHorizonReport,
+    context: &SimulationContext,
+    participant_ticks: &BTreeMap<replatform_simulation::SimId, Tick>,
+) {
+    let mut runtime_born_sims = BTreeSet::new();
+    let mut runtime_g2_births = BTreeSet::new();
+    let mut participants_with_birth = BTreeSet::new();
+    let mut participant_birth_children = BTreeSet::new();
+    let mut participants_with_g2_birth = BTreeSet::new();
+    let mut participant_g2_children = BTreeSet::new();
+
+    for event in context.population.applied.values() {
+        let children =
+            applied_birth_children(event, &context.lifecycle.records, &context.genealogy.edges);
+        if children.is_empty() {
+            continue;
+        }
+
+        let parents = match &event.kind {
+            replatform_simulation::PopulationEventKind::Birth { parents, .. }
+            | replatform_simulation::PopulationEventKind::BirthRequest { parents, .. } => parents,
+            _ => continue,
+        };
+        for child_id in &children {
+            if runtime_born_sims.insert(*child_id)
+                && parents.iter().any(|parent| {
+                    context
+                        .genealogy
+                        .edges
+                        .iter()
+                        .any(|edge| edge.child == *parent)
+                })
+            {
+                runtime_g2_births.insert(*child_id);
+            }
+        }
+
+        for parent in linked_birth_parents(event, participant_ticks) {
+            participants_with_birth.insert(parent);
+            participant_birth_children.extend(children.iter().copied());
+            if context
+                .genealogy
+                .edges
+                .iter()
+                .any(|edge| edge.child == parent)
+            {
+                participants_with_g2_birth.insert(parent);
+                participant_g2_children.extend(children.iter().copied());
+            }
+        }
+    }
+
+    report.births = context
+        .population
+        .applied
+        .values()
+        .filter(|event| {
+            matches!(
+                event.kind,
+                replatform_simulation::PopulationEventKind::Birth { .. }
+            )
+        })
+        .count() as u64;
+    report.birth_status = if report.births > 0 {
+        "Verified"
+    } else {
+        "Deferred"
+    };
+    report.runtime_born_sims = runtime_born_sims.len() as u64;
+    report.runtime_g2_births = runtime_g2_births.len() as u64;
+    report.generational_status = if runtime_g2_births.is_empty() {
+        "Deferred"
+    } else {
+        "Verified"
+    };
+    report.runtime_born_policy_participants = participant_ticks.len() as u64;
+    report.funnel.runtime_born_policy_participant_ids = participant_ticks.len() as u64;
+    report
+        .funnel
+        .runtime_born_participants_with_subsequent_birth = participants_with_birth.len() as u64;
+    report
+        .funnel
+        .subsequent_births_from_runtime_born_participants = participant_birth_children.len() as u64;
+    report
+        .funnel
+        .runtime_born_participants_with_subsequent_g2_birth =
+        participants_with_g2_birth.len() as u64;
+    report
+        .funnel
+        .subsequent_g2_births_from_runtime_born_participants = participant_g2_children.len() as u64;
+}
+
+fn finalize_profile_report(
+    report: &mut DemographicHorizonReport,
+    context: &SimulationContext,
+    participant_ticks: &BTreeMap<replatform_simulation::SimId, Tick>,
+    relationship_selection: &DemographicRelationshipSelection,
+) {
+    apply_birth_funnel_projection(report, context, participant_ticks);
+    report.first_missing_causal_stage = first_missing_causal_stage(
+        relationship_selection,
+        report.relationship_interactions,
+        &report.funnel,
+    );
+}
+
+fn applied_birth_request_children(
+    parents: &[replatform_simulation::SimId],
+    birth_tick: Tick,
+    lifecycle_records: &BTreeMap<replatform_simulation::SimId, replatform_simulation::SimLifecycle>,
+    genealogy_edges: &BTreeSet<replatform_simulation::GenealogyEdge>,
+) -> Vec<replatform_simulation::SimId> {
+    let expected_parents = parents.iter().copied().collect::<BTreeSet<_>>();
+    let children = lifecycle_records
+        .iter()
+        .filter(|(child, record)| {
+            if record.birth_tick != birth_tick {
+                return false;
+            }
+            let child_parents = genealogy_edges
+                .iter()
+                .filter(|edge| edge.child == **child)
+                .map(|edge| edge.parent)
+                .collect::<BTreeSet<_>>();
+            child_parents == expected_parents
+        })
+        .map(|(child, _)| *child)
+        .collect::<Vec<_>>();
+    if children.len() == 1 {
+        children
+    } else {
+        Vec::new()
+    }
 }
 
 fn validate_manifest(manifest: &DemographicCharacterizationManifest) -> Result<(), &'static str> {

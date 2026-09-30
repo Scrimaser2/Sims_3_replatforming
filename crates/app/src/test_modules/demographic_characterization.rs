@@ -1,7 +1,197 @@
 use super::demographic_characterization::{
-    run_demographic_characterization, run_demographic_characterization_with_diagnostics,
+    bottleneck_candidates, is_positive_relationship_transition, linked_birth_parents,
+    linked_household_join_interaction, parents_with_later_policy_participation,
+    positive_interaction_for_pair_tick, project_family_policy_outcome,
+    relationship_qualification_rate_bps, run_demographic_characterization,
+    run_demographic_characterization_with_diagnostics, BottleneckCandidateConfig,
     DemographicCharacterizationManifest, DEMOGRAPHIC_CHARACTERIZATION_SCHEMA_VERSION,
 };
+use crate::AutonomousFamilyFormationProvenanceOutcome;
+use replatform_simulation::{
+    relationship_disposition, HouseholdId, InteractionId, PopulationDomain, PopulationEvent,
+    PopulationEventId, PopulationEventKind, RelationshipDisposition, RelationshipKey, SimId, Tick,
+};
+use std::collections::BTreeMap;
+
+#[test]
+fn demographic_funnel_uses_same_unit_rates_and_only_linked_edges() {
+    assert_eq!(relationship_qualification_rate_bps(10, 4), Some(4_000));
+    assert_eq!(relationship_qualification_rate_bps(0, 0), None);
+
+    let candidates = bottleneck_candidates(BottleneckCandidateConfig {
+        interactions: 10,
+        qualified: 4,
+        positive_interactions_with_applied_join: 2,
+    });
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(candidates[0].stage, "interaction_to_relationship");
+    assert_eq!((candidates[0].input, candidates[0].output), (10, 4));
+    assert_eq!(
+        candidates[1].stage,
+        "positive_interaction_to_household_join"
+    );
+    assert_eq!((candidates[1].input, candidates[1].output), (4, 2));
+    assert!(candidates.iter().all(|candidate| {
+        candidate.status == "Unresolved" && candidate.classification == "measurement gap"
+    }));
+}
+
+#[test]
+fn demographic_funnel_requires_exact_interaction_pair_and_tick() {
+    let pair = (SimId(2), SimId(9));
+    let interaction_id = InteractionId(4);
+    let interaction_tick = Tick(14);
+    let interactions = BTreeMap::from([((pair.0, pair.1, interaction_tick), interaction_id)]);
+
+    assert_eq!(
+        positive_interaction_for_pair_tick(pair, interaction_tick, &interactions),
+        Some(interaction_id)
+    );
+    assert_eq!(
+        positive_interaction_for_pair_tick(pair, Tick(15), &interactions),
+        None
+    );
+    assert_eq!(
+        positive_interaction_for_pair_tick((pair.1, pair.0), interaction_tick, &interactions),
+        Some(interaction_id)
+    );
+}
+
+#[test]
+fn demographic_funnel_links_only_household_join_event_identity() {
+    let event_id = PopulationEventId(7);
+    let interaction_id = InteractionId(4);
+    let links = BTreeMap::from([(event_id, interaction_id)]);
+    let join = PopulationEvent {
+        id: event_id,
+        due_tick: Tick(20),
+        kind: PopulationEventKind::HouseholdJoin {
+            source_household: HouseholdId(1),
+            destination_household: HouseholdId(2),
+            member_id: SimId(9),
+            relationship_pair: RelationshipKey::new(SimId(2), SimId(9)).unwrap(),
+            relationship_tick: Tick(14),
+        },
+    };
+    let other_event = PopulationEvent {
+        id: event_id,
+        due_tick: Tick(20),
+        kind: PopulationEventKind::Deferred {
+            subject_id: SimId(9),
+            domain: PopulationDomain::Social,
+        },
+    };
+
+    assert_eq!(
+        linked_household_join_interaction(&join, &links),
+        Some(interaction_id)
+    );
+    assert_eq!(
+        linked_household_join_interaction(&other_event, &links),
+        None
+    );
+}
+
+#[test]
+fn demographic_funnel_uses_birth_event_time_for_later_parent_participation() {
+    let participants = BTreeMap::from([(SimId(2), Tick(10)), (SimId(9), Tick(11))]);
+    let delayed_birth_tick = Tick(8);
+    let observed_at_tick = Tick(20);
+    assert!(observed_at_tick > delayed_birth_tick);
+    assert_eq!(
+        parents_with_later_policy_participation(
+            &[SimId(2), SimId(9), SimId(12)],
+            Tick(12),
+            &participants
+        ),
+        [SimId(2), SimId(9)].into_iter().collect()
+    );
+    assert!(parents_with_later_policy_participation(
+        &[SimId(2)],
+        delayed_birth_tick,
+        &participants
+    )
+    .is_empty());
+}
+
+#[test]
+fn demographic_funnel_reconciles_nonzero_household_scenario_through_later_birth() {
+    let (world, context, family) = crate::run_autonomous_family_formation_scenario(42).unwrap();
+    let pair = family.pair.expect("scenario selects a family pair");
+    let key = RelationshipKey::new(pair.0, pair.1).unwrap();
+    let relationship = context.relationships.get(&key).unwrap();
+    let interaction_tick = relationship.last_interaction.unwrap();
+    let interaction_id = family
+        .provenance
+        .iter()
+        .rev()
+        .find(|event| event.pair == pair && event.interaction_id.is_some())
+        .and_then(|event| event.interaction_id)
+        .expect("scenario records a completed interaction");
+
+    assert!(is_positive_relationship_transition(
+        RelationshipDisposition::Neutral,
+        relationship_disposition(&context, pair.0, pair.1)
+    ));
+    assert!(!is_positive_relationship_transition(
+        RelationshipDisposition::Positive,
+        RelationshipDisposition::Positive
+    ));
+
+    let interactions = BTreeMap::from([((pair.0, pair.1, interaction_tick), interaction_id)]);
+    let policy_outcome = project_family_policy_outcome(
+        &family,
+        interaction_tick,
+        Some(interaction_tick),
+        &interactions,
+    )
+    .expect("scenario records a family policy outcome");
+    assert_eq!(policy_outcome.interaction_id, Some(interaction_id));
+    assert_eq!(
+        policy_outcome.outcome,
+        AutonomousFamilyFormationProvenanceOutcome::Queued
+    );
+
+    let event_id = policy_outcome
+        .population_event_id
+        .expect("queued policy outcome has an owner event ID");
+    let applied_join = context.population.applied.get(&event_id).unwrap();
+    assert_eq!(
+        linked_household_join_interaction(
+            applied_join,
+            &BTreeMap::from([(event_id, interaction_id)])
+        ),
+        Some(interaction_id)
+    );
+
+    let birth_tick = Tick(interaction_tick.0 + 1);
+    let birth = PopulationEvent {
+        id: PopulationEventId(event_id.0 + 1),
+        due_tick: birth_tick,
+        kind: PopulationEventKind::Birth {
+            sim: world.sims[0].clone(),
+            birth_tick,
+            parents: vec![pair.0, pair.1],
+        },
+    };
+    let participant_ticks =
+        BTreeMap::from([(pair.0, interaction_tick), (pair.1, interaction_tick)]);
+    assert_eq!(
+        linked_birth_parents(&birth, &participant_ticks),
+        [pair.0, pair.1].into_iter().collect()
+    );
+
+    let delayed_birth = PopulationEvent {
+        id: PopulationEventId(event_id.0 + 2),
+        due_tick: Tick(birth_tick.0 + 10),
+        kind: PopulationEventKind::Birth {
+            sim: world.sims[0].clone(),
+            birth_tick: Tick(interaction_tick.0.saturating_sub(1)),
+            parents: vec![pair.0],
+        },
+    };
+    assert!(linked_birth_parents(&delayed_birth, &participant_ticks).is_empty());
+}
 
 #[test]
 fn demographic_characterization_runs_bounded_profile_matrix() {
@@ -17,21 +207,45 @@ fn demographic_characterization_runs_bounded_profile_matrix() {
             && profile.remote_status == "Deferred"
             && profile.relationship_qualified <= profile.relationship_interactions
             && profile.relationship_interactions <= profile.social_eligibility_candidates
-            && profile.family_decisions <= profile.family_formation_attempts
             && profile.relationship_rate_bps
-                == (profile.social_eligibility_candidates > 0).then(|| {
+                == (profile.relationship_interactions > 0).then(|| {
                     profile.relationship_qualified.saturating_mul(10_000)
-                        / profile.social_eligibility_candidates
+                        / profile.relationship_interactions
                 })
-            && profile.family_formation_rate_bps
-                == (profile.family_formation_attempts > 0).then(|| {
-                    profile.family_formation_applied.saturating_mul(10_000)
-                        / profile.family_formation_attempts
-                })
+            && profile.family_formation_rate_bps.is_none()
             && ((profile.relationship_edges > 0 && profile.relationship_status == "Verified")
                 || (profile.relationship_edges == 0 && profile.relationship_status == "Deferred"))
-            && ((profile.family_formation_attempts > 0 && profile.family_status == "Verified")
-                || (profile.family_formation_attempts == 0 && profile.family_status == "Deferred"))
+            && (((profile.family_policy_requests > 0 || profile.family_formation_attempts > 0)
+                && profile.family_status == "Verified")
+                || (profile.family_policy_requests == 0
+                    && profile.family_formation_attempts == 0
+                    && profile.family_status == "Deferred"))
+            && profile.family_policy_requests == profile.family_policy_outcomes.len() as u64
+            && profile.family_policy_requests
+                == profile.family_policy_queued
+                    + profile.family_policy_already_present
+                    + profile.family_policy_rejected
+            && profile
+                .family_policy_outcomes
+                .iter()
+                .all(|outcome| match outcome.outcome {
+                    AutonomousFamilyFormationProvenanceOutcome::Queued => {
+                        outcome.population_event_id.is_some()
+                    }
+                    AutonomousFamilyFormationProvenanceOutcome::AlreadyPresent
+                    | AutonomousFamilyFormationProvenanceOutcome::Rejected => {
+                        outcome.population_event_id.is_none()
+                    }
+                    _ => false,
+                })
+            && profile
+                .funnel
+                .positive_interactions_with_already_present_family_policy
+                <= profile.family_policy_already_present
+            && profile
+                .funnel
+                .positive_interactions_with_rejected_family_policy
+                <= profile.family_policy_rejected
             && profile.family_formation_outcomes <= profile.family_formation_attempts
             && profile.provenance_overflow == 0
             && profile.provenance_events.iter().all(|event| {
@@ -42,7 +256,7 @@ fn demographic_characterization_runs_bounded_profile_matrix() {
                 + profile.genealogy_depth.g2_plus
                 + profile.genealogy_depth.unresolved
                 >= profile.active_sims
-            && profile.genealogy_depth.g2_plus <= profile.births
+            && profile.genealogy_depth.g2_plus <= profile.runtime_born_sims
             && profile.household_structure.occupied_households
                 + profile.household_structure.empty_households
                 == profile.households
@@ -91,6 +305,47 @@ fn demographic_characterization_runs_bounded_profile_matrix() {
             && profile.runtime_born_adults <= profile.runtime_born_sims
             && profile.runtime_born_policy_participants <= profile.runtime_born_adults
             && profile.runtime_g2_births <= profile.runtime_born_sims
+            && profile.funnel.positive_interaction_ids == profile.relationship_qualified
+            && profile.funnel.positive_interactions_with_family_decision
+                <= profile.funnel.positive_interaction_ids
+            && profile
+                .funnel
+                .positive_interactions_with_queued_household_join
+                <= profile.funnel.positive_interactions_with_family_decision
+            && profile
+                .funnel
+                .positive_interactions_with_applied_household_join
+                <= profile
+                    .funnel
+                    .positive_interactions_with_queued_household_join
+            && profile
+                .funnel
+                .positive_interactions_with_failed_household_join
+                <= profile
+                    .funnel
+                    .positive_interactions_with_queued_household_join
+            && profile.funnel.runtime_born_policy_participant_ids
+                == profile.runtime_born_policy_participants
+            && profile
+                .funnel
+                .runtime_born_participants_with_subsequent_birth
+                <= profile.funnel.runtime_born_policy_participant_ids
+            && profile
+                .funnel
+                .subsequent_births_from_runtime_born_participants
+                <= profile.runtime_born_sims
+            && profile
+                .funnel
+                .runtime_born_participants_with_subsequent_g2_birth
+                <= profile
+                    .funnel
+                    .runtime_born_participants_with_subsequent_birth
+            && profile
+                .funnel
+                .subsequent_g2_births_from_runtime_born_participants
+                <= profile
+                    .funnel
+                    .subsequent_births_from_runtime_born_participants
             && ((profile.runtime_g2_births > 0 && profile.generational_status == "Verified")
                 || (profile.runtime_g2_births == 0 && profile.generational_status == "Deferred"))
             && profile

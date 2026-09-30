@@ -8,6 +8,7 @@ pub mod cross_lot;
 pub mod daily;
 pub mod death_estate;
 pub mod demographic_characterization;
+mod demographic_funnel_fixture;
 pub mod gameplay_balance;
 pub mod generational;
 pub mod generational_concurrency;
@@ -51,9 +52,15 @@ pub use demographic_characterization::{
     run_demographic_characterization, run_demographic_characterization_with_diagnostics,
     DemographicBottleneckObservation, DemographicCharacterizationDiagnostics,
     DemographicCharacterizationManifest, DemographicCharacterizationReport,
+    DemographicExpandedPrefixProfile, DemographicFamilyPolicyOutcome, DemographicFunnelEvidence,
     DemographicGenealogyDepth, DemographicHorizonReport, DemographicHouseholdStructure,
     DemographicProvenance, DemographicRelationshipSelection, DemographicSelectionProfile,
-    DEMOGRAPHIC_CHARACTERIZATION_SCHEMA_VERSION,
+    DemographicSelectionReachabilityProfile, DEMOGRAPHIC_CHARACTERIZATION_SCHEMA_VERSION,
+};
+
+pub use demographic_funnel_fixture::{
+    run_demographic_positive_cohort_fixture, DemographicPositiveCohortReport,
+    DEMOGRAPHIC_FUNNEL_FIXTURE_ID,
 };
 
 pub use birth_risk::{

@@ -7,12 +7,12 @@ use replatform_app::{
     run_autonomous_relationship_scenario, run_autonomous_remote_social_scenario,
     run_autonomous_society_characterization, run_birth_residual_risk_scenario,
     run_cross_lot_navigation_evidence, run_demographic_characterization_with_diagnostics,
-    run_gameplay_balance_characterization, run_generational_concurrency_evidence,
-    run_generational_concurrency_worker, run_story_progression_characterization,
-    story_progression_has_repeated_chain, AutonomousCenturyManifest,
-    DemographicCharacterizationManifest, GameplayBalanceDisposition, GameplayBalanceManifest,
-    GenerationalGuiBoundaryDisposition, InteractionCoordinator, BIRTH_RISK_FIXTURE_SEED,
-    CAREER_RISK_MAX_SIMS,
+    run_demographic_positive_cohort_fixture, run_gameplay_balance_characterization,
+    run_generational_concurrency_evidence, run_generational_concurrency_worker,
+    run_story_progression_characterization, story_progression_has_repeated_chain,
+    AutonomousCenturyManifest, DemographicCharacterizationManifest, GameplayBalanceDisposition,
+    GameplayBalanceManifest, GenerationalGuiBoundaryDisposition, InteractionCoordinator,
+    BIRTH_RISK_FIXTURE_SEED, CAREER_RISK_MAX_SIMS,
 };
 use replatform_autonomy::Planner;
 use replatform_navigation::{
@@ -1033,6 +1033,39 @@ fn main() {
     }
     if std::env::args()
         .skip(1)
+        .any(|arg| arg == "--demographic-positive-cohort")
+    {
+        let report = run_demographic_positive_cohort_fixture(42)
+            .expect("positive demographic cohort fixture should complete");
+        println!(
+            "Demographic positive cohort fixture: evidence=bounded_fixture, fixture={}, seed={}, pair={:?}, interaction_id={:?}, interaction_tick={}, family_event_id={:?}, family_decision_tick={}, household_join_applied={}, birth_request_event_id={:?}, birth_tick={}, child_id={:?}, adult_transition_tick={}, downstream_interaction_id={:?}, downstream_interaction_tick={}, subsequent_birth_event_id={:?}, subsequent_birth_tick={}, subsequent_birth_child_id={:?}, subsequent_birth_participants={}, repeated_equal={}",
+            report.fixture_id,
+            report.seed,
+            report.pair,
+            report.interaction_id,
+            report.interaction_tick.0,
+            report.family_event_id,
+            report.family_decision_tick.0,
+            report.household_join_applied,
+            report.birth_request_event_id,
+            report.birth_tick.0,
+            report.child_id,
+            report.adult_transition_tick.0,
+            report.downstream_interaction_id,
+            report.downstream_interaction_tick.0,
+            report.subsequent_birth_event_id,
+            report.subsequent_birth_tick.0,
+            report.subsequent_birth_child_id,
+            report.subsequent_birth_participants,
+            report.repeated_equal,
+        );
+        assert!(report.household_join_applied);
+        assert!(report.subsequent_birth_participants > 0);
+        assert!(report.repeated_equal);
+        return;
+    }
+    if std::env::args()
+        .skip(1)
         .any(|arg| arg == "--demographic-characterization")
     {
         let diagnostics = run_demographic_characterization_with_diagnostics(
@@ -1057,8 +1090,11 @@ fn main() {
         assert!(report.repeated_equal);
         assert!(report.continuation_equal);
         assert_eq!(report.invariant_violations, 0);
-        for (profile, selection_profile) in
-            report.profiles.iter().zip(&diagnostics.selection_profiles)
+        for ((profile, selection_profile), reachability) in report
+            .profiles
+            .iter()
+            .zip(&diagnostics.selection_profiles)
+            .zip(&diagnostics.selection_reachability_profiles)
         {
             let selection = &selection_profile.selection;
             println!(
@@ -1092,6 +1128,120 @@ fn main() {
                 selection.dispatch_start_failures,
                 selection.dispatch_advance_failures,
             );
+            println!(
+                "Demographic selection reachability: seed={}, years={}, evidence=read_only, ordinary_prefix={}, unique_eligible_actors_in_prefix={}, unique_actors_with_local_target_in_prefix={}, unique_eligible_targets_in_prefix={}, unique_selected_targets_in_prefix={}, unique_local_pairs_in_prefix={}, unique_eligible_actors_in_population={}, unique_eligible_actors_outside_prefix={}, unique_actors_with_local_target_outside_prefix={}, unique_actors_with_local_target_in_population={}, unique_eligible_targets_in_population={}, unique_eligible_targets_outside_prefix={}, unique_selected_targets_in_population={}, unique_selected_targets_outside_prefix={}, unique_local_pairs_in_population={}, unique_local_pairs_with_outside_prefix_endpoint={}, unique_actors_with_same_lot_target={}, unique_actors_with_positioned_target={}, unique_actors_with_stationary_target={}, unique_actors_with_live_policy_target={}, unique_actors_with_socially_active_target={}, unique_actors_with_unbusy_target={}, unique_eligible_local_edges={}",
+                reachability.seed,
+                reachability.years,
+                reachability.ordinary_prefix_limit,
+                reachability.unique_eligible_actors_in_prefix,
+                reachability.unique_actors_with_local_target_in_prefix,
+                reachability.unique_eligible_targets_in_prefix,
+                reachability.unique_selected_targets_in_prefix,
+                reachability.unique_local_pairs_in_prefix,
+                reachability.unique_eligible_actors_in_population,
+                reachability.unique_eligible_actors_outside_prefix,
+                reachability.unique_actors_with_local_target_outside_prefix,
+                reachability.unique_actors_with_local_target_in_population,
+                reachability.unique_eligible_targets_in_population,
+                reachability.unique_eligible_targets_outside_prefix,
+                reachability.unique_selected_targets_in_population,
+                reachability.unique_selected_targets_outside_prefix,
+                reachability.unique_local_pairs_in_population,
+                reachability.unique_local_pairs_with_outside_prefix_endpoint,
+                reachability.unique_actors_with_same_lot_target,
+                reachability.unique_actors_with_positioned_target,
+                reachability.unique_actors_with_stationary_target,
+                reachability.unique_actors_with_live_policy_target,
+                reachability.unique_actors_with_socially_active_target,
+                reachability.unique_actors_with_unbusy_target,
+                reachability.unique_eligible_local_edges,
+            );
+            println!(
+                "Demographic linked funnel: seed={}, years={}, first_missing_causal_stage={}, positive_interactions={}, positive_interactions_with_family_decision={}, positive_interactions_with_queued_household_join={}, positive_interactions_with_applied_household_join={}, positive_interactions_with_failed_household_join={}, positive_interactions_with_already_present_family_policy={}, positive_interactions_with_rejected_family_policy={}, family_policy_requests={}, family_policy_queued={}, family_policy_already_present={}, family_policy_rejected={}, family_policy_outcomes={:?}, runtime_born_policy_participants={}, participants_with_subsequent_birth={}, subsequent_births_from_participants={}, participants_with_subsequent_g2_birth={}, subsequent_g2_births_from_participants={}",
+                profile.seed,
+                profile.years,
+                profile.first_missing_causal_stage,
+                profile.funnel.positive_interaction_ids,
+                profile.funnel.positive_interactions_with_family_decision,
+                profile
+                    .funnel
+                    .positive_interactions_with_queued_household_join,
+                profile
+                    .funnel
+                    .positive_interactions_with_applied_household_join,
+                profile
+                    .funnel
+                    .positive_interactions_with_failed_household_join,
+                profile
+                    .funnel
+                    .positive_interactions_with_already_present_family_policy,
+                profile
+                    .funnel
+                    .positive_interactions_with_rejected_family_policy,
+                profile.family_policy_requests,
+                profile.family_policy_queued,
+                profile.family_policy_already_present,
+                profile.family_policy_rejected,
+                profile.family_policy_outcomes,
+                profile.funnel.runtime_born_policy_participant_ids,
+                profile
+                    .funnel
+                    .runtime_born_participants_with_subsequent_birth,
+                profile
+                    .funnel
+                    .subsequent_births_from_runtime_born_participants,
+                profile
+                    .funnel
+                    .runtime_born_participants_with_subsequent_g2_birth,
+                profile
+                    .funnel
+                    .subsequent_g2_births_from_runtime_born_participants,
+            );
+        }
+        for expanded in &diagnostics.expanded_prefix_profiles {
+            println!(
+                "Demographic expanded-prefix execution: seed={}, years={}, candidate_scope={}, repeated_equal={}, continuation_equal={}, invariants={}, policy_steps={}, population_observations={}, candidate_visits={}, actors_with_target={}, unique_pairs_considered={}, started={}, completed={}, failed={}, dispatch_attempted={}, dispatch_completed={}, dispatch_pending={}, positive_interactions={}, family_policy_requests={}, household_joins_applied={}, runtime_born_policy_participants={}, participants_with_subsequent_birth={}, first_missing_causal_stage={}",
+                expanded.seed,
+                expanded.years,
+                expanded.candidate_scope,
+                report.repeated_equal,
+                report.continuation_equal,
+                expanded.profile.invariant_violations,
+                expanded.selection.evaluated_policy_steps,
+                expanded.selection.world_population_observation_total,
+                expanded.selection.actor_candidate_visits,
+                expanded.selection.actors_with_local_target,
+                expanded.selection.unique_pairs_considered,
+                expanded.selection.interactions_started,
+                expanded.selection.dispatch_completed,
+                expanded.selection.interactions_failed,
+                expanded.selection.dispatch_attempted,
+                expanded.selection.dispatch_completed,
+                expanded.selection.dispatch_pending,
+                expanded.profile.relationship_qualified,
+                expanded.profile.family_policy_requests,
+                expanded.profile.family_formation_applied,
+                expanded.profile.runtime_born_policy_participants,
+                expanded
+                    .profile
+                    .funnel
+                    .runtime_born_participants_with_subsequent_birth,
+                expanded.profile.first_missing_causal_stage,
+            );
+            println!(
+                "Demographic expanded-prefix reachability: seed={}, years={}, ordinary_prefix={}, eligible_actors_outside_prefix={}, actors_with_local_target_outside_prefix={}, eligible_targets_outside_prefix={}, selected_targets_outside_prefix={}, pairs_with_outside_prefix_endpoint={}, selected_policy_pairs={}",
+                expanded.reachability.seed,
+                expanded.reachability.years,
+                expanded.reachability.ordinary_prefix_limit,
+                expanded.reachability.unique_eligible_actors_outside_prefix,
+                expanded.reachability.unique_actors_with_local_target_outside_prefix,
+                expanded.reachability.unique_eligible_targets_outside_prefix,
+                expanded.reachability.unique_selected_targets_outside_prefix,
+                expanded
+                    .reachability
+                    .unique_local_pairs_with_outside_prefix_endpoint,
+                expanded.reachability.unique_local_pairs_in_population,
+            );
         }
         println!(
             "Demographic characterization: profiles={}, repeated_equal={}, continuation_equal={}, invariants={}, g0={}, g1={}, g2_plus={}, runtime_born={}, runtime_born_policy_participants={}, generational_status={}, empty_households={}, empty_with_accounts={}, empty_with_objects={}, social_steps={}, social_population_observation_total={}, social_prefix_visits={}, social_outside_prefix_population_total={}, social_excluded_lifecycle={}, social_excluded_inactive={}, social_excluded_need_satisfied={}, social_excluded_busy={}, social_candidate_visits={}, social_actors_with_target={}, social_actors_without_target={}, social_duplicate_pair_skips={}, social_pairs={}, social_budget_unvisited={}, social_cooldown_skips={}, social_started={}, social_completed={}, social_failed={}, dispatch_attempted={}, dispatch_policy_revalidation_failed={}, dispatch_start_rejected={}, dispatch_pending={}, dispatch_advance_failed={}, dispatch_terminal_failed={}, dispatch_start_failures={:?}, dispatch_advance_failures={:?}, observed_shortfall={}",
@@ -1106,8 +1256,12 @@ fn main() {
             final_profile.runtime_born_policy_participants,
             final_profile.generational_status,
             final_profile.household_structure.empty_households,
-            final_profile.household_structure.empty_households_with_accounts,
-            final_profile.household_structure.empty_households_with_owned_objects,
+            final_profile
+                .household_structure
+                .empty_households_with_accounts,
+            final_profile
+                .household_structure
+                .empty_households_with_owned_objects,
             final_selection.evaluated_policy_steps,
             final_selection.world_population_observation_total,
             final_selection.prefix_sim_visits,
@@ -1135,6 +1289,32 @@ fn main() {
             final_selection.dispatch_start_failures,
             final_selection.dispatch_advance_failures,
             observed_shortfall,
+        );
+        println!(
+            "Demographic linked funnel summary: seed={}, years={}, positive_interactions={}, applied_household_join_cohort={}, family_policy_requests={}, family_policy_queued={}, family_policy_already_present={}, family_policy_rejected={}, runtime_born_policy_participants={}, participants_with_subsequent_birth={}, subsequent_births_from_participants={}, participants_with_subsequent_g2_birth={}, subsequent_g2_births_from_participants={}",
+            final_profile.seed,
+            final_profile.years,
+            final_profile.funnel.positive_interaction_ids,
+            final_profile
+                .funnel
+                .positive_interactions_with_applied_household_join,
+            final_profile.family_policy_requests,
+            final_profile.family_policy_queued,
+            final_profile.family_policy_already_present,
+            final_profile.family_policy_rejected,
+            final_profile.funnel.runtime_born_policy_participant_ids,
+            final_profile
+                .funnel
+                .runtime_born_participants_with_subsequent_birth,
+            final_profile
+                .funnel
+                .subsequent_births_from_runtime_born_participants,
+            final_profile
+                .funnel
+                .runtime_born_participants_with_subsequent_g2_birth,
+            final_profile
+                .funnel
+                .subsequent_g2_births_from_runtime_born_participants,
         );
         return;
     }
