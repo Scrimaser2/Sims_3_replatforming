@@ -1,6 +1,6 @@
 # Roadmap
 
-Current Focus: TASK-073 quality завершён: fmt/check/Clippy, full serial workspace tests, default headless и ordinary characterization smoke прошли. Ожидается отдельное подтверждение перехода к docs.
+Current Focus: TASK-073 docs завершён: implementation boundary, review, workspace quality, smoke evidence и residual non-claims отражены в task и PROJECT_MAP. Ожидается отдельное подтверждение перехода к `done`.
 
 TASK-001 завершил `spec`; TASK-002 закрыт; TASK-003 прошёл review и quality; TASK-005 закрыт; TASK-006 закрыт.
 
@@ -394,7 +394,7 @@ TASK-058 closed: full `spec -> impl -> test -> review -> quality -> docs -> done
 | [TASK-070](tasks/TASK-070.md) | Positive Cohort Evidence for the Demographic Funnel | done | done / completed | TASK-065..068 |
 | [TASK-071](tasks/TASK-071.md) | Production Positive-Cohort Characterization | done | done / completed | TASK-065..070 |
 | [TASK-072](tasks/TASK-072.md) | Ordinary Demographic Selection Reachability | done | done / completed | TASK-066..071 |
-| [TASK-073](tasks/TASK-073.md) | Ordinary Demographic Local-Target Availability | in_progress | quality / completed | TASK-072 |
+| [TASK-073](tasks/TASK-073.md) | Ordinary Demographic Local-Target Availability | in_progress | docs / completed | TASK-072 |
 TASK-066 `spec` завершён: code-first проверены relationship-policy selection, lifecycle eligibility, sorted milestone IDs, monotonic Birth IDs и demographic aggregation. Текущий report складывает repeated actor-candidate visits и сравнивает их с dyadic completions; fixed prefix — первые 8 из 500 Sims, runtime-born IDs оказываются за пределами cohort. Opt-in demographic run прошёл: 9 profiles, repeat/continuation true, invariants 0; runtime-born 0, G2+ 0, shortfall `social_to_interaction`. Per-checkpoint candidate counters CLI не раскрывает. Product code/tests не изменялись; ожидается явный переход к `impl`.
 TASK-066 `impl` завершён: добавлены typed bounded selection diagnostics и новые opt-in report APIs; существующие policy/characterization report types, runner signatures и persistence serialization сохранены. Counters берутся в существующем bounded pass, aggregates label repeated visits; CLI печатает selection totals каждого seed × horizon. Scoped rustfmt check и `cargo check -p replatform-app --all-targets` прошли; tests не менялись/не запускались. Git diff/status недоступны без `.git`; ожидается явный переход к `test`.
 TASK-066 `test` завершён: focused app tests покрывают prefix/no-local-target, lifecycle/social-need exclusions, pair-budget remainder, duplicate pair/cooldown и per-profile aggregation по 9 seed × horizon; repeat/continuation equality проверены. `cargo fmt --all -- --check` и все focused `cargo test -p replatform-app ...` прошли. Dynamic population наблюдалась в checkpoint totals, поэтому тест проверяет identity сумм, не константу 500. Git metadata отсутствует. Следующий этап `review` явно подтверждён.
