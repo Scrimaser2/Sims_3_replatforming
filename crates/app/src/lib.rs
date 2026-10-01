@@ -1,5 +1,6 @@
 //! Cross-crate application orchestration boundaries.
 
+pub mod alpha_neighborhood;
 pub mod autonomous_century;
 pub mod birth_residual_risk;
 pub mod birth_risk;
@@ -25,6 +26,13 @@ pub mod story_progression;
 pub use daily::{
     advance_daily_step, advance_daily_step_with_scheduler, resolve_daily_decision,
     DailyDecisionResolution, DailyNavigationFailure, DailyStepReport,
+};
+
+pub use alpha_neighborhood::{
+    alpha_neighborhood_replay_digest, build_alpha_neighborhood,
+    reconstruct_alpha_neighborhood_streaming, validate_alpha_neighborhood, AlphaNeighborhoodError,
+    AlphaNeighborhoodFixture, AlphaNeighborhoodManifest, ALPHA_NEIGHBORHOOD_SCHEMA_VERSION,
+    ALPHA_NEIGHBORHOOD_SIM_COUNT,
 };
 
 pub use death_estate::{
@@ -158,6 +166,9 @@ pub use story_progression::{
     STORY_PROGRESSION_SCHEMA_VERSION,
 };
 
+#[cfg(test)]
+#[path = "test_modules/alpha_neighborhood.rs"]
+mod alpha_neighborhood_tests;
 #[cfg(test)]
 #[path = "test_modules/autonomous_century.rs"]
 mod autonomous_century_tests;

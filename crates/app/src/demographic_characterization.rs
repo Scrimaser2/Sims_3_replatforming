@@ -374,6 +374,16 @@ pub struct DemographicSelectionReachabilityProfile {
     /// Unique canonical pairs selected by full-population candidate evaluation.
     pub unique_local_pairs_in_population: usize,
     pub unique_local_pairs_with_outside_prefix_endpoint: usize,
+    /// Distinct Sim IDs present at any relationship reachability checkpoint.
+    pub unique_population_sims_observed: usize,
+    /// Distinct observed population Sim IDs with a SimulationContext lot assignment.
+    pub unique_population_sims_with_lot_observed: usize,
+    /// Distinct observed population Sim IDs with a WorldState position.
+    pub unique_population_sims_with_position_observed: usize,
+    /// Distinct observed population Sim IDs that had a lot assignment but no position.
+    pub unique_population_sims_with_lot_without_position_observed: usize,
+    /// Distinct position-map IDs observed without a corresponding population Sim.
+    pub unique_position_ids_without_population_sim_observed: usize,
     pub unique_actors_with_same_lot_target: usize,
     pub unique_actors_with_positioned_target: usize,
     pub unique_actors_with_stationary_target: usize,
@@ -525,6 +535,17 @@ fn reachability_profile(
                 !evidence.prefix_sim_ids.contains(left) || !evidence.prefix_sim_ids.contains(right)
             })
             .count(),
+        unique_population_sims_observed: evidence.population_sim_ids.len(),
+        unique_population_sims_with_lot_observed: evidence.population_sim_ids_with_lot.len(),
+        unique_population_sims_with_position_observed: evidence
+            .population_sim_ids_with_position
+            .len(),
+        unique_population_sims_with_lot_without_position_observed: evidence
+            .population_sim_ids_with_lot_without_position
+            .len(),
+        unique_position_ids_without_population_sim_observed: evidence
+            .population_position_ids_without_sim
+            .len(),
         unique_actors_with_same_lot_target: evidence.actors_with_same_lot_target.len(),
         unique_actors_with_positioned_target: evidence.actors_with_positioned_target.len(),
         unique_actors_with_stationary_target: evidence.actors_with_stationary_target.len(),
@@ -568,6 +589,11 @@ struct ProfileState {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct DemographicSelectionReachabilityEvidence {
+    population_sim_ids: BTreeSet<replatform_simulation::SimId>,
+    population_sim_ids_with_lot: BTreeSet<replatform_simulation::SimId>,
+    population_sim_ids_with_position: BTreeSet<replatform_simulation::SimId>,
+    population_sim_ids_with_lot_without_position: BTreeSet<replatform_simulation::SimId>,
+    population_position_ids_without_sim: BTreeSet<replatform_simulation::SimId>,
     prefix_sim_ids: BTreeSet<replatform_simulation::SimId>,
     prefix_actor_ids: BTreeSet<replatform_simulation::SimId>,
     prefix_actors_with_local_target: BTreeSet<replatform_simulation::SimId>,
@@ -594,6 +620,16 @@ impl DemographicSelectionReachabilityEvidence {
         &mut self,
         observation: crate::relationship_policy::RelationshipSelectionReachability,
     ) {
+        self.population_sim_ids
+            .extend(observation.population_sim_ids);
+        self.population_sim_ids_with_lot
+            .extend(observation.population_sim_ids_with_lot);
+        self.population_sim_ids_with_position
+            .extend(observation.population_sim_ids_with_position);
+        self.population_sim_ids_with_lot_without_position
+            .extend(observation.population_sim_ids_with_lot_without_position);
+        self.population_position_ids_without_sim
+            .extend(observation.population_position_ids_without_sim);
         self.prefix_sim_ids.extend(observation.prefix_sim_ids);
         self.prefix_actor_ids.extend(observation.prefix_actor_ids);
         self.prefix_actors_with_local_target

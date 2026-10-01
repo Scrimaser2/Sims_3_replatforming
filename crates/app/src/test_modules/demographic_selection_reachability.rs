@@ -334,6 +334,14 @@ fn reachability_aggregation_deduplicates_actor_and_edge_identities_across_checkp
     assert_eq!(once.unique_actors_with_same_lot_target, 2);
     assert_eq!(once.unique_eligible_local_edges, 2);
     assert_eq!(once.unique_eligible_local_pairs, 1);
+    assert_eq!(once.unique_population_sims_observed, 10);
+    assert_eq!(once.unique_population_sims_with_lot_observed, 2);
+    assert_eq!(once.unique_population_sims_with_position_observed, 10);
+    assert_eq!(
+        once.unique_population_sims_with_lot_without_position_observed,
+        0
+    );
+    assert_eq!(once.unique_position_ids_without_population_sim_observed, 0);
     assert_eq!(
         twice.unique_actors_with_same_lot_target,
         once.unique_actors_with_same_lot_target
@@ -345,6 +353,42 @@ fn reachability_aggregation_deduplicates_actor_and_edge_identities_across_checkp
     assert_eq!(
         twice.unique_eligible_local_pairs,
         once.unique_eligible_local_pairs
+    );
+    assert_eq!(
+        twice.unique_population_sims_observed,
+        once.unique_population_sims_observed
+    );
+    assert_eq!(
+        twice.unique_population_sims_with_position_observed,
+        once.unique_population_sims_with_position_observed
+    );
+}
+
+#[test]
+fn reachability_reports_lot_assigned_unpositioned_and_orphan_position_identities() {
+    let (mut world, context, _, _) = local_target_stage_fixture();
+    let unpositioned_id = world.sims[0].id;
+    let orphan_position_id = replatform_simulation::SimId(999);
+    world.sim_positions.remove(&unpositioned_id);
+    world
+        .sim_positions
+        .insert(orphan_position_id, replatform_simulation::CellId(9));
+
+    let observation = observe_local_target_stages(&world, &context);
+    let mut evidence = DemographicSelectionReachabilityEvidence::default();
+    evidence.record(observation);
+    let profile = reachability_profile(73, 1, &evidence);
+
+    assert_eq!(profile.unique_population_sims_observed, 10);
+    assert_eq!(profile.unique_population_sims_with_lot_observed, 2);
+    assert_eq!(profile.unique_population_sims_with_position_observed, 9);
+    assert_eq!(
+        profile.unique_population_sims_with_lot_without_position_observed,
+        1
+    );
+    assert_eq!(
+        profile.unique_position_ids_without_population_sim_observed,
+        1
     );
 }
 
@@ -369,6 +413,20 @@ fn characterization_report_keeps_reachability_repeatable_and_continuable() {
     );
     assert_eq!(profile.seed, 42);
     assert_eq!(profile.years, 1);
+    assert!(profile.unique_population_sims_observed >= 10);
+    assert!(profile.unique_population_sims_with_lot_observed >= 10);
+    assert!(
+        profile.unique_population_sims_with_position_observed
+            <= profile.unique_population_sims_observed
+    );
+    assert!(
+        profile.unique_population_sims_with_lot_without_position_observed
+            <= profile.unique_population_sims_with_lot_observed
+    );
+    assert_eq!(
+        profile.unique_position_ids_without_population_sim_observed,
+        0
+    );
     assert!(profile.unique_eligible_local_pairs <= profile.unique_eligible_local_edges);
     assert!(
         profile.unique_eligible_actors_in_population >= profile.unique_eligible_actors_in_prefix

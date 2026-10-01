@@ -77,6 +77,11 @@ pub struct RelationshipSelectionDiagnostics {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 /// Read-only comparison of local relationship reachability at two candidate-prefix sizes.
 pub(crate) struct RelationshipSelectionReachability {
+    pub population_sim_ids: BTreeSet<SimId>,
+    pub population_sim_ids_with_lot: BTreeSet<SimId>,
+    pub population_sim_ids_with_position: BTreeSet<SimId>,
+    pub population_sim_ids_with_lot_without_position: BTreeSet<SimId>,
+    pub population_position_ids_without_sim: BTreeSet<SimId>,
     pub prefix_sim_ids: BTreeSet<SimId>,
     pub prefix_actor_ids: BTreeSet<SimId>,
     pub prefix_actors_with_local_target: BTreeSet<SimId>,
@@ -152,7 +157,36 @@ pub(crate) fn relationship_selection_reachability(
         .map(|sim| sim.id)
         .collect::<Vec<_>>();
     let population_targets = world.sims.iter().map(|sim| sim.id).collect::<Vec<_>>();
+    let population_sim_ids = world.sims.iter().map(|sim| sim.id).collect::<BTreeSet<_>>();
+    let population_position_ids_without_sim = world
+        .sim_positions
+        .keys()
+        .filter(|id| !population_sim_ids.contains(id))
+        .copied()
+        .collect();
     let mut result = RelationshipSelectionReachability {
+        population_sim_ids,
+        population_sim_ids_with_lot: world
+            .sims
+            .iter()
+            .filter(|sim| context.sim_lots.contains_key(&sim.id))
+            .map(|sim| sim.id)
+            .collect(),
+        population_sim_ids_with_position: world
+            .sims
+            .iter()
+            .filter(|sim| world.sim_positions.contains_key(&sim.id))
+            .map(|sim| sim.id)
+            .collect(),
+        population_sim_ids_with_lot_without_position: world
+            .sims
+            .iter()
+            .filter(|sim| {
+                context.sim_lots.contains_key(&sim.id) && !world.sim_positions.contains_key(&sim.id)
+            })
+            .map(|sim| sim.id)
+            .collect(),
+        population_position_ids_without_sim,
         prefix_sim_ids: prefix_ids,
         prefix_actor_ids: prefix_actors.iter().copied().collect(),
         population_actor_ids: population_actors.iter().copied().collect(),

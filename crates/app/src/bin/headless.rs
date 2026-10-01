@@ -1129,7 +1129,7 @@ fn main() {
                 selection.dispatch_advance_failures,
             );
             println!(
-                "Demographic selection reachability: seed={}, years={}, evidence=read_only, ordinary_prefix={}, unique_eligible_actors_in_prefix={}, unique_actors_with_local_target_in_prefix={}, unique_eligible_targets_in_prefix={}, unique_selected_targets_in_prefix={}, unique_local_pairs_in_prefix={}, unique_eligible_actors_in_population={}, unique_eligible_actors_outside_prefix={}, unique_actors_with_local_target_outside_prefix={}, unique_actors_with_local_target_in_population={}, unique_eligible_targets_in_population={}, unique_eligible_targets_outside_prefix={}, unique_selected_targets_in_population={}, unique_selected_targets_outside_prefix={}, unique_local_pairs_in_population={}, unique_local_pairs_with_outside_prefix_endpoint={}, unique_actors_with_same_lot_target={}, unique_actors_with_positioned_target={}, unique_actors_with_stationary_target={}, unique_actors_with_live_policy_target={}, unique_actors_with_socially_active_target={}, unique_actors_with_unbusy_target={}, unique_eligible_local_edges={}, unique_eligible_local_pairs={}",
+                "Demographic selection reachability: seed={}, years={}, evidence=read_only, ordinary_prefix={}, unique_eligible_actors_in_prefix={}, unique_actors_with_local_target_in_prefix={}, unique_eligible_targets_in_prefix={}, unique_selected_targets_in_prefix={}, unique_local_pairs_in_prefix={}, unique_eligible_actors_in_population={}, unique_eligible_actors_outside_prefix={}, unique_actors_with_local_target_outside_prefix={}, unique_actors_with_local_target_in_population={}, unique_eligible_targets_in_population={}, unique_eligible_targets_outside_prefix={}, unique_selected_targets_in_population={}, unique_selected_targets_outside_prefix={}, unique_local_pairs_in_population={}, unique_local_pairs_with_outside_prefix_endpoint={}, unique_population_sims_observed={}, unique_population_sims_with_lot_observed={}, unique_population_sims_with_position_observed={}, unique_population_sims_with_lot_without_position_observed={}, unique_position_ids_without_population_sim_observed={}, unique_actors_with_same_lot_target={}, unique_actors_with_positioned_target={}, unique_actors_with_stationary_target={}, unique_actors_with_live_policy_target={}, unique_actors_with_socially_active_target={}, unique_actors_with_unbusy_target={}, unique_eligible_local_edges={}, unique_eligible_local_pairs={}",
                 reachability.seed,
                 reachability.years,
                 reachability.ordinary_prefix_limit,
@@ -1148,6 +1148,11 @@ fn main() {
                 reachability.unique_selected_targets_outside_prefix,
                 reachability.unique_local_pairs_in_population,
                 reachability.unique_local_pairs_with_outside_prefix_endpoint,
+                reachability.unique_population_sims_observed,
+                reachability.unique_population_sims_with_lot_observed,
+                reachability.unique_population_sims_with_position_observed,
+                reachability.unique_population_sims_with_lot_without_position_observed,
+                reachability.unique_position_ids_without_population_sim_observed,
                 reachability.unique_actors_with_same_lot_target,
                 reachability.unique_actors_with_positioned_target,
                 reachability.unique_actors_with_stationary_target,
