@@ -178,3 +178,68 @@ fn full_action_queue_returns_typed_bounded_idle_decision() {
     assert_eq!(result.diagnostic.reason, DecisionReason::ActionQueueFull);
     assert!(matches!(result.decision, DailyDecision::Idle { .. }));
 }
+
+#[test]
+fn interrupted_front_action_returns_recovery_intent_in_diagnostic_mode() {
+    let mut world = world_at(0, 0.1, WorldObjectKind::Fridge);
+    let mut action = Action::new(ActionId(7), ActionKind::Eat, 2);
+    action.status = ActionStatus::Interrupted;
+    world.sims[0].actions.push_back(action);
+    let context = SimulationContext::new(SimulationSeed(42));
+
+    let result = Planner
+        .choose_daily_decision_with_diagnostic(&world, SimId(1), &context)
+        .unwrap();
+
+    assert_eq!(
+        result.diagnostic.reason,
+        DecisionReason::RecoverInterruptedAction
+    );
+    assert!(matches!(
+        result.decision,
+        DailyDecision::RecoverInterrupted {
+            phase: DailyPhase::Night
+        }
+    ));
+}
+
+#[test]
+fn proposed_plan_cannot_overfill_a_partially_occupied_action_queue() {
+    let mut world = world_at(0, 0.1, WorldObjectKind::Fridge);
+    let mut existing = Action::new(ActionId(7), ActionKind::Eat, 2);
+    existing.status = ActionStatus::Failed;
+    world.sims[0].actions.push_back(existing);
+    let context = SimulationContext::new(SimulationSeed(42));
+
+    let result = Planner
+        .choose_daily_decision_with_diagnostic(&world, SimId(1), &context)
+        .unwrap();
+
+    assert_eq!(result.diagnostic.reason, DecisionReason::ActionQueueFull);
+    assert!(matches!(result.decision, DailyDecision::Idle { .. }));
+    assert_eq!(world.sims[0].actions.len(), 1);
+}
+
+#[test]
+fn missing_food_object_has_a_typed_candidate_and_decision_reason() {
+    let world = world_at(0, 0.1, WorldObjectKind::Bed);
+    let context = SimulationContext::new(SimulationSeed(42));
+
+    let result = Planner
+        .choose_daily_decision_with_diagnostic(&world, SimId(1), &context)
+        .unwrap();
+
+    assert_eq!(result.diagnostic.reason, DecisionReason::NoFoodObject);
+    let DailyDecision::Action { plan, .. } = result.decision else {
+        panic!("missing food is returned as an explained rejected candidate");
+    };
+    assert!(plan.actions.is_empty());
+    assert!(plan
+        .explanation
+        .typed_rejection_reasons
+        .contains(&CandidateRejectionReason::NoFoodObject));
+    assert!(plan
+        .explanation
+        .rejection_reasons
+        .contains(&"no_food_object"));
+}

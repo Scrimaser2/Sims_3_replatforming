@@ -13,13 +13,20 @@ pub const MAX_ACTION_QUEUE_LENGTH: usize = 3;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DecisionReason {
     ContinueAction,
+    RecoverInterruptedAction,
     ContinueMovement,
     ReturnHome,
     HungerNeed,
     RestNeed,
     SocialNeed,
     NoEligibleAction,
+    NoFoodObject,
     ActionQueueFull,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CandidateRejectionReason {
+    NoFoodObject,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -93,6 +100,7 @@ pub struct DecisionExplanation {
     pub candidates: Vec<ScoreFactor>,
     pub selected_goal: Option<Goal>,
     pub rejection_reasons: Vec<&'static str>,
+    pub typed_rejection_reasons: Vec<CandidateRejectionReason>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -104,6 +112,9 @@ pub struct ActionPlan {
 #[derive(Clone, Debug, PartialEq)]
 pub enum DailyDecision {
     ContinueCurrent {
+        phase: DailyPhase,
+    },
+    RecoverInterrupted {
         phase: DailyPhase,
     },
     ReturnHome {
@@ -247,6 +258,20 @@ impl Planner {
     ) -> Option<ExplainedDailyDecision> {
         let sim = world.sims.iter().find(|sim| sim.id == sim_id)?;
         let phase = DailyPhase::at(world.time);
+        if use_trait_emotion_priority
+            && sim
+                .actions
+                .front()
+                .is_some_and(|action| action.status == ActionStatus::Interrupted)
+        {
+            return Some(explained(
+                world,
+                context,
+                sim_id,
+                DecisionReason::RecoverInterruptedAction,
+                DailyDecision::RecoverInterrupted { phase },
+            ));
+        }
         let current_action = sim.actions.front().is_some_and(|action| {
             matches!(action.status, ActionStatus::Queued | ActionStatus::Running)
         });
@@ -319,9 +344,27 @@ impl Planner {
         if let Some(plan) =
             self.choose_plan_with_priority(world, sim_id, context, use_trait_emotion_priority)
         {
+            if use_trait_emotion_priority
+                && sim.actions.len().saturating_add(plan.actions.len()) > MAX_ACTION_QUEUE_LENGTH
+            {
+                return Some(explained(
+                    world,
+                    context,
+                    sim_id,
+                    DecisionReason::ActionQueueFull,
+                    DailyDecision::Idle { phase },
+                ));
+            }
             let reason = match plan.explanation.selected_goal {
                 Some(Goal::SatisfyHunger) => DecisionReason::HungerNeed,
                 Some(Goal::Rest) => DecisionReason::RestNeed,
+                None if plan
+                    .explanation
+                    .typed_rejection_reasons
+                    .contains(&CandidateRejectionReason::NoFoodObject) =>
+                {
+                    DecisionReason::NoFoodObject
+                }
                 None => DecisionReason::NoEligibleAction,
             };
             return Some(explained(
@@ -356,6 +399,7 @@ impl Planner {
         match self.choose_daily_decision(world, sim_id, context)? {
             DailyDecision::Action { phase, plan } => Some((phase, plan)),
             DailyDecision::ContinueCurrent { .. }
+            | DailyDecision::RecoverInterrupted { .. }
             | DailyDecision::ReturnHome { .. }
             | DailyDecision::Social { .. }
             | DailyDecision::Idle { .. } => None,
@@ -450,11 +494,15 @@ impl Planner {
             }],
             selected_goal: None,
             rejection_reasons: Vec::new(),
+            typed_rejection_reasons: Vec::new(),
         };
 
         if hunger < hunger_threshold {
             if !has_food_object {
                 explanation.rejection_reasons.push("no_food_object");
+                explanation
+                    .typed_rejection_reasons
+                    .push(CandidateRejectionReason::NoFoodObject);
                 return Some(ActionPlan {
                     actions: Vec::new(),
                     explanation,

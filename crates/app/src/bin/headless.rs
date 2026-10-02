@@ -745,7 +745,7 @@ fn main() {
         let report =
             run_needs_traits_emotions_alpha(42).expect("autonomy alpha fixture should build");
         println!(
-            "Autonomy alpha: sims={}, decisions={}, hunger={}, social={}, other={}, action_plans={}, completed_meals={}, social_interactions={}, stuck_sims={}, decision_digest={}, effect_digest={}, diagnostics={:?}",
+            "Autonomy alpha: sims={}, decisions={}, hunger={}, social={}, other={}, action_plans={}, completed_meals={}, social_interactions={}, interrupted_recovered={}, recovery_failures={}, stuck_sims={}, decision_digest={}, effect_digest={}, diagnostics={:?}",
             report.sims,
             report.decisions,
             report.hunger_decisions,
@@ -754,6 +754,8 @@ fn main() {
             report.actions_enqueued,
             report.completed_meals,
             report.social_interactions,
+            report.interrupted_actions_recovered,
+            report.action_recovery_failures,
             report.stuck_sims,
             report.decision_digest,
             report.effect_digest,

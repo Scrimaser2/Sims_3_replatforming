@@ -5,8 +5,8 @@ use replatform_navigation::{
     ReservationTable,
 };
 use replatform_simulation::{
-    enqueue_actions, Scheduler, SimId, SimulationContext, SimulationPhase, SimulationTrace,
-    WorldState,
+    enqueue_actions, recover_interrupted_action, Scheduler, SimId, SimulationContext,
+    SimulationPhase, SimulationTrace, WorldState,
 };
 use replatform_world::{DistrictLayout, StreamingState};
 
@@ -62,6 +62,11 @@ pub fn advance_daily_step(
                     enqueue_actions(sim, plan.actions);
                     report.actions_enqueued = report.actions_enqueued.saturating_add(1);
                 } else {
+                    report.failures = report.failures.saturating_add(1);
+                }
+            }
+            DailyDecision::RecoverInterrupted { .. } => {
+                if !recover_interrupted_action(world, sim_id, trace) {
                     report.failures = report.failures.saturating_add(1);
                 }
             }

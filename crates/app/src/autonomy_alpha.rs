@@ -5,8 +5,9 @@ use crate::alpha_neighborhood::{
 };
 use replatform_autonomy::{DecisionReason, Planner};
 use replatform_simulation::{
-    advance_action_queues, apply_social_interaction, enqueue_actions, GameTime, InteractionId,
-    Motive, ObjectId, SimId, SimulationTrace, SocialContext, SocialInteractionRequest, Tick,
+    advance_action_queues, apply_social_interaction, enqueue_actions, recover_interrupted_action,
+    GameTime, InteractionId, Motive, ObjectId, SimId, SimulationTrace, SocialContext,
+    SocialInteractionRequest, Tick,
 };
 use replatform_world::{WorldObject, WorldObjectKind};
 
@@ -23,6 +24,8 @@ pub struct AutonomyAlphaReport {
     pub actions_enqueued: usize,
     pub completed_meals: usize,
     pub social_interactions: usize,
+    pub interrupted_actions_recovered: usize,
+    pub action_recovery_failures: usize,
     pub stuck_sims: usize,
     pub diagnostics: Vec<replatform_autonomy::DailyDecisionDiagnostic>,
     pub decision_digest: u64,
@@ -106,11 +109,20 @@ pub fn run_needs_traits_emotions_alpha(
         }
         match explained.decision {
             replatform_autonomy::DailyDecision::Action { plan, .. } => {
-                if plan.actions.len() <= replatform_autonomy::MAX_PLAN_LENGTH {
-                    if let Some(sim) = fixture.world.sims.iter_mut().find(|sim| sim.id == sim_id) {
+                if let Some(sim) = fixture.world.sims.iter_mut().find(|sim| sim.id == sim_id) {
+                    if sim.actions.len().saturating_add(plan.actions.len())
+                        <= replatform_autonomy::MAX_ACTION_QUEUE_LENGTH
+                    {
                         report.actions_enqueued += 1;
                         enqueue_actions(sim, plan.actions);
                     }
+                }
+            }
+            replatform_autonomy::DailyDecision::RecoverInterrupted { .. } => {
+                if recover_interrupted_action(&mut fixture.world, sim_id, &mut trace) {
+                    report.interrupted_actions_recovered += 1;
+                } else {
+                    report.action_recovery_failures += 1;
                 }
             }
             replatform_autonomy::DailyDecision::Social { intent, .. } => {
@@ -166,13 +178,15 @@ pub fn run_needs_traits_emotions_alpha(
 fn digest_decision(digest: u64, diagnostic: &replatform_autonomy::DailyDecisionDiagnostic) -> u64 {
     let reason: u64 = match diagnostic.reason {
         DecisionReason::ContinueAction => 1,
-        DecisionReason::ContinueMovement => 2,
-        DecisionReason::ReturnHome => 3,
-        DecisionReason::HungerNeed => 4,
-        DecisionReason::RestNeed => 5,
-        DecisionReason::SocialNeed => 6,
-        DecisionReason::NoEligibleAction => 7,
-        DecisionReason::ActionQueueFull => 8,
+        DecisionReason::RecoverInterruptedAction => 2,
+        DecisionReason::ContinueMovement => 3,
+        DecisionReason::ReturnHome => 4,
+        DecisionReason::HungerNeed => 5,
+        DecisionReason::RestNeed => 6,
+        DecisionReason::SocialNeed => 7,
+        DecisionReason::NoEligibleAction => 8,
+        DecisionReason::NoFoodObject => 9,
+        DecisionReason::ActionQueueFull => 10,
     };
     digest
         .wrapping_mul(1_099_511_628_211)
