@@ -1,8 +1,8 @@
 ---
 id: TASK-076
 title: "Needs, Traits, Emotions and Autonomy Integration"
-status: in_progress
-current_step: test
+status: done
+current_step: done
 step_status: completed
 updated: 2026-10-02
 ---
@@ -82,17 +82,27 @@ Single-threaded serialized runtime подтверждён устройством
 - Зафиксировано: needs ограничены имеющимися hunger/social need; trait/emotion набор переиспользуется без расширения каталога.
 - Открытых продуктовых вопросов, блокирующих имплементацию в этом bounded scope, не выявлено. Численные веса/пороги и точный набор typed reason variants являются локальной реализацией утверждённого поведения, если они остаются детерминированными, объяснимыми и bounded.
 
+## Итог документации
+
+TASK-076 реализована в commit `c22b8f84535ad8e56c500bea50720f229e990f56` (`fix(autonomy): recover interrupted plans safely`). `crates/autonomy` добавляет typed recovery intent для interrupted front action в diagnostic planner API, admission guard для `existing queue + complete plan <= MAX_ACTION_QUEUE_LENGTH`, typed `NoFoodObject` candidate/decision reason при сохранении legacy string labels. App alpha path вызывает canonical simulation recovery API, считает recovery success/failure и печатает counters; default replay остался прежним. Добавлены три planner regressions для recovery intent, переполнения очереди на частично занятом queue и typed отсутствующего food object.
+
+Изменённые product/test файлы: `crates/autonomy/src/lib.rs`, `crates/autonomy/src/test_modules/daily_life.rs`, `crates/app/src/daily.rs`, `crates/app/src/autonomy_alpha.rs`, `crates/app/src/bin/headless.rs`. Workflow evidence сохранён выше; full workspace quality прошёл. Default headless replay наблюдался на Tick `1728015`, hash `4934821821064291360`, digest `628143981352285991`. Повторные alpha outputs равны: 10 Sims/10 decisions, 5 meals, 2 social interactions, 0 stuck, decision digest `6243274113576745297`, effect digest `7619528076852525525`.
+
+Два независимых `gpt-6-luna high` reviewers оценили один commit и взаимно проверили выводы; consensus `APPROVED`, actionable findings в opt-in alpha scope нет. Обсуждался default scheduler path: он сохраняет прежнее поведение и не использует diagnostic recovery intent, поэтому fast-forward-created `Interrupted` action может оставаться на front. Это принято как вне scope согласно opt-in/default-preservation contract. В `advance_daily_step` присутствует recovery match arm, но текущий default planner его не выдаёт. Alpha fixture не inject-ит Interrupted action, поэтому app recovery integration branch не проверен end-to-end; planner intent и simulation owner recovery проверяются отдельными тестами.
+
+Quality: `cargo fmt --all -- --check`, `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace --quiet` и `git diff --check` прошли. Workspace suite: app lib 113/113 (525.58s), performance 9/9, simulation 131/131 и оставшиеся unit/integration/doc-test targets без failures. Opt-in report smoke и default headless smoke прошли. Не заявляются GUI/player behavior, production-scale behavior, fairness/balance, concurrent callers или app recovery end-to-end.
+
 ## Журнал этапов
 
 | Этап | Готово | Состояние | Дата | Результат / основание |
 | --- | --- | --- | --- | --- |
 | spec | - [x] | completed | 2026-10-02 | Проверены ownership, planner/action/social/persistence контракты; bounded opt-in 10-Sim contract и verification plan записаны; code/tests не менялись. |
-| impl | - [x] | completed | 2026-10-02 | Corrective pass: legacy `choose_daily_decision`/`choose_plan` используют прежние thresholds; dynamic trait/emotion priority и queue cap действуют только через opt-in diagnostic API, используемый alpha fixture. `cargo fmt --all`, `cargo check -p replatform-autonomy -p replatform-app --all-targets` и `git diff --check` прошли. Default replay hash пока не перепроверен; предыдущий результат и mismatch сохранены в test row. |
-| test | - [x] | completed | 2026-10-02 | После corrective impl: autonomy focused `6/6`, app alpha `1/1`, simulation action lifecycle `8/8`; opt-in `--autonomy-alpha`: 10 Sims/10 decisions, 5 hunger plans/5 completed meals, 2 social effects, 0 stuck, stable repeated full report. Default headless восстановлен: Tick `1728015`, replay hash `4934821821064291360`, digest `628143981352285991`. `cargo fmt --all -- --check` и `git diff --check` прошли. Предыдущая попытка с hash `2501301136854310787` закрыта corrective impl; полный workspace suite не запускался. |
-| review | - [ ] | pending | - | Требует отдельного подтверждения перехода. |
-| quality | - [ ] | pending | - | Требует отдельного подтверждения перехода. |
-| docs | - [ ] | pending | - | Требует отдельного подтверждения перехода. |
-| done | - [ ] | pending | - | Требует отдельного подтверждения перехода. |
+| impl | - [x] | completed | 2026-10-02 | По трём findings: diagnostic planner отдаёт `RecoverInterrupted` для Interrupted front, alpha integration вызывает simulation recovery API и учитывает recovery outcomes; admission cap проверяет текущую очередь + весь план против лимита 3; no-food refusal получает typed candidate/decision reason, сохраняя legacy string. Проверки: `cargo fmt --all` и `cargo fmt --all -- --check` прошли; `cargo check -p replatform-autonomy -p replatform-app --all-targets` прошёл; `git diff --check` прошёл. Тесты не менялись и не запускались. Review/test evidence предыдущего candidate stale. |
+| test | - [x] | completed | 2026-10-02 | Добавлены planner regressions: interrupted front -> typed recovery intent, queue length 1 + трехшаговый plan отклоняются, missing fridge даёт typed candidate/decision refusal. `cargo test -p replatform-autonomy`: 20/20; `cargo test -p replatform-simulation actions`: 8/8, включая recovery owner lifecycle; `cargo test -p replatform-app ten_sim_autonomy_scenario_repeats_decisions_and_owner_effects`: 1/1. Два `cargo run -p replatform-app --bin replatform-headless -- --autonomy-alpha` дали идентичный report: 10 Sims/10 decisions, 5 meals, 2 social effects, 0 stuck, decision digest `6243274113576745297`, effect digest `7619528076852525525`. Default headless: Tick `1728015`, replay hash `4934821821064291360`, digest `628143981352285991` (совпадает с baseline). `cargo fmt --all -- --check`, `git diff --check` прошли. Alpha fixture не вводит interrupted action, поэтому recovery counters runtime остаются 0; planner intent и simulation owner проверены отдельно, app recovery integration runtime path не exercised. Полный workspace suite не запускался. |
+| review | - [x] | completed | 2026-10-02 | Candidate `c22b8f84535ad8e56c500bea50720f229e990f56`; два независимых review на `gpt-6-luna high` и reciprocal critique завершены. Оба нашли, что default `advance_daily_step` не восстанавливает Interrupted front, но после сопоставления с task contract признали это вне TASK-076: recovery относится к opt-in alpha path, а default runtime semantics должны сохраниться. Consensus: `APPROVED`, actionable findings по принятому scope отсутствуют. Residual: app alpha recovery arm не exercised end-to-end, т.к. fixture не inject-ит Interrupted action; тестируются planner intent и simulation owner отдельно. Reviewer agent также счёл daily recovery arm unreachable/лишним в default path, но не runtime defect.
+| quality | - [x] | completed | 2026-10-02 | `cargo fmt --all -- --check`, `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace --quiet` и `git diff --check` прошли. Полный workspace suite: app lib 113/113 (525.58s), performance 9/9, simulation 131/131, остальные unit/integration/doc-test targets без failures. Default headless smoke прошёл: Tick `1728015`, replay hash `4934821821064291360`, digest `628143981352285991`. Opt-in `--autonomy-alpha` smoke прошёл: 10 Sims/10 decisions, 5 completed meals, 2 social interactions, 0 stuck; decision digest `6243274113576745297`, effect digest `7619528076852525525`; recovery counters 0, т.к. fixture не содержит interrupted actions. App recovery integration end-to-end остаётся unverified по review residual. Незатронутые `.DS_Store` и `target/` оставлены. Следующий переход к `docs` требует отдельного подтверждения.
+| docs | - [x] | completed | 2026-10-02 | Добавлен итог реализации с commit и изменёнными файлами, фактические test/quality/replay evidence и ограничения; Project Map и roadmap синхронизированы. App recovery integration end-to-end и поведение при default scheduler interruptions оставлены явно в residual scope. |
+| done | - [x] | completed | 2026-10-02 | TASK-076 закрыта после завершения `spec -> impl -> test -> review -> quality -> docs`; commit реализации `c22b8f8` и quality evidence зафиксированы. Финальные task, roadmap и Project Map изменения вошли в отдельный documentation commit; незатронутые `.DS_Store` и `target/` не включались.
 
 ## Workflow
 
@@ -101,9 +111,9 @@ Single-threaded serialized runtime подтверждён устройством
 | spec | completed |
 | impl | completed |
 | test | completed |
-| review | pending |
-| quality | pending |
-| docs | pending |
-| done | pending |
+| review | completed |
+| quality | completed |
+| docs | completed |
+| done | completed |
 
-Текущий этап: `test / completed`; следующий переход к `review` требует отдельного подтверждения.
+Текущий этап: `done / completed`; TASK-076 закрыта по полному workflow. Реализация и итоговые workflow-документы сохранены в отдельных commits.
