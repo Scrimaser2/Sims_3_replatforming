@@ -8,8 +8,8 @@ use replatform_simulation::{
 };
 use replatform_world::{
     Building, BuildingId, CellId, DistrictId, DistrictLayout, HouseLayout, Lot, LotId, MacroLinkId,
-    Portal, PortalId, PublicPlaceId, RegionId, RegionSnapshot, StreamFailure, StreamingState, Zone,
-    ZoneId, ZoneKind,
+    ObjectId, Portal, PortalId, PublicPlaceId, RegionId, RegionSnapshot, RoadSegmentId,
+    StreamFailure, StreamingState, Zone, ZoneId, ZoneKind,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -355,6 +355,32 @@ pub fn validate_alpha_neighborhood(
                 ));
             }
         }
+        let mut region_macro_link_ids = BTreeSet::new();
+        for macro_link_id in &region.macro_link_ids {
+            if !region_macro_link_ids.insert(*macro_link_id) {
+                return Err(AlphaNeighborhoodError::InvalidState(
+                    "region snapshot contains a duplicate macro-link reference",
+                ));
+            }
+            let Some(macro_link) = district
+                .macro_links
+                .iter()
+                .find(|macro_link| macro_link.id == *macro_link_id)
+            else {
+                return Err(AlphaNeighborhoodError::InvalidState(
+                    "region snapshot references an unknown macro link",
+                ));
+            };
+            let endpoint_regions_match = [macro_link.from_lot, macro_link.to_lot]
+                .into_iter()
+                .filter_map(|lot_id| district.lots.get(&lot_id))
+                .any(|lot| lot.region_id == *region_id);
+            if !endpoint_regions_match {
+                return Err(AlphaNeighborhoodError::InvalidState(
+                    "region snapshot references a macro link outside its endpoints",
+                ));
+            }
+        }
     }
     for (lot_id, lot) in &district.lots {
         if lot.id != *lot_id {
@@ -397,6 +423,78 @@ pub fn validate_alpha_neighborhood(
         } else if lot.public_place_id.is_none() || zone.kind != ZoneKind::Public {
             return Err(AlphaNeighborhoodError::InvalidState(
                 "non-residential lot lacks a public place and public zone",
+            ));
+        }
+    }
+    let mut macro_link_ids = BTreeSet::new();
+    for macro_link in &district.macro_links {
+        if !macro_link_ids.insert(macro_link.id) {
+            return Err(AlphaNeighborhoodError::InvalidState(
+                "district contains duplicate macro-link identities",
+            ));
+        }
+        let Some(from_lot) = district.lots.get(&macro_link.from_lot) else {
+            return Err(AlphaNeighborhoodError::InvalidState(
+                "macro link references an unknown origin lot",
+            ));
+        };
+        let Some(to_lot) = district.lots.get(&macro_link.to_lot) else {
+            return Err(AlphaNeighborhoodError::InvalidState(
+                "macro link references an unknown destination lot",
+            ));
+        };
+        if !district.regions.contains_key(&macro_link.region_id)
+            || !district
+                .regions
+                .get(&from_lot.region_id)
+                .is_some_and(|region| region.macro_link_ids.contains(&macro_link.id))
+            || !district
+                .regions
+                .get(&to_lot.region_id)
+                .is_some_and(|region| region.macro_link_ids.contains(&macro_link.id))
+        {
+            return Err(AlphaNeighborhoodError::InvalidState(
+                "macro link region references are incomplete or inconsistent",
+            ));
+        }
+    }
+    let mut road_segment_ids = BTreeSet::<RoadSegmentId>::new();
+    for road_segment in &district.road_segments {
+        if !road_segment_ids.insert(road_segment.id)
+            || !district.lots.contains_key(&road_segment.from_lot)
+            || !district.lots.contains_key(&road_segment.to_lot)
+        {
+            return Err(AlphaNeighborhoodError::InvalidState(
+                "road segment has a duplicate identity or unknown endpoint lot",
+            ));
+        }
+    }
+    let world_object_ids = world
+        .objects
+        .iter()
+        .map(|object| object.id)
+        .collect::<BTreeSet<ObjectId>>();
+    for (object_id, location) in &district.object_locations {
+        let Some(lot) = district.lots.get(&location.lot_id) else {
+            return Err(AlphaNeighborhoodError::InvalidState(
+                "object location references an unknown lot",
+            ));
+        };
+        if !world_object_ids.contains(object_id)
+            || !district.regions.contains_key(&location.region_id)
+            || location.region_id != lot.region_id
+            || match location.building_id {
+                Some(building_id) => {
+                    lot.building_id != Some(building_id)
+                        || location.cell_id.is_some_and(|cell| {
+                            cell_owners.get(&cell) != Some(&(location.lot_id, building_id))
+                        })
+                }
+                None => location.cell_id.is_some(),
+            }
+        {
+            return Err(AlphaNeighborhoodError::InvalidState(
+                "object location references inconsistent region, lot, building, cell, or object identity",
             ));
         }
     }

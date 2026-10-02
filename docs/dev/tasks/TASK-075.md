@@ -4,7 +4,7 @@ title: "Alpha Neighborhood Fixture and Spatial Placement"
 status: in_progress
 current_step: test
 step_status: completed
-updated: 2026-10-01
+updated: 2026-10-02
 ---
 
 # Цель
@@ -149,7 +149,7 @@ Repeat review completed with changes requested. Return to `impl` requires an exp
 | spec | completed |
 | impl | completed |
 | test | completed |
-| review | completed (`CHANGES REQUESTED`) |
+| review | ready (previous `CHANGES REQUESTED` verdict is stale for this corrected candidate) |
 | quality | pending |
 | docs | pending |
 | done | pending |
@@ -159,9 +159,11 @@ Repeat review completed with changes requested. Return to `impl` requires an exp
 | Этап | Готово | Состояние | Дата | Результат / основание |
 |---|---|---|---|---|
 | spec | - [x] | completed | 2026-10-01 | Source trace закрепил world/simulation/persistence owners, milestone mismatch, save vs compact residency contract, bounded acceptance и verification plan. Product code/tests/runtime не менялись/не запускались; следующий переход отдельно не подтверждён. |
-| impl | - [x] | completed | 2026-10-01 | Reopened после repeat review: validator теперь сверяет `Zone.id` с ключом `district.zones` и отклоняет mismatched embedded identity. Предыдущие building и household-home checks сохранены. `rustfmt --edition 2021 crates/app/src/alpha_neighborhood.rs`, `cargo fmt --all -- --check`, `cargo check -p replatform-app --all-targets` и `git diff --check` прошли. Test code не менялся и не запускался; recorded 14/14 предшествует этому исправлению и не покрывает zone mismatch. Следующий отдельный переход — test. |
+| impl | - [x] | completed | 2026-10-02 | Corrective implementation after `CHANGES REQUESTED`: `validate_alpha_neighborhood` now rejects duplicate/unresolved macro-link identities, missing endpoint lots/regions or reciprocal endpoint-region memberships, duplicate road-segment IDs and unknown road endpoints, and object locations with unknown object/region/lot or inconsistent building/cell links. Existing validation remains in place. `rustfmt --edition 2021 crates/app/src/alpha_neighborhood.rs`, `cargo check -p replatform-app --all-targets`, and `git diff --check` passed. Tests were not changed or run; focused negative regressions are proposed for the next explicit `test` stage. |
 | test | - [x] | completed | 2026-10-01 | Добавлен negative regression на `Zone.id`/map-key mismatch. `cargo test -p replatform-app alpha_neighborhood_tests --lib -- --test-threads=1` passed 15/15 (93 filtered); `cargo fmt --all -- --check` и `git diff --check` passed. Следующий переход отдельно не подтверждён. |
-| review | - [x] | completed | 2026-10-01 | Чистая пара независимых `gpt-6-luna high` reviewer/critic выполнила blind passes без task-history, затем mutual cross-critique. Root verdict `CHANGES REQUESTED`: zone embedded ID не сверяется с map key. Replay finding снят как не имеющий зафиксированного event workload; zero-lease остается residual нюансом, не блокером. Код не менялся. |
+| review | - [x] | completed | 2026-10-02 | Два независимых `gpt-6-luna high` агента проверили весь commit `0bbffda15cae3e9d96779cb415e8719a5a821d4e` от parent `323f07945a3da7bc286ffd79273d54a1e428b9d3` вслепую, затем cross-critique. Оба подтвердили P2: `validate_alpha_neighborhood` пропускает dangling/несогласованные ссылки `macro_link_ids`/`macro_links`, `road_segments` и `object_locations`; malformed topology может пройти как valid. Replay digest finding снят: replay workload/event horizon не определён; test-count finding снят: поздний журнал фиксирует 15/15. Код не менялся, тесты не запускались; `git diff --check` кандидата у critic прошёл. Verdict `CHANGES REQUESTED`; переход к corrective impl требует отдельного подтверждения. |
+| impl-repeat-2 | - [x] | completed | 2026-10-02 | Пользователь явно подтвердил `impl` для P2 проверки macro-links, road segments и object locations. Реализация ограничена production validator; app all-targets check и diff check прошли. Test files не менялись; следующий отдельный переход — `test`. |
+| test-repeat-1 | - [x] | completed | 2026-10-02 | Добавлены regressions на dangling/missing macro-link IDs, endpoints, link region и reciprocity; dangling/duplicate road-segment endpoints/IDs; valid object location и mismatch object/region/lot/building/cell. `cargo fmt --all -- --check` и `cargo test -p replatform-app alpha_neighborhood --lib -- --test-threads=1` прошли; 18/18, 93 filtered. Непроверенные workspace/runtime surfaces сохранены как residual scope. Следующий переход — `review`, только после отдельного подтверждения. |
 | review-history-3 | - [x] | completed | 2026-10-01 | Household-home corrective candidate имел recorded focused 14/14; repeat review подтвердил zone key/embedded-ID gap. Code unchanged during review. |
 | review-history-2 | - [x] | completed | 2026-10-01 | Два независимых `gpt-6-luna high` blind reviews и взаимный cross-critique подтвердили отсутствие проверки `Building.id` против map key и допуск orphan building. `CHANGES REQUESTED`; code не менялся, corrective impl ждёт отдельного перехода. |
 | quality | - [ ] | pending | — | Требует явного подтверждения перехода. |

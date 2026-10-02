@@ -170,6 +170,9 @@ pub use story_progression::{
 #[path = "test_modules/alpha_neighborhood.rs"]
 mod alpha_neighborhood_tests;
 #[cfg(test)]
+#[path = "test_modules/alpha_neighborhood_topology.rs"]
+mod alpha_neighborhood_topology_tests;
+#[cfg(test)]
 #[path = "test_modules/autonomous_century.rs"]
 mod autonomous_century_tests;
 #[cfg(test)]
