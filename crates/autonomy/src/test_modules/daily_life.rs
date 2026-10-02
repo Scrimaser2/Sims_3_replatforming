@@ -75,3 +75,106 @@ fn different_current_lot_returns_a_deterministic_home_intent() {
         })
     );
 }
+
+#[test]
+fn sociability_and_expiring_joy_change_social_decision_threshold() {
+    let mut world = world_at(0, 0.8, WorldObjectKind::Fridge);
+    world.sims[0].social_need.value = 0.605;
+    let mut target = world.sims[0].clone();
+    target.id = SimId(2);
+    target.social_need.value = 0.9;
+    world.sims.push(target);
+    world
+        .sim_positions
+        .insert(SimId(1), replatform_simulation::CellId(1));
+    world
+        .sim_positions
+        .insert(SimId(2), replatform_simulation::CellId(2));
+
+    let mut context = SimulationContext::new(SimulationSeed(42));
+    context.sim_lots.insert(SimId(1), LotId(1));
+    context.sim_lots.insert(SimId(2), LotId(1));
+    assert_eq!(
+        Planner
+            .choose_daily_decision_with_diagnostic(&world, SimId(1), &context)
+            .unwrap()
+            .diagnostic
+            .reason,
+        DecisionReason::NoEligibleAction
+    );
+
+    context
+        .traits
+        .insert(SimId(1), replatform_simulation::Traits::new(0, 0, 80, 0, 0));
+    let sociable = Planner
+        .choose_daily_decision_with_diagnostic(&world, SimId(1), &context)
+        .unwrap();
+    assert_eq!(sociable.diagnostic.reason, DecisionReason::SocialNeed);
+
+    context
+        .traits
+        .insert(SimId(1), replatform_simulation::Traits::default());
+    context.emotions.insert(
+        SimId(1),
+        vec![replatform_simulation::EmotionState {
+            kind: replatform_simulation::EmotionKind::Joy,
+            intensity: 20,
+            updated_at: Tick(0),
+            expires_at: Some(Tick(2)),
+        }],
+    );
+    let joyful = Planner
+        .choose_daily_decision_with_diagnostic(&world, SimId(1), &context)
+        .unwrap();
+    assert_eq!(joyful.diagnostic.reason, DecisionReason::SocialNeed);
+    assert_eq!(joyful.diagnostic.emotion_pressure, -20);
+
+    world.time = GameTime::new(Tick(2));
+    let expired = Planner
+        .choose_daily_decision_with_diagnostic(&world, SimId(1), &context)
+        .unwrap();
+    assert_eq!(expired.diagnostic.reason, DecisionReason::NoEligibleAction);
+    assert_eq!(expired.diagnostic.emotion_pressure, 0);
+}
+
+#[test]
+fn temper_changes_hunger_priority_and_diagnostic_is_typed() {
+    let world = world_at(0, 0.43, WorldObjectKind::Fridge);
+    let mut context = SimulationContext::new(SimulationSeed(42));
+    let baseline = Planner
+        .choose_daily_decision_with_diagnostic(&world, SimId(1), &context)
+        .unwrap();
+    assert_eq!(baseline.diagnostic.reason, DecisionReason::NoEligibleAction);
+
+    context
+        .traits
+        .insert(SimId(1), replatform_simulation::Traits::new(0, 0, 0, 0, 80));
+    let urgent = Planner
+        .choose_daily_decision_with_diagnostic(&world, SimId(1), &context)
+        .unwrap();
+    assert_eq!(urgent.diagnostic.reason, DecisionReason::HungerNeed);
+    let DailyDecision::Action { plan, .. } = urgent.decision else {
+        panic!("typed hunger reason must accompany an action plan");
+    };
+    assert_eq!(plan.actions.len(), MAX_PLAN_LENGTH);
+}
+
+#[test]
+fn full_action_queue_returns_typed_bounded_idle_decision() {
+    let mut world = world_at(0, 0.1, WorldObjectKind::Fridge);
+    world.sims[0].actions = (1..=MAX_ACTION_QUEUE_LENGTH)
+        .map(|id| {
+            let mut action = Action::new(ActionId(id as u64), ActionKind::Eat, 1);
+            action.status = ActionStatus::Failed;
+            action
+        })
+        .collect();
+    let context = SimulationContext::new(SimulationSeed(42));
+
+    let result = Planner
+        .choose_daily_decision_with_diagnostic(&world, SimId(1), &context)
+        .unwrap();
+
+    assert_eq!(result.diagnostic.reason, DecisionReason::ActionQueueFull);
+    assert!(matches!(result.decision, DailyDecision::Idle { .. }));
+}

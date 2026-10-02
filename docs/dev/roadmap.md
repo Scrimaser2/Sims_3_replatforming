@@ -1,6 +1,6 @@
 # Roadmap
 
-Current Focus: TASK-075 closed after the full workflow. The versioned 10-Sim alpha neighborhood fixture, topology validator, canonical placement/digest, persistence boundaries, focused/workspace tests, cross-critiqued reviews, quality evidence and residual limits are recorded in `docs/dev/tasks/TASK-075.md`. GUI/player behavior, production scale and ordinary runtime performance profiling remain unverified. TASK-076 is ready for its separate `spec` transition.
+Current Focus: TASK-076 `test` completed on 2026-10-02. Focused autonomy 6/6, alpha scenario 1/1, simulation action lifecycle 8/8, opt-in 10-Sim CLI and default headless replay all pass. Default baseline restored at Tick 1728015/hash 4934821821064291360/digest 628143981352285991; alpha reports 10 decisions, 5 meals, 2 social effects and 0 stuck Sims. Full workspace suite, GUI/player behavior, production scale, fairness/balance and concurrency remain unverified. `review` awaits explicit transition.
 
 TASK-001 завершил `spec`; TASK-002 закрыт; TASK-003 прошёл review и quality; TASK-005 закрыт; TASK-006 закрыт.
 
@@ -397,7 +397,7 @@ TASK-058 closed: full `spec -> impl -> test -> review -> quality -> docs -> done
 | [TASK-073](tasks/TASK-073.md) | Ordinary Demographic Local-Target Availability | done | done / completed | TASK-072 |
 | [TASK-074](tasks/TASK-074.md) | Ordinary Demographic Position Availability | done | done / completed | TASK-073 |
 | [TASK-075](tasks/TASK-075.md) | Alpha Neighborhood Fixture and Spatial Placement | done | done / completed | TASK-074 |
-| [TASK-076](tasks/TASK-076.md) | Needs, Traits, Emotions and Autonomy Integration | pending | spec / ready | TASK-075 |
+| [TASK-076](tasks/TASK-076.md) | Needs, Traits, Emotions and Autonomy Integration | in_progress | test / completed | TASK-075 |
 | [TASK-077](tasks/TASK-077.md) | Career and Household Economy Slice | pending | spec / ready | TASK-076 |
 | [TASK-078](tasks/TASK-078.md) | Household and Multi-Lot Routine | pending | spec / ready | TASK-075..077 |
 | [TASK-079](tasks/TASK-079.md) | Social Interaction and Event Chain | pending | spec / ready | TASK-076, TASK-078 |

@@ -9,10 +9,11 @@ use replatform_app::{
     run_cross_lot_navigation_evidence, run_demographic_characterization_with_diagnostics,
     run_demographic_positive_cohort_fixture, run_gameplay_balance_characterization,
     run_generational_concurrency_evidence, run_generational_concurrency_worker,
-    run_story_progression_characterization, story_progression_has_repeated_chain,
-    AutonomousCenturyManifest, DemographicCharacterizationManifest, GameplayBalanceDisposition,
-    GameplayBalanceManifest, GenerationalGuiBoundaryDisposition, InteractionCoordinator,
-    BIRTH_RISK_FIXTURE_SEED, CAREER_RISK_MAX_SIMS,
+    run_needs_traits_emotions_alpha, run_story_progression_characterization,
+    story_progression_has_repeated_chain, AutonomousCenturyManifest,
+    DemographicCharacterizationManifest, GameplayBalanceDisposition, GameplayBalanceManifest,
+    GenerationalGuiBoundaryDisposition, InteractionCoordinator, BIRTH_RISK_FIXTURE_SEED,
+    CAREER_RISK_MAX_SIMS,
 };
 use replatform_autonomy::Planner;
 use replatform_navigation::{
@@ -737,6 +738,29 @@ fn run_headless_scenario() -> HeadlessRun {
 
 fn main() {
     tracing_subscriber::fmt::init();
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--autonomy-alpha")
+    {
+        let report =
+            run_needs_traits_emotions_alpha(42).expect("autonomy alpha fixture should build");
+        println!(
+            "Autonomy alpha: sims={}, decisions={}, hunger={}, social={}, other={}, action_plans={}, completed_meals={}, social_interactions={}, stuck_sims={}, decision_digest={}, effect_digest={}, diagnostics={:?}",
+            report.sims,
+            report.decisions,
+            report.hunger_decisions,
+            report.social_decisions,
+            report.other_decisions,
+            report.actions_enqueued,
+            report.completed_meals,
+            report.social_interactions,
+            report.stuck_sims,
+            report.decision_digest,
+            report.effect_digest,
+            report.diagnostics,
+        );
+        return;
+    }
     if std::env::args()
         .skip(1)
         .any(|arg| arg == "--autonomous-mortality")

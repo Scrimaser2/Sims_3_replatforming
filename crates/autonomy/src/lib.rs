@@ -1,13 +1,43 @@
 //! Autonomy boundary; Utility AI and GOAP are implemented in a later task.
 
 use replatform_simulation::{
-    Action, ActionKind, ActionStatus, ActivityLevel, DailyPhase, HouseholdId, LotId, SimId,
-    SimulationContext, SimulationTrace, SocialInteractionKind, TraceEvent, WorldObjectKind,
+    Action, ActionKind, ActionStatus, ActivityLevel, DailyPhase, EmotionKind, HouseholdId, LotId,
+    SimId, SimulationContext, SimulationTrace, SocialInteractionKind, TraceEvent, WorldObjectKind,
     WorldState, SOCIAL_NEED_INTENT_THRESHOLD,
 };
 
 pub const HUNGER_PLAN_THRESHOLD: f32 = 0.4;
 pub const MAX_PLAN_LENGTH: usize = 3;
+pub const MAX_ACTION_QUEUE_LENGTH: usize = 3;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DecisionReason {
+    ContinueAction,
+    ContinueMovement,
+    ReturnHome,
+    HungerNeed,
+    RestNeed,
+    SocialNeed,
+    NoEligibleAction,
+    ActionQueueFull,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DailyDecisionDiagnostic {
+    pub sim_id: SimId,
+    pub tick: replatform_simulation::Tick,
+    pub reason: DecisionReason,
+    pub hunger_milli: u16,
+    pub social_need_milli: u16,
+    pub sociability: i8,
+    pub emotion_pressure: i16,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExplainedDailyDecision {
+    pub decision: DailyDecision,
+    pub diagnostic: DailyDecisionDiagnostic,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Goal {
@@ -105,6 +135,89 @@ pub struct SocialInteractionIntent {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Planner;
 
+#[derive(Clone, Copy)]
+struct DecisionThresholds {
+    hunger_priority: f32,
+    social_need: f32,
+}
+
+fn decision_thresholds(
+    context: &SimulationContext,
+    sim_id: SimId,
+    tick: replatform_simulation::Tick,
+) -> DecisionThresholds {
+    let traits = context.traits.get(&sim_id).copied().unwrap_or_default();
+    let sociability = f32::from(traits.sociability) / 100.0;
+    let temper = f32::from(traits.temper) / 100.0;
+    let mut anger = 0_i16;
+    let mut fear = 0_i16;
+    let mut joy = 0_i16;
+    for emotion in context.emotions.get(&sim_id).into_iter().flatten() {
+        if emotion.expires_at.is_some_and(|expires| expires <= tick) {
+            continue;
+        }
+        match emotion.kind {
+            EmotionKind::Anger => anger = anger.max(emotion.intensity.max(0)),
+            EmotionKind::Fear => fear = fear.max(emotion.intensity.max(0)),
+            EmotionKind::Joy => joy = joy.max(emotion.intensity.max(0)),
+            EmotionKind::Sadness | EmotionKind::Embarrassment => {}
+        }
+    }
+    let emotion_pressure = anger.saturating_add(fear).min(100);
+    DecisionThresholds {
+        hunger_priority: (HUNGER_PLAN_THRESHOLD
+            + f32::from(emotion_pressure) / 1_000.0
+            + temper.max(0.0) * 0.05)
+            .clamp(HUNGER_PLAN_THRESHOLD, 0.55),
+        social_need: (SOCIAL_NEED_INTENT_THRESHOLD + sociability * 0.1 + f32::from(joy) / 2_000.0)
+            .clamp(0.35, 0.75),
+    }
+}
+
+fn explained(
+    world: &WorldState,
+    context: &SimulationContext,
+    sim_id: SimId,
+    reason: DecisionReason,
+    decision: DailyDecision,
+) -> ExplainedDailyDecision {
+    let sim = world.sims.iter().find(|sim| sim.id == sim_id);
+    let to_milli = |value: f32| (value.clamp(0.0, 1.0) * 1_000.0).round() as u16;
+    let traits = context.traits.get(&sim_id).copied().unwrap_or_default();
+    let mut emotion_pressure = 0_i16;
+    if let Some(emotions) = context.emotions.get(&sim_id) {
+        for emotion in emotions {
+            if emotion
+                .expires_at
+                .is_some_and(|expires| expires <= world.time.tick)
+            {
+                continue;
+            }
+            match emotion.kind {
+                EmotionKind::Anger | EmotionKind::Fear => {
+                    emotion_pressure = emotion_pressure.saturating_add(emotion.intensity.max(0));
+                }
+                EmotionKind::Joy => {
+                    emotion_pressure = emotion_pressure.saturating_sub(emotion.intensity.max(0));
+                }
+                EmotionKind::Sadness | EmotionKind::Embarrassment => {}
+            }
+        }
+    }
+    ExplainedDailyDecision {
+        decision,
+        diagnostic: DailyDecisionDiagnostic {
+            sim_id,
+            tick: world.time.tick,
+            reason,
+            hunger_milli: sim.map_or(0, |sim| to_milli(sim.hunger.value_at(world.time))),
+            social_need_milli: sim.map_or(0, |sim| to_milli(sim.social_need.value_at(world.time))),
+            sociability: traits.sociability,
+            emotion_pressure: emotion_pressure.clamp(-100, 100),
+        },
+    }
+}
+
 impl Planner {
     pub fn choose_daily_decision(
         &self,
@@ -112,38 +225,126 @@ impl Planner {
         sim_id: SimId,
         context: &SimulationContext,
     ) -> Option<DailyDecision> {
+        self.choose_daily_decision_internal(world, sim_id, context, false)
+            .map(|result| result.decision)
+    }
+
+    pub fn choose_daily_decision_with_diagnostic(
+        &self,
+        world: &WorldState,
+        sim_id: SimId,
+        context: &SimulationContext,
+    ) -> Option<ExplainedDailyDecision> {
+        self.choose_daily_decision_internal(world, sim_id, context, true)
+    }
+
+    fn choose_daily_decision_internal(
+        &self,
+        world: &WorldState,
+        sim_id: SimId,
+        context: &SimulationContext,
+        use_trait_emotion_priority: bool,
+    ) -> Option<ExplainedDailyDecision> {
         let sim = world.sims.iter().find(|sim| sim.id == sim_id)?;
         let phase = DailyPhase::at(world.time);
-        if sim.actions.front().is_some_and(|action| {
+        let current_action = sim.actions.front().is_some_and(|action| {
             matches!(action.status, ActionStatus::Queued | ActionStatus::Running)
-        }) || world.movements.contains_key(&sim_id)
-        {
-            return Some(DailyDecision::ContinueCurrent { phase });
+        });
+        if current_action || world.movements.contains_key(&sim_id) {
+            let reason = if current_action {
+                DecisionReason::ContinueAction
+            } else {
+                DecisionReason::ContinueMovement
+            };
+            return Some(explained(
+                world,
+                context,
+                sim_id,
+                reason,
+                DailyDecision::ContinueCurrent { phase },
+            ));
         }
         if let (Some(home_lot), Some(current_lot)) = (
             context.household_homes.get(&sim.household).copied(),
             context.sim_lots.get(&sim_id).copied(),
         ) {
             if home_lot != current_lot {
-                return Some(DailyDecision::ReturnHome {
-                    phase,
-                    household: sim.household,
-                    from: current_lot,
-                    target: home_lot,
-                });
+                return Some(explained(
+                    world,
+                    context,
+                    sim_id,
+                    DecisionReason::ReturnHome,
+                    DailyDecision::ReturnHome {
+                        phase,
+                        household: sim.household,
+                        from: current_lot,
+                        target: home_lot,
+                    },
+                ));
             }
         }
-        if sim.hunger.value_at(world.time) >= HUNGER_PLAN_THRESHOLD {
-            if let Some(intent) = self.choose_social_intent(world, context, sim_id) {
-                return Some(DailyDecision::Social { phase, intent });
+        let thresholds = if use_trait_emotion_priority {
+            decision_thresholds(context, sim_id, world.time.tick)
+        } else {
+            DecisionThresholds {
+                hunger_priority: HUNGER_PLAN_THRESHOLD,
+                social_need: SOCIAL_NEED_INTENT_THRESHOLD,
+            }
+        };
+        if sim.hunger.value_at(world.time) >= thresholds.hunger_priority {
+            if let Some(intent) = self.choose_social_intent_at_threshold(
+                world,
+                context,
+                sim_id,
+                thresholds.social_need,
+            ) {
+                return Some(explained(
+                    world,
+                    context,
+                    sim_id,
+                    DecisionReason::SocialNeed,
+                    DailyDecision::Social { phase, intent },
+                ));
             }
         }
-        if let Some(plan) = self.choose_plan(world, sim_id, context) {
-            return Some(DailyDecision::Action { phase, plan });
+        if use_trait_emotion_priority && sim.actions.len() >= MAX_ACTION_QUEUE_LENGTH {
+            return Some(explained(
+                world,
+                context,
+                sim_id,
+                DecisionReason::ActionQueueFull,
+                DailyDecision::Idle { phase },
+            ));
         }
-        self.choose_social_intent(world, context, sim_id)
-            .map(|intent| DailyDecision::Social { phase, intent })
-            .or(Some(DailyDecision::Idle { phase }))
+        if let Some(plan) =
+            self.choose_plan_with_priority(world, sim_id, context, use_trait_emotion_priority)
+        {
+            let reason = match plan.explanation.selected_goal {
+                Some(Goal::SatisfyHunger) => DecisionReason::HungerNeed,
+                Some(Goal::Rest) => DecisionReason::RestNeed,
+                None => DecisionReason::NoEligibleAction,
+            };
+            return Some(explained(
+                world,
+                context,
+                sim_id,
+                reason,
+                DailyDecision::Action { phase, plan },
+            ));
+        }
+        let decision = self
+            .choose_social_intent_at_threshold(world, context, sim_id, thresholds.social_need)
+            .map(|intent| {
+                (
+                    DecisionReason::SocialNeed,
+                    DailyDecision::Social { phase, intent },
+                )
+            })
+            .unwrap_or((
+                DecisionReason::NoEligibleAction,
+                DailyDecision::Idle { phase },
+            ));
+        Some(explained(world, context, sim_id, decision.0, decision.1))
     }
 
     pub fn choose_daily_plan(
@@ -167,8 +368,23 @@ impl Planner {
         context: &SimulationContext,
         actor_id: SimId,
     ) -> Option<SocialInteractionIntent> {
+        self.choose_social_intent_at_threshold(
+            world,
+            context,
+            actor_id,
+            SOCIAL_NEED_INTENT_THRESHOLD,
+        )
+    }
+
+    fn choose_social_intent_at_threshold(
+        &self,
+        world: &WorldState,
+        context: &SimulationContext,
+        actor_id: SimId,
+        social_need_threshold: f32,
+    ) -> Option<SocialInteractionIntent> {
         let actor = world.sims.iter().find(|sim| sim.id == actor_id)?;
-        if actor.social_need.value_at(world.time) >= SOCIAL_NEED_INTENT_THRESHOLD
+        if actor.social_need.value_at(world.time) >= social_need_threshold
             || !is_socially_active(context, actor_id)
         {
             return None;
@@ -203,11 +419,26 @@ impl Planner {
         &self,
         world: &WorldState,
         sim_id: SimId,
-        _context: &SimulationContext,
+        context: &SimulationContext,
+    ) -> Option<ActionPlan> {
+        self.choose_plan_with_priority(world, sim_id, context, false)
+    }
+
+    fn choose_plan_with_priority(
+        &self,
+        world: &WorldState,
+        sim_id: SimId,
+        context: &SimulationContext,
+        use_trait_emotion_priority: bool,
     ) -> Option<ActionPlan> {
         let sim = world.sims.iter().find(|sim| sim.id == sim_id)?;
 
         let hunger = sim.hunger.value_at(world.time);
+        let hunger_threshold = if use_trait_emotion_priority {
+            decision_thresholds(context, sim_id, world.time.tick).hunger_priority
+        } else {
+            HUNGER_PLAN_THRESHOLD
+        };
         let has_food_object = world
             .objects
             .iter()
@@ -221,7 +452,7 @@ impl Planner {
             rejection_reasons: Vec::new(),
         };
 
-        if hunger < HUNGER_PLAN_THRESHOLD {
+        if hunger < hunger_threshold {
             if !has_food_object {
                 explanation.rejection_reasons.push("no_food_object");
                 return Some(ActionPlan {

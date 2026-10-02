@@ -2,6 +2,7 @@
 
 pub mod alpha_neighborhood;
 pub mod autonomous_century;
+pub mod autonomy_alpha;
 pub mod birth_residual_risk;
 pub mod birth_risk;
 pub mod career_risk;
@@ -33,6 +34,9 @@ pub use alpha_neighborhood::{
     reconstruct_alpha_neighborhood_streaming, validate_alpha_neighborhood, AlphaNeighborhoodError,
     AlphaNeighborhoodFixture, AlphaNeighborhoodManifest, ALPHA_NEIGHBORHOOD_SCHEMA_VERSION,
     ALPHA_NEIGHBORHOOD_SIM_COUNT,
+};
+pub use autonomy_alpha::{
+    run_needs_traits_emotions_alpha, AutonomyAlphaReport, AUTONOMY_ALPHA_SIM_COUNT,
 };
 
 pub use death_estate::{
@@ -175,6 +179,9 @@ mod alpha_neighborhood_topology_tests;
 #[cfg(test)]
 #[path = "test_modules/autonomous_century.rs"]
 mod autonomous_century_tests;
+#[cfg(test)]
+#[path = "test_modules/autonomy_alpha.rs"]
+mod autonomy_alpha_tests;
 #[cfg(test)]
 #[path = "test_modules/birth_risk.rs"]
 mod birth_risk_tests;
