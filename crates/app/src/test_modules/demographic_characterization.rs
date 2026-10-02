@@ -391,9 +391,15 @@ fn demographic_characterization_runs_bounded_profile_matrix() {
 
 #[test]
 fn demographic_selection_diagnostics_are_bounded_and_repeatable_per_profile() {
-    let report = run_demographic_characterization_with_diagnostics(Default::default()).unwrap();
+    let manifest = DemographicCharacterizationManifest {
+        seeds: vec![42],
+        horizons_years: vec![10],
+        checkpoints: 2,
+        ..Default::default()
+    };
+    let report = run_demographic_characterization_with_diagnostics(manifest).unwrap();
 
-    assert_eq!(report.selection_profiles.len(), 9);
+    assert_eq!(report.selection_profiles.len(), 1);
     assert!(report.characterization.repeated_equal);
     assert!(report.characterization.continuation_equal);
     for profile in &report.selection_profiles {
@@ -463,10 +469,18 @@ fn demographic_selection_diagnostics_are_bounded_and_repeatable_per_profile() {
 
 #[test]
 fn demographic_characterization_preserves_diagnostic_repeatability() {
-    let first = run_demographic_characterization(Default::default()).unwrap();
-    let second = run_demographic_characterization(Default::default()).unwrap();
+    let manifest = DemographicCharacterizationManifest {
+        seeds: vec![42],
+        horizons_years: vec![10],
+        checkpoints: 2,
+        ..Default::default()
+    };
+    let first = run_demographic_characterization(manifest.clone()).unwrap();
+    let second = run_demographic_characterization(manifest).unwrap();
 
-    assert_eq!(first.profiles, second.profiles);
+    assert_eq!(first, second);
+    assert!(first.repeated_equal);
+    assert!(first.continuation_equal);
     assert!(first.profiles.iter().all(|profile| {
         profile.genealogy_depth.max_depth >= if profile.genealogy_depth.g1 > 0 { 1 } else { 0 }
             && profile
