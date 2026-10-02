@@ -1,6 +1,6 @@
 # Roadmap
 
-Current Focus: TASK-075 corrective `test` завершён: topology regressions добавлены; `cargo fmt --all -- --check` passed; focused alpha neighborhood suite passed 18/18 (93 filtered). Следующий отдельный переход — `review`.
+Current Focus: TASK-075 corrective `test` завершён: duplicate `ObjectId` regression добавлена; `cargo fmt --all -- --check` passed; focused alpha neighborhood suite passed 19/19 (93 filtered). Следующий отдельный переход — `review`.
 
 TASK-001 завершил `spec`; TASK-002 закрыт; TASK-003 прошёл review и quality; TASK-005 закрыт; TASK-006 закрыт.
 

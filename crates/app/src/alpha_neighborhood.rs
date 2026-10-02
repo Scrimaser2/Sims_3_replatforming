@@ -474,6 +474,11 @@ pub fn validate_alpha_neighborhood(
         .iter()
         .map(|object| object.id)
         .collect::<BTreeSet<ObjectId>>();
+    if world_object_ids.len() != world.objects.len() {
+        return Err(AlphaNeighborhoodError::InvalidState(
+            "world contains duplicate object identities",
+        ));
+    }
     for (object_id, location) in &district.object_locations {
         let Some(lot) = district.lots.get(&location.lot_id) else {
             return Err(AlphaNeighborhoodError::InvalidState(

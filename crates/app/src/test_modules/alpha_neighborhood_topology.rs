@@ -206,6 +206,20 @@ fn neighborhood_validator_checks_object_location_identity_and_topology() {
     ));
 }
 
+#[test]
+fn neighborhood_validator_rejects_duplicate_world_object_ids_with_locations() {
+    let mut fixture = valid_object_location_fixture();
+    fixture.world.objects.push(WorldObject {
+        id: ObjectId(1),
+        kind: WorldObjectKind::Fridge,
+    });
+
+    assert!(matches!(
+        validate_alpha_neighborhood(&fixture),
+        Err(AlphaNeighborhoodError::InvalidState(_))
+    ));
+}
+
 fn valid_object_location_fixture() -> crate::AlphaNeighborhoodFixture {
     let mut fixture = build_alpha_neighborhood(AlphaNeighborhoodManifest::default()).unwrap();
     fixture.world.objects.push(WorldObject {
