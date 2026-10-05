@@ -1,6 +1,6 @@
 # Roadmap
 
-Current Focus: TASK-078 `test` is complete. Navigation passed 23/23 plus doc-tests; persistence household coverage passed 10/10; household routine integration passed 1/1; opt-in headless smoke reached home→public→home and released reservations/leases. Awaiting explicit `review` transition.
+Current Focus: TASK-078 repeat `test` completed after terminal-link correction. Focused suites and opt-in headless smoke pass; app retry/exhaustion lacks an injected-fault integration case. Awaiting explicit `review` transition.
 
 TASK-001 завершил `spec`; TASK-002 закрыт; TASK-003 прошёл review и quality; TASK-005 закрыт; TASK-006 закрыт.
 
@@ -407,6 +407,8 @@ TASK-058 closed: full `spec -> impl -> test -> review -> quality -> docs -> done
 | [TASK-083](tasks/TASK-083.md) | Integrated 10-Sim Alpha Day | pending | spec / ready | TASK-075..082 |
 | [TASK-084](tasks/TASK-084.md) | 100-Sim / 1-Year Engineering Gate | pending | spec / ready | TASK-083 |
 | [TASK-085](tasks/TASK-085.md) | MVP Alpha Packaging and Release Gate | pending | spec / ready | TASK-082..084 |
+
+- TASK-078 repeat `test` завершён: navigation 25/25, persistence household 10/10, app integration 1/1, opt-in headless round trip и cleanup прошли; fmt/diff checks проходят. App retry/exhaustion нет отдельного injected-fault integration; GUI/production не проверялись. Ожидается явный `review`.
 
 TASK-074 `test` завершён: focused `cargo test -p replatform-app demographic_selection_reachability --lib -- --test-threads=1` — 7/7; `cargo fmt --all -- --check` прошёл. Regressions проверяют positioned/unpositioned/orphan identities, lot coverage, dedup и report repeat/continuation. Полный `--demographic-characterization` CLI smoke остановлен после примерно 5 минут без вывода (exit 130), поэтому CLI 9-profile runtime output остаётся unverified.
 TASK-074 `review` завершён: два независимых `gpt-6-luna high` blind reviewer/critic дали `APPROVED`, затем обменялись отчётами и согласовали отсутствие findings; все семь candidate file hashes и selected diff SHA-256 `90a2f7eb7521986986a22e371859f282f785488d3afc7ef15dc6ac30a5a49182` сверены непосредственно перед verdict. Полный CLI smoke и production-wide поведение остаются unverified. Следующий переход к `quality` требует отдельного подтверждения.

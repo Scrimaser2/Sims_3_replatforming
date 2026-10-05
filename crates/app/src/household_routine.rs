@@ -2,8 +2,8 @@
 
 use crate::{build_alpha_neighborhood, AlphaNeighborhoodManifest};
 use replatform_navigation::{
-    advance_macro_route_progress, find_macro_route, start_macro_route_progress,
-    MacroLinkReservations, MacroRouteRequest, MacroTripFailure,
+    advance_macro_route_progress, cancel_macro_route_progress, find_macro_route,
+    start_macro_route_progress, MacroLinkReservations, MacroRouteRequest, MacroTripFailure,
 };
 use replatform_simulation::{LotId, SimId};
 use replatform_world::{MacroLink, MacroLinkId, ZoneKind};
@@ -89,6 +89,26 @@ pub fn run_household_routine_alpha(
         bidirectional: true,
         region_id: home_region,
     });
+    let public_region = fixture
+        .district
+        .lots
+        .get(&public_lot)
+        .ok_or("public_lot_missing")?
+        .region_id;
+    for region_id in [home_region, public_region]
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let region = fixture
+            .district
+            .regions
+            .get_mut(&region_id)
+            .ok_or("macro_link_region_missing")?;
+        region.macro_link_ids.push(MacroLinkId(10_000));
+        region.macro_link_ids.sort_unstable();
+        region.macro_link_ids.dedup();
+    }
+    crate::validate_alpha_neighborhood(&fixture).map_err(|_| "fixture_invalid")?;
     let origin_cell = *fixture
         .world
         .sim_positions
@@ -102,57 +122,110 @@ pub fn run_household_routine_alpha(
     let mut visited_lots = vec![home];
     let mut terminal_failure = None;
     for destination in [public_lot, home] {
-        let route = match find_macro_route(
-            &fixture.district,
-            &fixture.streaming,
-            MacroRouteRequest {
-                origin: *fixture
-                    .context
-                    .sim_lots
-                    .get(&sim_id)
-                    .ok_or("sim_lot_missing")?,
-                target: destination,
-                request_tick: fixture.world.time.tick,
-            },
-        ) {
-            Ok(route) => route,
-            Err(failure) => {
-                terminal_failure = Some(MacroTripFailure::Route(failure));
+        let mut completed = false;
+        let mut failures = 0_u8;
+        while !completed && fixture.world.time.tick.0 < 128 {
+            let tick = fixture.world.time.tick.0;
+            let origin = *fixture
+                .context
+                .sim_lots
+                .get(&sim_id)
+                .ok_or("sim_lot_missing")?;
+            let route = match find_macro_route(
+                &fixture.district,
+                &fixture.streaming,
+                MacroRouteRequest {
+                    origin,
+                    target: destination,
+                    request_tick: fixture.world.time.tick,
+                },
+            ) {
+                Ok(route) => route,
+                Err(failure) => {
+                    failures = failures.saturating_add(1);
+                    if failures > 2 {
+                        terminal_failure = Some(MacroTripFailure::Route(failure));
+                        break;
+                    }
+                    fixture.world.time.tick.0 = tick.saturating_add(1);
+                    continue;
+                }
+            };
+            let mut progress = match start_macro_route_progress(
+                &fixture.district,
+                &mut fixture.streaming,
+                &mut reservations,
+                &fixture.world,
+                &fixture.context,
+                route,
+                sim_id,
+                tick,
+            ) {
+                Ok(progress) => progress,
+                Err(failure) => {
+                    failures = failures.saturating_add(1);
+                    if failures > 2 {
+                        terminal_failure = Some(failure);
+                        break;
+                    }
+                    fixture.world.time.tick.0 = tick.saturating_add(1);
+                    continue;
+                }
+            };
+            loop {
+                let current_tick = fixture.world.time.tick.0;
+                match advance_macro_route_progress(
+                    &fixture.district,
+                    &mut fixture.streaming,
+                    &mut reservations,
+                    &mut fixture.world,
+                    &mut fixture.context,
+                    &mut progress,
+                    current_tick,
+                ) {
+                    Ok(Some(lot)) => {
+                        visited_lots.push(lot);
+                        if progress.is_complete() {
+                            completed = true;
+                            break;
+                        }
+                        fixture.world.time.tick.0 = fixture.world.time.tick.0.saturating_add(1);
+                    }
+                    Ok(None) if progress.is_complete() => {
+                        completed = true;
+                        break;
+                    }
+                    Ok(None) => {
+                        fixture.world.time.tick.0 = fixture.world.time.tick.0.saturating_add(1);
+                    }
+                    Err(failure) => {
+                        cancel_macro_route_progress(
+                            &mut fixture.streaming,
+                            &mut reservations,
+                            &mut progress,
+                            fixture.world.time.tick.0,
+                        );
+                        failures = failures.saturating_add(1);
+                        if failures > 2 {
+                            terminal_failure = Some(failure);
+                            break;
+                        }
+                        fixture.world.time.tick.0 = fixture.world.time.tick.0.saturating_add(1);
+                        break;
+                    }
+                }
+            }
+            if terminal_failure.is_some() {
                 break;
             }
-        };
-        let tick = fixture.world.time.tick.0;
-        let mut progress = match start_macro_route_progress(
-            &fixture.district,
-            &mut fixture.streaming,
-            &mut reservations,
-            &fixture.world,
-            &fixture.context,
-            route,
-            sim_id,
-            tick,
-        ) {
-            Ok(progress) => progress,
-            Err(failure) => {
-                terminal_failure = Some(failure);
-                break;
-            }
-        };
-        match advance_macro_route_progress(
-            &fixture.district,
-            &mut fixture.streaming,
-            &mut reservations,
-            &mut fixture.world,
-            &mut fixture.context,
-            &mut progress,
-            tick,
-        ) {
-            Ok(Some(lot)) => visited_lots.push(lot),
-            Ok(None) => {}
-            Err(failure) => {
-                terminal_failure = Some(failure);
-                break;
-            }
+        }
+        if !completed && terminal_failure.is_none() {
+            terminal_failure = Some(MacroTripFailure::Route(
+                replatform_navigation::MacroRouteFailure::SearchBoundExceeded,
+            ));
+        }
+        if terminal_failure.is_some() {
+            break;
         }
     }
     // The fixture owns one residency interest before the trip begins. Release

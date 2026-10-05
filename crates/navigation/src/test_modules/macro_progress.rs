@@ -112,6 +112,23 @@ fn macro_route_progress_updates_lot_and_cell_across_edges_then_releases_resource
             &mut world,
             &mut context,
             &mut progress,
+            1,
+        )
+        .unwrap(),
+        None,
+        "a link with traversal_ticks=1 must wait until the next tick"
+    );
+    assert_eq!(context.sim_lots[&SimId(1)], LotId(1));
+    assert_eq!(world.sim_positions[&SimId(1)], CellId(10));
+
+    assert_eq!(
+        advance_macro_route_progress(
+            &district,
+            &mut streaming,
+            &mut reservations,
+            &mut world,
+            &mut context,
+            &mut progress,
             2,
         )
         .unwrap(),
@@ -329,5 +346,109 @@ fn missing_route_leaves_location_and_residency_unchanged() {
     );
     assert_eq!(context.sim_lots[&SimId(1)], LotId(1));
     assert_eq!(world.sim_positions[&SimId(1)], CellId(10));
+    assert_eq!(streaming.regions[&RegionId(1)].lease_count, 1);
+}
+
+#[test]
+fn route_plan_includes_intermediate_lot_region_and_leases_it() {
+    let (mut district, mut streaming, world, context) = progress_fixture();
+    district.regions.insert(
+        RegionId(2),
+        RegionSnapshot {
+            id: RegionId(2),
+            lot_ids: vec![LotId(2)],
+            macro_link_ids: vec![],
+        },
+    );
+    district.lots.get_mut(&LotId(2)).unwrap().region_id = RegionId(2);
+    streaming.budget = 2;
+    streaming
+        .acquire_interest(&district, RegionId(2), 0)
+        .unwrap();
+
+    let plan = find_macro_route(
+        &district,
+        &streaming,
+        MacroRouteRequest {
+            origin: LotId(1),
+            target: LotId(3),
+            request_tick: Tick(0),
+        },
+    )
+    .unwrap();
+    assert_eq!(plan.required_regions, vec![RegionId(1), RegionId(2)]);
+
+    let mut reservations = MacroLinkReservations::default();
+    let _progress = start_macro_route_progress(
+        &district,
+        &mut streaming,
+        &mut reservations,
+        &world,
+        &context,
+        plan,
+        SimId(1),
+        1,
+    )
+    .unwrap();
+    assert_eq!(streaming.regions[&RegionId(1)].lease_count, 2);
+    assert_eq!(streaming.regions[&RegionId(2)].lease_count, 2);
+}
+
+#[test]
+fn one_sim_cannot_start_two_live_progress_objects_and_lost_claim_cannot_advance() {
+    let (district, mut streaming, mut world, mut context) = progress_fixture();
+    let plan = find_macro_route(
+        &district,
+        &streaming,
+        MacroRouteRequest {
+            origin: LotId(1),
+            target: LotId(3),
+            request_tick: Tick(0),
+        },
+    )
+    .unwrap();
+    let mut reservations = MacroLinkReservations::default();
+    let mut progress = start_macro_route_progress(
+        &district,
+        &mut streaming,
+        &mut reservations,
+        &world,
+        &context,
+        plan.clone(),
+        SimId(1),
+        1,
+    )
+    .unwrap();
+    assert_eq!(
+        start_macro_route_progress(
+            &district,
+            &mut streaming,
+            &mut reservations,
+            &world,
+            &context,
+            plan,
+            SimId(1),
+            1,
+        ),
+        Err(MacroTripFailure::ReservationBlocked)
+    );
+    assert_eq!(streaming.regions[&RegionId(1)].lease_count, 2);
+
+    reservations.release_sim(SimId(1));
+    assert_eq!(
+        advance_macro_route_progress(
+            &district,
+            &mut streaming,
+            &mut reservations,
+            &mut world,
+            &mut context,
+            &mut progress,
+            2,
+        ),
+        Err(MacroTripFailure::ReservationLost)
+    );
+    assert_eq!(context.sim_lots[&SimId(1)], LotId(1));
+    assert_eq!(world.sim_positions[&SimId(1)], CellId(10));
+    assert!(reservations.is_empty());
     assert_eq!(streaming.regions[&RegionId(1)].lease_count, 1);
 }

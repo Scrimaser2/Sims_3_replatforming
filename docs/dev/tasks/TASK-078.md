@@ -84,9 +84,9 @@ TASK-075..077.
 | Этап | Готово | Состояние | Дата | Результат / основание |
 |---|---|---|---|---|
 | spec | - [x] | completed | 2026-10-05 | Зафиксированы текущий runtime boundary, opt-in home/public/home contract, recovery/compatibility acceptance и recommendation по lot-local topology; product code/tests не менялись. |
-| impl | - [x] | completed | 2026-10-05 | Alpha routine теперь отпускает ровно один baseline region interest, принадлежащий fixture, перед проверкой cleanup. Тестовый failure объяснил остаточный count; route-owned leases по-прежнему должны освобождаться самостоятельно. `cargo check -p replatform-app --bin replatform-headless`, scoped rustfmt и `git diff --check` прошли. App integration test нужно повторить; navigation 3/3 и legacy serde 1/1 не затронуты этой коррекцией. |
-| test | - [x] | completed | 2026-10-05 | После baseline lease correction: `cargo test -p replatform-navigation` — 23/23 + doc-tests; `cargo test -p replatform-persistence household` — 10/10; `cargo test -p replatform-app --test household_routine` — 1/1; `cargo run -p replatform-app --bin replatform-headless -- --household-routine-alpha` — home→public→home, complete=true, reservations_released=true, leases_released=true. Focused regressions покрывают multi-edge location updates, stale/no-route no-mutation, link conflict, cancellation+retry, legacy serde default и deterministic roundtrip. Первый app run до corrective impl упал на baseline lease; после исправления repeat прошёл. Полный workspace и GUI/production runtime не проверялись. |
-| review | - [ ] | pending | - | После test. |
+| impl | - [x] | completed | 2026-10-05 | После terminal arrival route теперь завершается сравнением `next_lot` с количеством links, освобождает ресурсы и не индексирует следующий отсутствующий edge. Scoped rustfmt, `cargo fmt --all -- --check`, `cargo check --workspace --all-targets` и `git diff --check` прошли; tests не запускались и ожидают явного перехода к `test`. |
+| test | - [x] | completed | 2026-10-05 | Исправленный candidate: `cargo test -p replatform-navigation` 25/25; `cargo test -p replatform-persistence household` 10/10; `cargo test -p replatform-app --test household_routine` 1/1; opt-in `cargo run -p replatform-app --bin replatform-headless -- --household-routine-alpha` завершился с round trip и `reservations_released=true`, `leases_released=true`; `cargo fmt --all -- --check` и `git diff --check` прошли. Test regressions покрывают terminal multi-edge arrival, traversal timing, intermediate-region lease, duplicate/lost reservation и legacy empty-field JSON. App failure/exhaustion отдельным injected-fault integration не покрыты; GUI/production остаются unverified. Ожидается явный переход к `review`. |
+| review | - [ ] | pending | 2026-10-05 | Предыдущий review на `6122e2831cc8664cfccab2b0c4b03c92fb0638e8` был `CHANGES REQUESTED`; сохранился в review receipt ниже, новый review нужен после corrective test. |
 | quality | - [ ] | pending | - | Установленный workspace quality workflow. |
 | docs | - [ ] | pending | - | Зафиксировать фактический результат/evidence/residuals. |
 | done | - [ ] | pending | - | Отдельный явный переход. |
@@ -102,3 +102,26 @@ TASK-075..077.
 | quality | pending |
 | docs | pending |
 | done | pending |
+
+## Corrective implementation receipt (2026-10-05)
+
+- Изменены только production files `crates/world/src/lib.rs`, `crates/navigation/src/macro_routes.rs` и `crates/app/src/household_routine.rs`; tests не редактировались и не запускались.
+- `DistrictLayout::lot_cells` сохраняет legacy serialized bytes, когда topology пустая, и продолжает декодировать старые snapshots через `serde(default)`.
+- Macro reservations теперь не допускают второй активный прогресс для того же Sim, прогресс нельзя клонировать, ownership каждого link проверяется перед движением, а потеря reservation имеет отдельный typed outcome. Traversal ждёт `traversal_ticks`; каждый новый link отсчитывается от фактического arrival tick.
+- Planned leases теперь включают регионы каждого lot пути и regions самих links. App scenario выполняет deterministic bounded tick loop/retry и terminal exhaustion, валидирует обновлённые endpoint region references до использования topology.
+- Evidence: `rustfmt --edition 2021 crates/world/src/lib.rs crates/navigation/src/macro_routes.rs crates/app/src/household_routine.rs`; `cargo fmt --all -- --check`; `cargo check --workspace --all-targets`; `git diff --check` — успешно. Это compile/format evidence; behavioral tests и повторный review ожидают соответствующих переходов.
+
+### Terminal-link correction (2026-10-05)
+
+- После явного возврата к `impl` финальный edge теперь помечает progress завершённым и освобождает ресурсы по исчерпанию link list, не индексируя несуществующий следующий link.
+- Tests не запускаются на этом этапе; ранее добавленные regression tests ожидают повторного `test`.
+
+## Candidate-bound independent review
+
+- Candidate: `6122e2831cc8664cfccab2b0c4b03c92fb0638e8`; parent: `a06cb5a08d691bfea0373b5c931366f94709cae8`. Оба агента сделали отдельный blind pass по одному commit, затем получили отчёт друг друга и провели reciprocal critique. В первичных отчётах оба вынесли `CHANGES REQUESTED`; каждый подтвердил все замечания другого, итоговых разногласий нет. Reviewers не запускали tests/build и не меняли файлы.
+- **[important] Replay digest compatibility:** `DistrictLayout::lot_cells` сериализуется как пустой map даже при default; `serde(default)` обеспечивает только старое decode. Поскольку `ReplayDigest::record` хеширует JSON bytes initial state, существующий canonical state получает другой digest без версии/миграции (`crates/world/src/lib.rs:149-151`, `crates/simulation/src/replay.rs:172-175`). Нужна регрессия legacy digest и совместимое представление либо утверждённое versioning.
+- **[important] Same-Sim reservation ownership:** два live progress одного Sim могут claim одни links; cancel любого вызывает `release_sim` и снимает claims обоих. Оставшийся progress двигает Sim, не проверяя собственное reservation ownership, после чего другой Sim может claim тот же link (`crates/navigation/src/macro_routes.rs:95-108,245-255`). Нужно отклонять duplicate live progress или выдавать claims по movement token и проверять их при advance.
+- **[important] Multi-region plan/lease mismatch:** `find_macro_route` формирует required regions из endpoints и link regions, а `validate_macro_plan` требует все регионы lot-ов пути. Валидный путь через intermediate lot в отдельном регионе отклоняется как stale; planned lease set должен включать каждый traversed lot region (`crates/navigation/src/macro_routes.rs:272-294,454-461`). Нужна multi-region regression.
+- **[important] App scenario не покрывает cross-tick/retry contract:** `run_household_routine_alpha` синтезирует прямую одно-link topology на каждой ноге и вызывает advance немедленно на неизменном tick; на route failure прекращает цикл. Нет retained app state across scheduler ticks, honoring traversal duration, bounded retry либо exhaustion behavior (`crates/app/src/household_routine.rs:83-157`). Навигационный unit test сам по себе не доказывает app lifecycle acceptance.
+- **[minor] Injected topology невалидна по fixture validator:** routine добавляет MacroLink в `district.macro_links`, но не обновляет `RegionSnapshot.macro_link_ids` и не вызывает `validate_alpha_neighborhood`; validator требует link reference с обеих сторон (`crates/app/src/household_routine.rs:83-91`, `crates/app/src/alpha_neighborhood.rs:446-459`). Требуется собрать согласованные region snapshots и валидировать итоговую fixture.
+- Overall verdict: **CHANGES REQUESTED**. Независимые reviewers не запускали tests; ранее пройденные task test receipts принадлежат orchestration run, а review claims здесь подтверждены чтением candidate source/diff. GUI, production runtime и full-workspace behavior остаются unverified.

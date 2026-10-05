@@ -70,4 +70,6 @@ fn district_layout_defaults_missing_lot_cells_for_legacy_save_data() {
     let decoded: DistrictLayout = serde_json::from_str(legacy_layout).unwrap();
 
     assert!(decoded.lot_cells.is_empty());
+    let encoded = serde_json::to_value(DistrictLayout::default()).unwrap();
+    assert!(encoded.get("lot_cells").is_none());
 }
