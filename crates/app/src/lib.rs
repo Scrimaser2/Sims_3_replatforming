@@ -5,6 +5,7 @@ pub mod autonomous_century;
 pub mod autonomy_alpha;
 pub mod birth_residual_risk;
 pub mod birth_risk;
+pub mod career_economy_alpha;
 pub mod career_risk;
 pub mod cross_lot;
 pub mod daily;
@@ -48,6 +49,11 @@ pub use death_estate::{
 pub use career_risk::{
     run_autonomous_career_risk_scenario, AutonomousCareerRiskError, AutonomousCareerRiskReport,
     CAREER_RISK_MAX_SIMS,
+};
+
+pub use career_economy_alpha::{
+    run_career_economy_alpha_scenario, CareerEconomyAlphaError, CareerEconomyAlphaReport,
+    CAREER_ECONOMY_ALPHA_ASSIGNMENT_COUNT, CAREER_ECONOMY_ALPHA_SIM_COUNT,
 };
 
 pub use cross_lot::{
@@ -185,6 +191,9 @@ mod autonomy_alpha_tests;
 #[cfg(test)]
 #[path = "test_modules/birth_risk.rs"]
 mod birth_risk_tests;
+#[cfg(test)]
+#[path = "test_modules/career_economy_alpha.rs"]
+mod career_economy_alpha_tests;
 #[cfg(test)]
 #[path = "test_modules/career_risk.rs"]
 mod career_risk_tests;

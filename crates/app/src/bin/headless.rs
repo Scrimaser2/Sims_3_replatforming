@@ -6,14 +6,14 @@ use replatform_app::{
     run_autonomous_joined_generational_scenario, run_autonomous_mortality_characterization,
     run_autonomous_relationship_scenario, run_autonomous_remote_social_scenario,
     run_autonomous_society_characterization, run_birth_residual_risk_scenario,
-    run_cross_lot_navigation_evidence, run_demographic_characterization_with_diagnostics,
-    run_demographic_positive_cohort_fixture, run_gameplay_balance_characterization,
-    run_generational_concurrency_evidence, run_generational_concurrency_worker,
-    run_needs_traits_emotions_alpha, run_story_progression_characterization,
-    story_progression_has_repeated_chain, AutonomousCenturyManifest,
-    DemographicCharacterizationManifest, GameplayBalanceDisposition, GameplayBalanceManifest,
-    GenerationalGuiBoundaryDisposition, InteractionCoordinator, BIRTH_RISK_FIXTURE_SEED,
-    CAREER_RISK_MAX_SIMS,
+    run_career_economy_alpha_scenario, run_cross_lot_navigation_evidence,
+    run_demographic_characterization_with_diagnostics, run_demographic_positive_cohort_fixture,
+    run_gameplay_balance_characterization, run_generational_concurrency_evidence,
+    run_generational_concurrency_worker, run_needs_traits_emotions_alpha,
+    run_story_progression_characterization, story_progression_has_repeated_chain,
+    AutonomousCenturyManifest, DemographicCharacterizationManifest, GameplayBalanceDisposition,
+    GameplayBalanceManifest, GenerationalGuiBoundaryDisposition, InteractionCoordinator,
+    BIRTH_RISK_FIXTURE_SEED, CAREER_RISK_MAX_SIMS,
 };
 use replatform_autonomy::Planner;
 use replatform_navigation::{
@@ -1608,6 +1608,47 @@ fn main() {
             report.completed,
             report.income_events,
             report.balance
+        );
+        return;
+    }
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--career-economy-alpha")
+    {
+        let report = run_career_economy_alpha_scenario(42)
+            .expect("career/economy alpha fixture should complete");
+        let earning_households = report
+            .income_transactions
+            .iter()
+            .map(|transaction| transaction.household)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(report.sim_count, 10);
+        assert_eq!(report.assigned_sims.len(), 4);
+        assert!(earning_households.len() >= 2);
+        assert_eq!(report.completed_schedules, 4);
+        assert_eq!(report.interrupted_schedules, 1);
+        assert_eq!(report.unavailable_schedules, 1);
+        assert_eq!(report.income_events, 4);
+        assert_eq!(report.income_transactions.len(), 4);
+        assert_eq!(report.total_income, replatform_simulation::Money(1_000));
+        assert!(report.duplicate_processing_is_idempotent);
+        assert!(report.pre_settlement_continuation_equal);
+        assert!(report.post_settlement_restore_equal);
+        assert!(report.post_settlement_continuation_equal);
+        assert!(report.work_state_valid && report.economy_state_valid);
+        println!(
+            "Career/economy alpha completed: sims={}, assigned={}, completed={}, interrupted={}, unavailable={}, income_events={}, total_income={:?}, balances={:?}, pre_settlement_continuation_equal={}, post_settlement_restore_equal={}, post_settlement_continuation_equal={}",
+            report.sim_count,
+            report.assigned_sims.len(),
+            report.completed_schedules,
+            report.interrupted_schedules,
+            report.unavailable_schedules,
+            report.income_events,
+            report.total_income,
+            report.household_balances,
+            report.pre_settlement_continuation_equal,
+            report.post_settlement_restore_equal,
+            report.post_settlement_continuation_equal,
         );
         return;
     }
