@@ -135,6 +135,20 @@ pub fn run_career_economy_alpha_scenario(
         })
         .collect();
 
+    let (duplicate_schedule_id, duplicate_completion_tick) = resumed_context
+        .work_schedules
+        .values()
+        .find(|schedule| schedule.status == WorkStatus::Completed)
+        .map(|schedule| (schedule.id, schedule.completion_tick))
+        .ok_or(CareerEconomyAlphaError::InvalidFixtureState(
+            "fixture has no completed schedule to replay",
+        ))?;
+    resumed_context
+        .due_work
+        .entry(duplicate_completion_tick)
+        .or_default()
+        .insert(duplicate_schedule_id);
+
     let economy_before_duplicate = resumed_context.economy.clone();
     let mut duplicate_trace = SimulationTrace::default();
     advance_work_system(

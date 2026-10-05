@@ -1,6 +1,7 @@
 use super::*;
 use replatform_simulation::{
-    EconomicDirection, EconomicEventKey, EconomicSource, HouseholdId, Money, SimId, WorkTransition,
+    validate_economy_state, validate_work_state, EconomicDirection, EconomicEventKey,
+    EconomicSource, HouseholdId, Money, ScheduleId, SimId, Tick, WorkTransition,
 };
 use std::collections::BTreeMap;
 
@@ -73,4 +74,41 @@ fn career_economy_alpha_is_deterministic_for_equal_seeds() {
     let second = run_career_economy_alpha_scenario(42).unwrap();
 
     assert_eq!(first, second);
+}
+
+#[test]
+fn career_economy_alpha_work_validator_rejects_unknown_due_schedule() {
+    let mut fixture = build_alpha_neighborhood(AlphaNeighborhoodManifest {
+        household_count: 4,
+        ..AlphaNeighborhoodManifest::default()
+    })
+    .unwrap();
+    assert!(validate_work_state(&fixture.world, &fixture.context).is_ok());
+
+    fixture
+        .context
+        .due_work
+        .entry(Tick(0))
+        .or_default()
+        .insert(ScheduleId(u64::MAX));
+
+    assert!(validate_work_state(&fixture.world, &fixture.context).is_err());
+}
+
+#[test]
+fn career_economy_alpha_economy_validator_rejects_unknown_account_household() {
+    let mut fixture = build_alpha_neighborhood(AlphaNeighborhoodManifest {
+        household_count: 4,
+        ..AlphaNeighborhoodManifest::default()
+    })
+    .unwrap();
+    assert!(validate_economy_state(&fixture.world, &fixture.context).is_ok());
+
+    fixture
+        .context
+        .economy
+        .accounts
+        .insert(HouseholdId(u64::MAX), Money(100));
+
+    assert!(validate_economy_state(&fixture.world, &fixture.context).is_err());
 }
