@@ -284,7 +284,16 @@ impl StreamingState {
         self.request_region(layout, region_id, tick)?;
         if !self.is_loaded(region_id) {
             self.begin_load(region_id)?;
-            self.complete_load(layout, region_id, tick)?;
+            if let Err(error) = self.complete_load(layout, region_id, tick) {
+                // This synchronous acquisition owns the Loading transition. If
+                // completion fails, return it to a state that can be retried.
+                if let Some(lease) = self.regions.get_mut(&region_id) {
+                    if lease.status == RegionResidency::Loading {
+                        lease.status = RegionResidency::Requested;
+                    }
+                }
+                return Err(error);
+            }
         }
         let Some(lease) = self.regions.get_mut(&region_id) else {
             return Err(StreamFailure::InvalidTransition);
@@ -406,6 +415,57 @@ mod tests {
         assert_eq!(streaming.evict_unused(4), vec![RegionId(1)]);
         assert!(!streaming.is_loaded(RegionId(1)));
         assert!(streaming.is_loaded(RegionId(2)));
+    }
+
+    #[test]
+    fn failed_budgeted_acquisition_can_be_retried_after_capacity_is_freed() {
+        let layout = DistrictLayout {
+            regions: BTreeMap::from([
+                (
+                    RegionId(1),
+                    RegionSnapshot {
+                        id: RegionId(1),
+                        lot_ids: vec![LotId(1)],
+                        macro_link_ids: Vec::new(),
+                    },
+                ),
+                (
+                    RegionId(2),
+                    RegionSnapshot {
+                        id: RegionId(2),
+                        lot_ids: vec![LotId(2)],
+                        macro_link_ids: Vec::new(),
+                    },
+                ),
+            ]),
+            ..DistrictLayout::default()
+        };
+        let mut streaming = StreamingState {
+            budget: 1,
+            ..StreamingState::default()
+        };
+
+        streaming.acquire_interest(&layout, RegionId(1), 1).unwrap();
+        assert_eq!(
+            streaming.acquire_interest(&layout, RegionId(2), 2),
+            Err(StreamFailure::BudgetExceeded)
+        );
+        assert_eq!(
+            streaming.regions[&RegionId(2)].status,
+            RegionResidency::Requested
+        );
+        assert_eq!(streaming.regions[&RegionId(2)].lease_count, 0);
+
+        streaming.release_interest(RegionId(1), 3);
+        streaming.begin_eviction(RegionId(1)).unwrap();
+        streaming.complete_eviction(RegionId(1), 3).unwrap();
+
+        streaming.acquire_interest(&layout, RegionId(2), 4).unwrap();
+        assert_eq!(
+            streaming.regions[&RegionId(2)].status,
+            RegionResidency::Loaded
+        );
+        assert_eq!(streaming.regions[&RegionId(2)].lease_count, 1);
     }
 
     #[test]
