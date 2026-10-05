@@ -43,6 +43,17 @@ pub struct CareerEconomyAlphaReport {
     pub economy_state_valid: bool,
 }
 
+struct CareerEconomyAlphaEvidence {
+    income_transactions: Vec<EconomicTransaction>,
+    income_events: usize,
+    total_income: Money,
+    household_balances: BTreeMap<HouseholdId, Money>,
+    duplicate_processing_is_idempotent: bool,
+    pre_settlement_continuation_equal: bool,
+    post_settlement_restore_equal: bool,
+    post_settlement_continuation_equal: bool,
+}
+
 #[derive(Debug)]
 pub enum CareerEconomyAlphaError {
     Neighborhood(AlphaNeighborhoodError),
@@ -168,14 +179,16 @@ pub fn run_career_economy_alpha_scenario(
         seed,
         &restored_world,
         &restored_context,
-        income_transactions,
-        income_events,
-        Money(total_income),
-        household_balances,
-        duplicate_processing_is_idempotent,
-        pre_settlement_continuation_equal,
-        post_settlement_restore_equal,
-        post_settlement_continuation_equal,
+        CareerEconomyAlphaEvidence {
+            income_transactions,
+            income_events,
+            total_income: Money(total_income),
+            household_balances,
+            duplicate_processing_is_idempotent,
+            pre_settlement_continuation_equal,
+            post_settlement_restore_equal,
+            post_settlement_continuation_equal,
+        },
     ))
 }
 
@@ -317,14 +330,7 @@ fn build_report(
     seed: u64,
     world: &WorldState,
     context: &SimulationContext,
-    income_transactions: Vec<EconomicTransaction>,
-    income_events: usize,
-    total_income: Money,
-    household_balances: BTreeMap<HouseholdId, Money>,
-    duplicate_processing_is_idempotent: bool,
-    pre_settlement_continuation_equal: bool,
-    post_settlement_restore_equal: bool,
-    post_settlement_continuation_equal: bool,
+    evidence: CareerEconomyAlphaEvidence,
 ) -> CareerEconomyAlphaReport {
     CareerEconomyAlphaReport {
         seed,
@@ -345,14 +351,14 @@ fn build_report(
             .values()
             .filter(|schedule| schedule.status == WorkStatus::Unavailable)
             .count(),
-        income_events,
-        income_transactions,
-        household_balances,
-        total_income,
-        duplicate_processing_is_idempotent,
-        pre_settlement_continuation_equal,
-        post_settlement_restore_equal,
-        post_settlement_continuation_equal,
+        income_events: evidence.income_events,
+        income_transactions: evidence.income_transactions,
+        household_balances: evidence.household_balances,
+        total_income: evidence.total_income,
+        duplicate_processing_is_idempotent: evidence.duplicate_processing_is_idempotent,
+        pre_settlement_continuation_equal: evidence.pre_settlement_continuation_equal,
+        post_settlement_restore_equal: evidence.post_settlement_restore_equal,
+        post_settlement_continuation_equal: evidence.post_settlement_continuation_equal,
         work_state_valid: validate_work_state(world, context).is_ok(),
         economy_state_valid: validate_economy_state(world, context).is_ok(),
     }
