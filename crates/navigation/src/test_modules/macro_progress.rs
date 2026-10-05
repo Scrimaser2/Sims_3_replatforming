@@ -452,3 +452,101 @@ fn one_sim_cannot_start_two_live_progress_objects_and_lost_claim_cannot_advance(
     assert!(reservations.is_empty());
     assert_eq!(streaming.regions[&RegionId(1)].lease_count, 1);
 }
+
+#[test]
+fn cancelling_completed_progress_does_not_release_a_newer_route_for_the_same_sim() {
+    let (district, mut streaming, mut world, mut context) = progress_fixture();
+    let outbound = find_macro_route(
+        &district,
+        &streaming,
+        MacroRouteRequest {
+            origin: LotId(1),
+            target: LotId(3),
+            request_tick: Tick(0),
+        },
+    )
+    .unwrap();
+    let mut reservations = MacroLinkReservations::default();
+    let mut completed_progress = start_macro_route_progress(
+        &district,
+        &mut streaming,
+        &mut reservations,
+        &world,
+        &context,
+        outbound,
+        SimId(1),
+        1,
+    )
+    .unwrap();
+    assert_eq!(
+        advance_macro_route_progress(
+            &district,
+            &mut streaming,
+            &mut reservations,
+            &mut world,
+            &mut context,
+            &mut completed_progress,
+            2,
+        )
+        .unwrap(),
+        Some(LotId(2))
+    );
+    assert_eq!(
+        advance_macro_route_progress(
+            &district,
+            &mut streaming,
+            &mut reservations,
+            &mut world,
+            &mut context,
+            &mut completed_progress,
+            3,
+        )
+        .unwrap(),
+        Some(LotId(3))
+    );
+    assert!(completed_progress.is_complete());
+    assert!(reservations.is_empty());
+
+    let return_route = find_macro_route(
+        &district,
+        &streaming,
+        MacroRouteRequest {
+            origin: LotId(3),
+            target: LotId(1),
+            request_tick: Tick(4),
+        },
+    )
+    .unwrap();
+    let mut newer_progress = start_macro_route_progress(
+        &district,
+        &mut streaming,
+        &mut reservations,
+        &world,
+        &context,
+        return_route,
+        SimId(1),
+        4,
+    )
+    .unwrap();
+
+    cancel_macro_route_progress(
+        &mut streaming,
+        &mut reservations,
+        &mut completed_progress,
+        4,
+    );
+    assert!(!reservations.is_empty());
+    assert_eq!(
+        advance_macro_route_progress(
+            &district,
+            &mut streaming,
+            &mut reservations,
+            &mut world,
+            &mut context,
+            &mut newer_progress,
+            5,
+        )
+        .unwrap(),
+        Some(LotId(2))
+    );
+}

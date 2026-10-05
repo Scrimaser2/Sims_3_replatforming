@@ -57,7 +57,10 @@ pub use career_economy_alpha::{
     CAREER_ECONOMY_ALPHA_ASSIGNMENT_COUNT, CAREER_ECONOMY_ALPHA_SIM_COUNT,
 };
 
-pub use household_routine::{run_household_routine_alpha, HouseholdRoutineReport};
+pub use household_routine::{
+    run_household_routine_alpha, HouseholdRoutineReport, HouseholdRoutineSession,
+    HouseholdRoutineStep,
+};
 
 pub use cross_lot::{
     run_cross_lot_navigation_evidence, CrossLotNavigationDisposition, CrossLotNavigationReport,

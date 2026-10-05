@@ -86,8 +86,9 @@ pub struct MacroMovement<'a> {
 /// Reservations for macro links, kept separate from house portal reservations.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MacroLinkReservations {
-    links: BTreeMap<MacroLinkId, SimId>,
-    active_sims: BTreeSet<SimId>,
+    links: BTreeMap<MacroLinkId, (SimId, u64)>,
+    active_sims: BTreeMap<SimId, u64>,
+    next_reservation_id: u64,
 }
 
 impl MacroLinkReservations {
@@ -96,28 +97,45 @@ impl MacroLinkReservations {
     }
 
     pub fn release_sim(&mut self, sim_id: SimId) {
-        self.links.retain(|_, owner| *owner != sim_id);
+        self.links.retain(|_, (owner, _)| *owner != sim_id);
         self.active_sims.remove(&sim_id);
     }
 
-    fn claim(&mut self, sim_id: SimId, links: &[MacroLinkId]) -> bool {
-        if self.active_sims.contains(&sim_id)
+    fn claim(&mut self, sim_id: SimId, links: &[MacroLinkId]) -> Result<u64, MacroTripFailure> {
+        if self.active_sims.contains_key(&sim_id)
             || links.iter().any(|link| self.links.contains_key(link))
         {
-            return false;
+            return Err(MacroTripFailure::ReservationBlocked);
         }
+        let reservation_id = self
+            .next_reservation_id
+            .checked_add(1)
+            .ok_or(MacroTripFailure::ReservationSequenceExhausted)?;
+        self.next_reservation_id = reservation_id;
         for link in links {
-            self.links.insert(*link, sim_id);
+            self.links.insert(*link, (sim_id, reservation_id));
         }
-        self.active_sims.insert(sim_id);
-        true
+        self.active_sims.insert(sim_id, reservation_id);
+        Ok(reservation_id)
     }
 
-    fn owns(&self, sim_id: SimId, links: &[MacroLinkId]) -> bool {
-        self.active_sims.contains(&sim_id)
+    fn owns(&self, sim_id: SimId, reservation_id: u64, links: &[MacroLinkId]) -> bool {
+        self.active_sims.get(&sim_id) == Some(&reservation_id)
             && links
                 .iter()
-                .all(|link| self.links.get(link) == Some(&sim_id))
+                .all(|link| self.links.get(link) == Some(&(sim_id, reservation_id)))
+    }
+
+    fn release_progress(&mut self, sim_id: SimId, reservation_id: u64, links: &[MacroLinkId]) {
+        if self.active_sims.get(&sim_id) != Some(&reservation_id) {
+            return;
+        }
+        for link in links {
+            if self.links.get(link) == Some(&(sim_id, reservation_id)) {
+                self.links.remove(link);
+            }
+        }
+        self.active_sims.remove(&sim_id);
     }
 }
 
@@ -127,6 +145,7 @@ pub struct MacroRouteProgress {
     sim_id: SimId,
     next_lot: usize,
     ready_at: u64,
+    reservation_id: u64,
     finished: bool,
     regions: Vec<RegionId>,
 }
@@ -147,6 +166,8 @@ pub enum MacroTripFailure {
     RegionUnavailable,
     ReservationBlocked,
     ReservationLost,
+    ReservationSequenceExhausted,
+    Interrupted,
 }
 
 /// Acquire link claims and region leases without changing canonical location.
@@ -173,16 +194,14 @@ pub fn start_macro_route_progress(
     {
         return Err(MacroTripFailure::InvalidLocation);
     }
-    if !reservations.claim(sim_id, &plan.links) {
-        return Err(MacroTripFailure::ReservationBlocked);
-    }
+    let reservation_id = reservations.claim(sim_id, &plan.links)?;
     let mut acquired = Vec::new();
     for region in &plan.required_regions {
         if streaming.acquire_interest(layout, *region, tick).is_err() {
             for acquired_region in acquired {
                 streaming.release_interest(acquired_region, tick);
             }
-            reservations.release_sim(sim_id);
+            reservations.release_progress(sim_id, reservation_id, &plan.links);
             return Err(MacroTripFailure::RegionUnavailable);
         }
         acquired.push(*region);
@@ -198,6 +217,7 @@ pub fn start_macro_route_progress(
         sim_id,
         next_lot: 0,
         finished: false,
+        reservation_id,
         regions: acquired,
     })
 }
@@ -215,7 +235,11 @@ pub fn advance_macro_route_progress(
     if progress.is_complete() {
         return Ok(None);
     }
-    if !reservations.owns(progress.sim_id, &progress.plan.links) {
+    if !reservations.owns(
+        progress.sim_id,
+        progress.reservation_id,
+        &progress.plan.links,
+    ) {
         release_macro_progress(streaming, reservations, progress, tick);
         return Err(MacroTripFailure::ReservationLost);
     }
@@ -298,7 +322,11 @@ fn release_macro_progress(
     for region in progress.regions.drain(..) {
         streaming.release_interest(region, tick);
     }
-    reservations.release_sim(progress.sim_id);
+    reservations.release_progress(
+        progress.sim_id,
+        progress.reservation_id,
+        &progress.plan.links,
+    );
 }
 
 fn validate_macro_plan(
