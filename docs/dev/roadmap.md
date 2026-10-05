@@ -1,6 +1,6 @@
 # Roadmap
 
-Current Focus: TASK-077 is closed after the full `spec -> impl -> test -> review -> quality -> docs -> done` workflow. Candidate `0d68b3ed9e61e4f86aa609a61096fe7c21b015fa` passed the bounded alpha evidence and quality gates; production, GUI, compacted materialization and per-transaction household mapping remain unverified. TASK-078 remains pending explicit `spec`.
+Current Focus: TASK-078 `test` is complete. Navigation passed 23/23 plus doc-tests; persistence household coverage passed 10/10; household routine integration passed 1/1; opt-in headless smoke reached home→public→home and released reservations/leases. Awaiting explicit `review` transition.
 
 TASK-001 завершил `spec`; TASK-002 закрыт; TASK-003 прошёл review и quality; TASK-005 закрыт; TASK-006 закрыт.
 
@@ -399,7 +399,7 @@ TASK-058 closed: full `spec -> impl -> test -> review -> quality -> docs -> done
 | [TASK-075](tasks/TASK-075.md) | Alpha Neighborhood Fixture and Spatial Placement | done | done / completed | TASK-074 |
 | [TASK-076](tasks/TASK-076.md) | Needs, Traits, Emotions and Autonomy Integration | done | done / completed | TASK-075 |
 | [TASK-077](tasks/TASK-077.md) | Career and Household Economy Slice | done | done / completed | TASK-076 |
-| [TASK-078](tasks/TASK-078.md) | Household and Multi-Lot Routine | pending | spec / ready | TASK-075..077 |
+| [TASK-078](tasks/TASK-078.md) | Household and Multi-Lot Routine | in_progress | test / completed | TASK-075..077 |
 | [TASK-079](tasks/TASK-079.md) | Social Interaction and Event Chain | pending | spec / ready | TASK-076, TASK-078 |
 | [TASK-080](tasks/TASK-080.md) | Aging and Everyday Story Continuation | pending | spec / ready | TASK-079 |
 | [TASK-081](tasks/TASK-081.md) | Playable Save, Load and Replay Boundary | pending | spec / ready | TASK-078..080 |

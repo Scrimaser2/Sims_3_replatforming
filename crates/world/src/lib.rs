@@ -146,6 +146,9 @@ pub struct DistrictLayout {
     pub buildings: BTreeMap<BuildingId, Building>,
     pub zones: BTreeMap<ZoneId, Zone>,
     pub macro_links: Vec<MacroLink>,
+    /// Canonical cells assigned to each lot for cross-lot location validation.
+    #[serde(default)]
+    pub lot_cells: BTreeMap<LotId, Vec<CellId>>,
     pub road_segments: Vec<RoadSegment>,
     pub object_locations: BTreeMap<ObjectId, WorldLocation>,
 }

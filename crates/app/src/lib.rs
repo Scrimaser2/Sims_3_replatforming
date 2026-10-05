@@ -17,6 +17,7 @@ pub mod generational;
 pub mod generational_concurrency;
 pub mod generational_risk;
 pub mod household_policy;
+pub mod household_routine;
 pub mod integrated_society;
 pub mod interaction;
 pub mod milestone;
@@ -55,6 +56,8 @@ pub use career_economy_alpha::{
     run_career_economy_alpha_scenario, CareerEconomyAlphaError, CareerEconomyAlphaReport,
     CAREER_ECONOMY_ALPHA_ASSIGNMENT_COUNT, CAREER_ECONOMY_ALPHA_SIM_COUNT,
 };
+
+pub use household_routine::{run_household_routine_alpha, HouseholdRoutineReport};
 
 pub use cross_lot::{
     run_cross_lot_navigation_evidence, CrossLotNavigationDisposition, CrossLotNavigationReport,

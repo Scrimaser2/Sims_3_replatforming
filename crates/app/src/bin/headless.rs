@@ -9,11 +9,12 @@ use replatform_app::{
     run_career_economy_alpha_scenario, run_cross_lot_navigation_evidence,
     run_demographic_characterization_with_diagnostics, run_demographic_positive_cohort_fixture,
     run_gameplay_balance_characterization, run_generational_concurrency_evidence,
-    run_generational_concurrency_worker, run_needs_traits_emotions_alpha,
-    run_story_progression_characterization, story_progression_has_repeated_chain,
-    AutonomousCenturyManifest, DemographicCharacterizationManifest, GameplayBalanceDisposition,
-    GameplayBalanceManifest, GenerationalGuiBoundaryDisposition, InteractionCoordinator,
-    BIRTH_RISK_FIXTURE_SEED, CAREER_RISK_MAX_SIMS,
+    run_generational_concurrency_worker, run_household_routine_alpha,
+    run_needs_traits_emotions_alpha, run_story_progression_characterization,
+    story_progression_has_repeated_chain, AutonomousCenturyManifest,
+    DemographicCharacterizationManifest, GameplayBalanceDisposition, GameplayBalanceManifest,
+    GenerationalGuiBoundaryDisposition, InteractionCoordinator, BIRTH_RISK_FIXTURE_SEED,
+    CAREER_RISK_MAX_SIMS,
 };
 use replatform_autonomy::Planner;
 use replatform_navigation::{
@@ -1649,6 +1650,30 @@ fn main() {
             report.pre_settlement_continuation_equal,
             report.post_settlement_restore_equal,
             report.post_settlement_continuation_equal,
+        );
+        return;
+    }
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--household-routine-alpha")
+    {
+        let report = run_household_routine_alpha(Default::default())
+            .expect("bounded household routine fixture should complete");
+        assert_eq!(
+            report.visited_lots,
+            vec![report.home, report.public_lot, report.home]
+        );
+        assert!(report.movement_complete);
+        assert!(report.reservations_released && report.leases_released);
+        println!(
+            "Household routine alpha: sim={:?}, home={:?}, public_lot={:?}, visited={:?}, complete={}, reservations_released={}, leases_released={}",
+            report.sim_id,
+            report.home,
+            report.public_lot,
+            report.visited_lots,
+            report.movement_complete,
+            report.reservations_released,
+            report.leases_released,
         );
         return;
     }

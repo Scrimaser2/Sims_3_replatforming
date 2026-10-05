@@ -2,8 +2,8 @@
 
 use replatform_simulation::{
     advance_movement, begin_movement, fail_action, interrupt_action, interrupt_movement,
-    recover_action, set_sim_lot, ActionId, SimId, SimulationContext, SimulationTrace, Tick,
-    WorldState,
+    recover_action, set_sim_lot, set_sim_position, ActionId, SimId, SimulationContext,
+    SimulationTrace, Tick, WorldState,
 };
 use replatform_world::{
     CellId, DistrictLayout, LotId, MacroLinkId, ObjectId, PortalId, RegionId, StreamingState,

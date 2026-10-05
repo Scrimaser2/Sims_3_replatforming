@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RouteRequest {
@@ -80,6 +81,227 @@ pub struct MacroMovement<'a> {
     sim_id: SimId,
     last_tick: u64,
     next_lot: usize,
+}
+
+/// Reservations for macro links, kept separate from house portal reservations.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct MacroLinkReservations(BTreeMap<MacroLinkId, SimId>);
+
+impl MacroLinkReservations {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn release_sim(&mut self, sim_id: SimId) {
+        self.0.retain(|_, owner| *owner != sim_id);
+    }
+
+    fn claim(&mut self, sim_id: SimId, links: &[MacroLinkId]) -> bool {
+        if links
+            .iter()
+            .any(|link| self.0.get(link).is_some_and(|owner| *owner != sim_id))
+        {
+            return false;
+        }
+        for link in links {
+            self.0.insert(*link, sim_id);
+        }
+        true
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MacroRouteProgress {
+    pub plan: MacroRoutePlan,
+    pub sim_id: SimId,
+    pub next_lot: usize,
+    regions: Vec<RegionId>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MacroTripFailure {
+    Route(MacroRouteFailure),
+    InvalidPlan,
+    StaleTopology,
+    InvalidLocation,
+    MissingLotPosition,
+    RegionUnavailable,
+    ReservationBlocked,
+}
+
+/// Acquire link claims and region leases without changing canonical location.
+pub fn start_macro_route_progress(
+    layout: &DistrictLayout,
+    streaming: &mut StreamingState,
+    reservations: &mut MacroLinkReservations,
+    world: &WorldState,
+    context: &SimulationContext,
+    plan: MacroRoutePlan,
+    sim_id: SimId,
+    tick: u64,
+) -> Result<MacroRouteProgress, MacroTripFailure> {
+    validate_macro_plan(layout, &plan)?;
+    let origin = *plan.lots.first().ok_or(MacroTripFailure::InvalidPlan)?;
+    if !world.sims.iter().any(|sim| sim.id == sim_id)
+        || context.sim_lots.get(&sim_id) != Some(&origin)
+        || !world.sim_positions.get(&sim_id).is_some_and(|position| {
+            layout
+                .lot_cells
+                .get(&origin)
+                .is_some_and(|cells| cells.contains(position))
+        })
+    {
+        return Err(MacroTripFailure::InvalidLocation);
+    }
+    if !reservations.claim(sim_id, &plan.links) {
+        return Err(MacroTripFailure::ReservationBlocked);
+    }
+    let mut acquired = Vec::new();
+    for region in &plan.required_regions {
+        if streaming.acquire_interest(layout, *region, tick).is_err() {
+            for acquired_region in acquired {
+                streaming.release_interest(acquired_region, tick);
+            }
+            reservations.release_sim(sim_id);
+            return Err(MacroTripFailure::RegionUnavailable);
+        }
+        acquired.push(*region);
+    }
+    Ok(MacroRouteProgress {
+        plan,
+        sim_id,
+        next_lot: 0,
+        regions: acquired,
+    })
+}
+
+/// Advance one macro edge after revalidating the live topology and both location references.
+pub fn advance_macro_route_progress(
+    layout: &DistrictLayout,
+    streaming: &mut StreamingState,
+    reservations: &mut MacroLinkReservations,
+    world: &mut WorldState,
+    context: &mut SimulationContext,
+    progress: &mut MacroRouteProgress,
+    tick: u64,
+) -> Result<Option<LotId>, MacroTripFailure> {
+    if progress.next_lot + 1 >= progress.plan.lots.len() {
+        release_macro_progress(streaming, reservations, progress, tick);
+        return Ok(None);
+    }
+    if let Err(failure) = validate_macro_plan(layout, &progress.plan) {
+        release_macro_progress(streaming, reservations, progress, tick);
+        return Err(failure);
+    }
+    let from = progress.plan.lots[progress.next_lot];
+    let target = progress.plan.lots[progress.next_lot + 1];
+    let target_cell = match layout
+        .lot_cells
+        .get(&target)
+        .and_then(|cells| cells.iter().min().copied())
+    {
+        Some(cell) => cell,
+        None => {
+            release_macro_progress(streaming, reservations, progress, tick);
+            return Err(MacroTripFailure::MissingLotPosition);
+        }
+    };
+    if context.sim_lots.get(&progress.sim_id) != Some(&from)
+        || !world.sims.iter().any(|sim| sim.id == progress.sim_id)
+        || !world
+            .sim_positions
+            .get(&progress.sim_id)
+            .is_some_and(|position| {
+                layout
+                    .lot_cells
+                    .get(&from)
+                    .is_some_and(|cells| cells.contains(position))
+            })
+    {
+        release_macro_progress(streaming, reservations, progress, tick);
+        return Err(MacroTripFailure::InvalidLocation);
+    }
+    if !set_sim_position(world, progress.sim_id, target_cell) {
+        release_macro_progress(streaming, reservations, progress, tick);
+        return Err(MacroTripFailure::InvalidLocation);
+    }
+    set_sim_lot(context, progress.sim_id, target);
+    progress.next_lot += 1;
+    if progress.next_lot + 1 == progress.plan.lots.len() {
+        release_macro_progress(streaming, reservations, progress, tick);
+    }
+    Ok(Some(target))
+}
+
+pub fn cancel_macro_route_progress(
+    streaming: &mut StreamingState,
+    reservations: &mut MacroLinkReservations,
+    progress: &mut MacroRouteProgress,
+    tick: u64,
+) {
+    release_macro_progress(streaming, reservations, progress, tick);
+}
+
+fn release_macro_progress(
+    streaming: &mut StreamingState,
+    reservations: &mut MacroLinkReservations,
+    progress: &mut MacroRouteProgress,
+    tick: u64,
+) {
+    for region in progress.regions.drain(..) {
+        streaming.release_interest(region, tick);
+    }
+    reservations.release_sim(progress.sim_id);
+}
+
+fn validate_macro_plan(
+    layout: &DistrictLayout,
+    plan: &MacroRoutePlan,
+) -> Result<(), MacroTripFailure> {
+    if plan.lots.is_empty()
+        || plan.links.len() + 1 != plan.lots.len()
+        || plan.required_regions.is_empty()
+        || plan.lots.iter().any(|lot| !layout.lots.contains_key(lot))
+        || plan
+            .required_regions
+            .iter()
+            .any(|region| !layout.regions.contains_key(region))
+    {
+        return Err(MacroTripFailure::InvalidPlan);
+    }
+    let mut route_cost = 0_u32;
+    let mut required_regions = BTreeSet::new();
+    for lot in &plan.lots {
+        required_regions.insert(layout.lots[lot].region_id);
+    }
+    for (index, link_id) in plan.links.iter().enumerate() {
+        let from = plan.lots[index];
+        let to = plan.lots[index + 1];
+        let Some(link) = layout.macro_links.iter().find(|link| {
+            link.id == *link_id
+                && link.open
+                && ((link.from_lot == from && link.to_lot == to)
+                    || (link.bidirectional && link.from_lot == to && link.to_lot == from))
+        }) else {
+            return Err(MacroTripFailure::StaleTopology);
+        };
+        route_cost = route_cost.saturating_add(link.traversal_ticks);
+        required_regions.insert(link.region_id);
+    }
+    if route_cost != plan.total_cost
+        || required_regions.into_iter().collect::<Vec<_>>() != plan.required_regions
+    {
+        return Err(MacroTripFailure::StaleTopology);
+    }
+    if plan.lots.iter().any(|lot| {
+        !layout
+            .lot_cells
+            .get(lot)
+            .is_some_and(|cells| !cells.is_empty())
+    }) {
+        return Err(MacroTripFailure::MissingLotPosition);
+    }
+    Ok(())
 }
 
 impl MacroRouteLease {

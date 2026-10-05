@@ -53,3 +53,21 @@ fn save_validation_rejects_home_lot_missing_from_district() {
         Err(SaveError::InvalidPayload(message)) if message.contains("UnknownHomeLot")
     ));
 }
+
+#[test]
+fn district_layout_defaults_missing_lot_cells_for_legacy_save_data() {
+    let legacy_layout = r#"{
+        "id": null,
+        "regions": {},
+        "lots": {},
+        "buildings": {},
+        "zones": {},
+        "macro_links": [],
+        "road_segments": [],
+        "object_locations": {}
+    }"#;
+
+    let decoded: DistrictLayout = serde_json::from_str(legacy_layout).unwrap();
+
+    assert!(decoded.lot_cells.is_empty());
+}

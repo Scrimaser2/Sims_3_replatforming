@@ -37,6 +37,8 @@ fn request(sim_id: u64, origin: u32, target: u32) -> RouteRequest {
     }
 }
 
+#[path = "test_modules/macro_progress.rs"]
+mod macro_progress;
 #[path = "test_modules/macro_routes.rs"]
 mod macro_routes;
 #[path = "test_modules/movement.rs"]
