@@ -1,6 +1,6 @@
 # Roadmap
 
-Current Focus: TASK-076 closed after the full `spec -> impl -> test -> review -> quality -> docs -> done` workflow. Implementation is in `c22b8f8`; independent cross-critique review and full workspace quality passed. App recovery integration remains unverified end-to-end; default scheduler interruption handling is outside the accepted opt-in scope.
+Current Focus: TASK-077 is closed after the full `spec -> impl -> test -> review -> quality -> docs -> done` workflow. Candidate `0d68b3ed9e61e4f86aa609a61096fe7c21b015fa` passed the bounded alpha evidence and quality gates; production, GUI, compacted materialization and per-transaction household mapping remain unverified. TASK-078 remains pending explicit `spec`.
 
 TASK-001 завершил `spec`; TASK-002 закрыт; TASK-003 прошёл review и quality; TASK-005 закрыт; TASK-006 закрыт.
 
@@ -398,7 +398,7 @@ TASK-058 closed: full `spec -> impl -> test -> review -> quality -> docs -> done
 | [TASK-074](tasks/TASK-074.md) | Ordinary Demographic Position Availability | done | done / completed | TASK-073 |
 | [TASK-075](tasks/TASK-075.md) | Alpha Neighborhood Fixture and Spatial Placement | done | done / completed | TASK-074 |
 | [TASK-076](tasks/TASK-076.md) | Needs, Traits, Emotions and Autonomy Integration | done | done / completed | TASK-075 |
-| [TASK-077](tasks/TASK-077.md) | Career and Household Economy Slice | pending | spec / ready | TASK-076 |
+| [TASK-077](tasks/TASK-077.md) | Career and Household Economy Slice | done | done / completed | TASK-076 |
 | [TASK-078](tasks/TASK-078.md) | Household and Multi-Lot Routine | pending | spec / ready | TASK-075..077 |
 | [TASK-079](tasks/TASK-079.md) | Social Interaction and Event Chain | pending | spec / ready | TASK-076, TASK-078 |
 | [TASK-080](tasks/TASK-080.md) | Aging and Everyday Story Continuation | pending | spec / ready | TASK-079 |
@@ -764,3 +764,7 @@ TASK-041 `done`: completed. Full workflow closed with bounded opt-in social prog
 - TASK-011 дополнительный impl завершён: `ReplayDigest` требует initial-state record до external events, а `ReplayFixture` переиспользует semantic save validation; fmt/check прошли; требуется повторный `test`.
 
 TASK-075 corrective `test` completed: regressions cover empty households, ghost home-map key, shared home lot and duplicate household records. Focused alpha neighborhood suite passed 14/14 (93 filtered); fmt and diff checks passed. Next explicit transition: `review`.
+
+- TASK-077 corrective `impl` completed: accounting/continuation fields are grouped in internal `CareerEconomyAlphaEvidence`, removing the `too_many_arguments` lint. Scoped rustfmt and app all-target check passed. TASK-077 repeat review returned `CHANGES REQUESTED` on commit `1280e6d8863e6a22f688f82060d4edeb2b765df1`: acceptance 5 lacks negative validator regressions, and the alpha duplicate pass does not re-enter settlement. Corrective `impl` completed after explicit return: a completed schedule is re-enqueued so duplicate `advance_work_system` reaches the event-key settlement guard. Scoped rustfmt/check passed. Repeat focused tests pass 4/4 with negative validator regressions and duplicate settlement replay; opt-in CLI smoke passes. Prior review/quality receipts are stale; awaiting explicit `review`.
+
+- TASK-077 `review` завершён: два независимых `gpt-6-luna high` blind review candidate `0d68b3ed9e61e4f86aa609a61096fe7c21b015fa` (parent `1280e6d8863e6a22f688f82060d4edeb2b765df1`) дали `APPROVED`; после reciprocal critique оба подтвердили verdict. Replay доходит до applied-event guard, negative validator regressions закрывают acceptance 5; per-transaction household assertion, GUI/production и compacted materialization остаются evidence limits. Полный quality workflow завершён: fmt/check/Clippy/workspace tests/default и career/economy headless smoke прошли; полный app characterization занял 498.93s. TASK-077 закрыта по явному переходу `done`: полный workflow завершён, implementation, changed files, review/quality evidence, schema/default-runtime invariants и residual limits зафиксированы в task и Project Map. GUI, production runtime, compacted materialization, concurrency и per-transaction household mapping assertion остаются unverified/residual.
