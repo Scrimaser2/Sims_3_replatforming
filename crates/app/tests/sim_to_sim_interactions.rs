@@ -2,10 +2,10 @@ use replatform_app::{InteractionCoordinator, InteractionFailure, MAX_INTERACTION
 use replatform_autonomy::SocialInteractionIntent;
 use replatform_navigation::{find_route, ReservationTable, RouteRequest};
 use replatform_simulation::{
-    apply_social_interaction, demo_world, ActionQueue, GameTime, HouseholdId, LifeStage, Motive,
-    ReplayExternalEvent, ReplayInteractionCleanup, ReplayInteractionOutcome, Sim, SimId,
-    SimLifecycle, SimulationContext, SimulationPhase, SimulationSeed, SimulationTrace,
-    SocialContext, SocialInteractionKind, Tick,
+    apply_social_interaction, demo_world, Action, ActionId, ActionKind, ActionQueue, GameTime,
+    HouseholdId, LifeStage, Motive, ReplayExternalEvent, ReplayInteractionCleanup,
+    ReplayInteractionOutcome, Sim, SimId, SimLifecycle, SimulationContext, SimulationPhase,
+    SimulationSeed, SimulationTrace, SocialContext, SocialInteractionKind, Tick,
 };
 use replatform_world::{CellId, HouseLayout, LotId, Portal, PortalId};
 
@@ -361,6 +361,40 @@ fn lifecycle_change_before_commit_aborts_without_social_mutation_and_records_cle
             && reservation_id == outcome_id
             && outcome_id == cleanup_id
     ));
+}
+
+#[test]
+fn actor_action_added_during_approach_aborts_before_social_commit() {
+    let (mut world, mut context) = fixture(true);
+    world.layout.portals[0].traversal_ticks = 3;
+    let mut reservations = ReservationTable::default();
+    let mut trace = SimulationTrace::default();
+    let mut coordinator = InteractionCoordinator::new();
+
+    coordinator
+        .start(
+            &mut world,
+            &context,
+            &mut reservations,
+            &mut trace,
+            intent(),
+        )
+        .unwrap();
+    world.sims[0]
+        .actions
+        .push_back(Action::new(ActionId(1), ActionKind::Sleep, 2));
+    world.time = GameTime::new(Tick(1));
+
+    assert_eq!(
+        coordinator.advance(&mut world, &mut context, &mut reservations, &mut trace),
+        Err(InteractionFailure::ParticipantBusy)
+    );
+    assert!(!coordinator.is_active());
+    assert!(reservations.reservations().is_empty());
+    assert!(!world.movements.contains_key(&SimId(1)));
+    assert!(context.relationships.is_empty());
+    assert!(context.applied_interactions.is_empty());
+    assert_eq!(context.snapshot().rng_draws, 0);
 }
 
 #[test]

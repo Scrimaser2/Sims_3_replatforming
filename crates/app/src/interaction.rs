@@ -267,6 +267,21 @@ impl InteractionCoordinator {
                 InteractionFailure::SocialNeedSatisfied,
             ));
         }
+        if world.sims.iter().any(|sim| {
+            sim.id == active.actor
+                && sim.actions.front().is_some_and(|action| {
+                    matches!(action.status, ActionStatus::Queued | ActionStatus::Running)
+                })
+        }) {
+            trace_interaction_failure(trace, world.time.tick, active.actor);
+            return Err(self.abort(
+                active,
+                world,
+                reservations,
+                trace,
+                InteractionFailure::ParticipantBusy,
+            ));
+        }
         if context.sim_lots.get(&active.target) != Some(&active.lot_id)
             || world.sim_positions.get(&active.target) != Some(&active.target_position)
             || world.movements.contains_key(&active.target)

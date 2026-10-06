@@ -442,6 +442,7 @@ pub fn advance_autonomous_relationship_policy_with_dispatch_diagnostics(
         match coordinator.advance(world, context, reservations, trace) {
             Ok(Some(outcome)) => {
                 report.completed = 1;
+                dispatch.completed = 1;
                 report.last_completed_interaction = Some(outcome.interaction_id);
                 report.last_completed_kind = Some(kind);
                 report.last_completed_pair = Some((outcome.actor, outcome.target));

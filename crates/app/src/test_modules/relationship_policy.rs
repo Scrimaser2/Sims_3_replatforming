@@ -206,15 +206,17 @@ fn relationship_policy_resumes_pending_greet_and_receives_dyadic_insult_response
     let mut completed = None;
     for tick in 1..=4 {
         world.time = replatform_simulation::GameTime::new(replatform_simulation::Tick(tick));
-        let (report, _, _) = advance_autonomous_relationship_policy_with_dispatch_diagnostics(
-            &mut world,
-            &mut context,
-            &mut coordinator,
-            &mut reservations,
-            &mut trace,
-            &config,
-        );
+        let (report, _, dispatch) =
+            advance_autonomous_relationship_policy_with_dispatch_diagnostics(
+                &mut world,
+                &mut context,
+                &mut coordinator,
+                &mut reservations,
+                &mut trace,
+                &config,
+            );
         if report.completed == 1 {
+            assert_eq!(dispatch.completed, 1);
             completed = Some(report);
             break;
         }
