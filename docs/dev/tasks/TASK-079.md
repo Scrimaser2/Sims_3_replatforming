@@ -1,47 +1,100 @@
 ---
 id: TASK-079
 title: "Social Interaction and Event Chain"
-status: pending
-current_step: spec
-step_status: ready
-updated: 2026-10-01
+status: done
+current_step: done
+step_status: completed
+updated: 2026-10-06
 ---
 
 # Цель
 
-Замкнуть узнаваемую social chain: candidate selection → approach → interaction → relationship/emotion effect → subsequent autonomous response.
+Замкнуть узнаваемую bounded social chain: deterministic candidate selection → approach/claim → owner-applied interaction → relationship/emotion effect → subsequent autonomous response. Минимальные исходы: positive `Greet` и negative `Insult`.
 
-# Зависимости
+# Подтверждённое текущее поведение
 
-TASK-076, TASK-078.
+- `crates/autonomy/src/lib.rs::Planner::choose_social_intent_at_threshold` выбирает первого по `SimId` local same-lot target с позицией, без active movement/action, и формирует только `Greet`. Lifecycle-фильтра в этом локальном planner нет.
+- `crates/app/src/relationship_policy.rs::advance_autonomous_relationship_policy_with_dispatch_diagnostics` отдельно ограничивает и сортирует actor candidates, применяет `is_live_policy_eligible`, activity/social-need/busy checks, выбирает local target, relationship-dependent `Greet`/`Insult` и передаёт intent coordinator. Сейчас эта policy делает один bounded dispatch pass; `Ok(None)` оставляет активную сессию для будущего advance и сам по себе не означает завершение.
+- `crates/app/src/interaction.rs::InteractionCoordinator` владеет session, interaction ID, participant claims, route/movement, commit-time проверки и cleanup; `apply` передаёт mutation в Simulation. Поддерживаются только `Greet` и `Insult`. Abort освобождает claims, actor movement и reservation.
+- `crates/simulation/src/social.rs::apply_social_interaction` проверяет участников, tick/lot и duplicate ID, затем owner-applies relationship deltas, interaction history, эмоции и trace. `Greet` даёт positive affinity и actor Joy; `Insult` даёт negative affinity/trust/respect, tension, actor Anger, target Sadness и conflict trace. Interaction ID bounded-deduplicated.
+- `crates/simulation/src/replay.rs` уже определяет typed `InteractionIntent`, `InteractionReservation`, `InteractionOutcome` и `InteractionCleanup` external events. Наличие сериализуемых типов не доказывает, что coordinator записывает полную причинную цепочку в конкретном replay/runtime path.
+- Существующие `crates/autonomy/src/test_modules/social.rs`, `crates/simulation/src/test_modules/social.rs` и app relationship-policy/coordinator tests покрывают части selection, mutation и orchestration; acceptance этой задачи требует сквозного evidence, а не только отдельных unit behaviors.
+- GUI/player flow и production runtime не наблюдались в ходе spec; source inspection не является runtime evidence.
+
+# Целевой контракт
+
+- Bounded deterministic policy отбирает actor/target с live lifecycle eligibility, допустимым activity level, удовлетворёнными selection conditions, валидной позицией/lot и свободным coordinator/reservation state; перед commit coordinator повторно валидирует изменяемые условия.
+- Interaction session проходит через существующий app owner: claims и approach, затем одна owner-applied positive или negative outcome в simulation. При успешном commit relationship и emotion state меняются наблюдаемым и проверяемым образом; до commit abort не меняет canonical social state.
+- Typed provenance связывает intent, reservation/approach, terminal outcome и cleanup одним interaction ID и actor/target; replay от одинакового начального состояния/seed и одинакового входного event sequence воспроизводит исход и canonical state. Случайные modifiers остаются в текущем SimulationContext RNG boundary.
+- После outcome хотя бы один следующий bounded autonomous decision использует обновлённые relationship/emotion/need данные и даёт детерминированно наблюдаемый response/decision. Нельзя трактовать один immediate `Ok(None)` dispatch как последующее завершение.
+- Ошибки no-target, invalid/stale participant, route/reservation failure, interruption и retry exhaustion завершаются без изменения relationship/emotion/applied-interaction state и без утечки claims, movement или reservations; retry/counter semantics остаются ограниченными.
+
+# Архитектурное решение для реализации
+
+Сохранить ownership boundaries: autonomy/policy отвечает за bounded selection и intent; app coordinator — за session, movement, claims, revalidation и cleanup; simulation — единственный владелец mutation social state и dedup; replay/event types остаются typed. Сначала определить фактический runtime path, который объединит существующие planner и relationship policy, и расширять только этот path. Не дублировать lifecycle predicates или relationship/emotion mutation в app. Не менять persistence/save schema либо общую public serialization без необходимости и отдельной фиксации совместимости. Новая shared abstraction/trait не обоснована текущими данными.
 
 # Scope
 
-- минимальный набор Greet/Insult/positive-negative outcomes;
-- social target selection с traits/needs/lifecycle/activity filters;
-- movement/claim/coordinator lifecycle;
-- relationship and emotion effects;
-- typed event provenance and failure cleanup.
+- Один deterministic, bounded end-to-end social path с selection filters: lifecycle, activity, social need, position/lot, busy/movement/claim/reservation и relationship/emotion inputs, с commit-time revalidation.
+- Только `Greet` и `Insult`, включая положительный и отрицательный owner-applied outcome.
+- Полный typed provenance lifecycle и failure cleanup; bounded retry/no-target behavior.
+- Проверяемое продолжение: следующий автономный decision учитывает применённые relationship/emotion effects; exact response policy уточняется в реализации по уже существующим policy inputs, без добавления общего planner.
+- Focused tests для positive/negative mutation, eligibility/revalidation, failure/interruption cleanup, deterministic seed replay и post-outcome response.
+
+# Вне scope
+
+- Полный interaction catalog, romance/sexuality, глобальный social planner, cross-lot social travel и GUI/player controls.
+- Изменение persistence schema, если его необходимость не будет доказана текущим replay контрактом; такой контрактный scope требует возврата к spec.
+- Утверждения о production frequency, GUI поведении или production-scale корректности на основании fixture/headless tests.
+
+# Инварианты и контракты
+
+- Canonical relationship keys, bounded interaction dedup/history, lifecycle authority и один owner для social mutation сохраняются.
+- Неуспешная/прерванная попытка до owner-applied outcome не потребляет RNG и не меняет canonical social state; если существующий call path потребляет RNG раньше commit, реализация должна устранить/зафиксировать это расхождение до принятия контракта.
+- Claims, actor movement и reservations освобождаются при любом terminal path; target movement/reservation, появившиеся после selection, приводят к typed rejection/cleanup.
+- Существующие public/serialized contracts и defaults сохраняются, кроме явно обоснованного и совместимого расширения, принятого до реализации.
+
+# Открытые вопросы
+
+- Какой конкретно следующий autonomous response считается достаточным: реакция target на тот же dyad либо любой policy decision, обусловленный новым состоянием? Реализация должна выбрать минимальный observable response и обосновать его существующими policy inputs; если выбор меняет продуктовый смысл, вернуться к spec.
+- Нужна ли causal replay запись во всех coordinator terminal paths или только в deterministic fixture path? Зафиксировать проверенный runtime/replay boundary и не заявлять полное покрытие за пределами него.
+- Требует ли end-to-end повторяемость сохранения coordinator session между save/load? Это не входит в текущую задачу, если TASK-078/runtime evidence не докажут необходимую зависимость.
 
 # Acceptance
 
-- хотя бы одна positive и одна negative interaction проходят через owner-applied outcome;
-- interaction меняет relationship/emotion state наблюдаемым образом;
-- failure/no-target/interruption оставляют canonical state и transient state корректными;
-- event chain воспроизводится по seed.
+- Один bounded scenario проходит selection → approach/claim → typed terminal event → owner-applied `Greet` и демонстрирует affinity/emotion effect.
+- Один bounded scenario проходит тот же путь для `Insult` и демонстрирует negative relationship dimensions, conflict и ожидаемые emotions.
+- Последующий autonomous decision детерминированно использует изменённое состояние; replay двух запусков с одинаковым seed/input sequence даёт совпадающую causal chain и canonical social state.
+- No-target, invalid/stale participant, route/reservation failure, interruption и exhausted retry сохраняют canonical social state и освобождают всю временную ownership.
+- Selection filters lifecycle/activity/social-need for autonomous actor and target candidates. Before commit the coordinator revalidates lifecycle/activity for both participants, the initiating actor's social need, and mutable target occupancy; target social-need satisfaction alone does not invalidate an already selected interaction. Candidate ordering and bounds remain deterministic.
+- Изменённые tests проходят на `test` этапе; GUI, production runtime и production-scale behavior остаются явно unverified, если отдельно не проверялись.
 
-# Out of scope
+## Итог
 
-Полный interaction catalog, romance/sexuality systems и глобальный social planner.
+- TASK-079 реализована в commit series `dbd91cf` → `d696394` → `9b295f6`. Bounded relationship policy передаёт `Greet`/`Insult` существующему coordinator; coordinator владеет claims, approach, revalidation, terminal outcome и cleanup, а Simulation остаётся единственным owner relationship/emotion mutation. Проверены deterministic replay/continuation, последующий policy response, interruption/eligibility cleanup и typed provenance.
+- Дополнительные корректировки: на commit-time повторно проверяются lifecycle/activity обоих участников, social need инициатора и изменяемая occupancy цель; actor action queue во время approach вызывает abort/cleanup, а resumed completion учитывается в dispatch counter. Cross-lot evidence helper продвигает fixture до lifecycle-derived Adult boundary перед coordinator probes, не меняя eligibility guard. Family provenance regression теперь проверяет фактическое число completed relationship interactions из report вместо прежнего фиксированного значения 3; terminal ordering и population event IDs сохранены.
+- Изменённые production файлы: `crates/app/src/interaction.rs`, `crates/app/src/relationship_policy.rs`, `crates/app/src/cross_lot.rs`. Изменённые tests: `crates/app/src/test_modules/relationship_policy.rs`, `crates/app/src/test_modules/household_policy.rs`, `crates/app/tests/sim_to_sim_interactions.rs`. Persistence/save schema, shared public serialization и default runtime configuration не менялись. Cross-lot product social travel и GUI/player flow не добавлялись.
+- Final quality на commit `9b295f60c9ba589a7181442ff40885b4a3b39043`: `cargo fmt --all -- --check`, `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace --quiet`, `cargo run -p replatform-app --bin replatform-headless`, `git diff --check` — прошли. Workspace: app lib 118/118, performance 9/9, simulation 131/131 и остальные unit/integration/doc-test targets без failures. Default headless: tick 1728015, replay hash 2770317950806873674, digest 628143981352285991. Cross-lot regression `cargo test -p replatform-app --test cross_lot_navigation cross_lot_report_verifies_continuation_and_recovery_boundaries -- --exact` прошёл 1/1.
+- Независимый review `gpt-6-luna/high`: два blind reviewer прошли reciprocal critique и одобрили commit `d696394`; после corrective delta оба независимо одобрили commit `9b295f6` и подтвердили вердикт после взаимной критики. Findings на последнем candidate отсутствуют. Reviewers не запускали tests.
+- Остаточные ограничения: GUI/player behavior, production runtime, production frequency/fairness и production-scale behavior не проверялись. Evidence относится к deterministic tests и bounded local headless fixture.
 
-## Workflow
+# Workflow log
 
-| Этап | Состояние |
-|---|---|
-| spec | ready |
-| impl | pending |
-| test | pending |
-| review | pending |
-| quality | pending |
-| docs | pending |
-| done | pending |
+| Этап | Готово | Состояние | Дата | Результат / основание |
+| --- | --- | --- | --- | --- |
+| spec | - [x] | completed | 2026-10-06 | Проверены owners, контракты, current behavior и тестовые границы; зафиксированы target chain, acceptance, риски и открытые вопросы. Product code/tests не менялись. |
+| impl | - [x] | completed | 2026-10-06 | Corrected commit-time social-need validation to recheck only the initiating actor while retaining lifecycle/activity checks for both participants and target occupancy checks. `cargo check -p replatform-app --all-targets`, scoped rustfmt check and `git diff --check` passed. No tests run during this impl round. |
+| test | - [x] | completed | 2026-10-06 | `cargo test -p replatform-app --lib relationship_policy` — 17/17 passed; `cargo test -p replatform-app --test sim_to_sim_interactions` — 12/12 passed. Coverage includes deterministic typed success chain, positive Greet and negative Insult state/emotions, resumed multi-step approach, addressed-Sim response, lifecycle change before commit with no canonical mutation, and interruption cleanup provenance. Scoped rustfmt check and `git diff --check` passed. The earlier 5/12 failure was test setup timing; setup was corrected and the production candidate stayed unchanged during this repeat test. GUI, production runtime and production-scale behavior remain unverified. |
+| review | - [x] | completed | 2026-10-06 | Два независимых слепых прохода `gpt-6-luna/high` и взаимная критика точного commit `dbd91cf15856d74c6b04dd806c50e26412996ac9` завершены. `CHANGES REQUESTED`: (P2) actor action queue не revalidate пока он перемещается; (P2) resumed completion не увеличивает `dispatch.completed`. Замечание о target social need снято обоими агентами как противоречащее acceptance contract. После corrections требуются отдельные переходы обратно к `impl`, затем `test` и новый `review`. |
+| impl | - [x] | completed | 2026-10-06 | Исправлены два review findings: `InteractionCoordinator::advance` теперь abort-ит сессию, если у движущегося инициатора появилась queued/running action, и active resumed completion увеличивает `dispatch.completed`. `rustfmt --check crates/app/src/interaction.rs crates/app/src/relationship_policy.rs` и `git diff --check` прошли. Tests не изменялись и не запускались на этом этапе. Ожидается явный переход к `test`. |
+| test | - [x] | completed | 2026-10-06 | `cargo test -p replatform-app --lib relationship_policy` — 17/17 passed; `cargo test -p replatform-app --test sim_to_sim_interactions` — 13/13 passed. Новые регрессии проверяют abort/cleanup без social mutation при добавленной во время approach action инициатора и `dispatch.completed == 1` для resumed completion. Scoped `rustfmt --check` четырёх затронутых Rust-файлов и `git diff --check` прошли. GUI, production runtime и production-scale behavior остаются unverified. Ожидается отдельный переход к `review`. |
+| review | - [x] | completed | 2026-10-06 | Два новых независимых blind прохода `gpt-6-luna/high` проверили exact candidate `d696394b1bf9777f18e8d6405352d576c42c5b0f`; оба дали `APPROVE`, затем взаимно раскритиковали отчёты и подтвердили вердикт. Подтверждены actor queued/running action revalidation с очисткой до social apply и точный `dispatch.completed` для resumed completion. Assumption: `actions.front()` — текущая action по scheduler convention. Остальные непроверенные поверхности: GUI, production runtime/scale. Тесты review-агенты не запускали; test evidence находится на предыдущем этапе. |
+| quality | - [x] | completed | 2026-10-06 | `cargo fmt --all -- --check`, `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets --all-features -- -D warnings` и `git diff --check` прошли. `cargo test --workspace --quiet` завершился кодом 101: app lib 117/118; воспроизведённый одиночный failure `family_formation_uses_runtime_relationships_and_existing_destination_household` — provenance содержит 7 `RelationshipEvidence` вместо ожидаемых 3 (`household_policy.rs:426`). Default `cargo run -p replatform-app --bin replatform-headless` прошёл: tick 1728015, replay hash 2770317950806873674, digest 628143981352285991. Workspace suite остановилась на app lib failure, другие workspace suites этой командой не подтверждены. Source/product code на quality этапе не менялся; quality result требует возврата к impl для разбора нового acceptance/runtime interaction-count mismatch. GUI и production runtime остаются unverified. |
+| impl | - [x] | completed | 2026-10-06 | Разобран quality failure. `run_autonomous_family_formation_scenario` успешно достигает qualified/applied outcome с 7 completed relationship interactions при bound 8; единственный failure — старый тест ожидает фиксированные 3 `RelationshipEvidence` и не учитывает дополнительные реальные dyadic responses. Потеря этих событий для сохранения старого количества нарушила бы typed causal provenance; production code поэтому не менялся. Исправление устаревшего test expectation принадлежит следующему отдельному `test` этапу по AGENTS. Требуется явный переход к `test`. |
+| test | - [x] | completed | 2026-10-06 | Устаревшая provenance assertion обновлена: динамическое число `RelationshipEvidence` должно совпадать с `report.relationship_interactions`; terminal stage/outcome ordering и population event IDs остаются проверенными. Focused family formation — 1/1; relationship policy — 17/17; Sim-to-Sim integration — 13/13; scoped rustfmt и diff check прошли. Повтор `cargo test --workspace --quiet`: app lib 118/118 и performance 9/9 прошли, затем `cross_lot_report_verifies_continuation_and_recovery_boundaries` завершился ошибкой `participant-movement recovery probe did not start`. Причина в cross-lot evidence helper: он использует Newborn `child_id` как инициатора local coordinator interactions, что несовместимо с утверждённой lifecycle eligibility в TASK-079; generational pre-adult test подтверждает Newborn stage. Не ослаблять lifecycle guard; для smoke нужно перестроить helper на eligible Adult/Elder. Требуется отдельный `impl` переход; полный workspace verification и quality остаются незавершёнными. |
+| impl | - [x] | completed | 2026-10-06 | Cross-lot evidence helper теперь находит lifecycle record ребёнка, вычисляет Adult boundary из `birth_tick + newborn_ticks`, продвигает fixture clock до этой границы и вызывает `advance_lifecycle` перед социальными probe. Lifecycle eligibility coordinator не ослаблялась. `cargo fmt --check -- crates/app/src/cross_lot.rs`, `cargo check -p replatform-app --all-targets` и `git diff --check` прошли. Tests не менялись и не запускались на impl; требуется отдельное подтверждение перехода к `test`. |
+| test | - [x] | completed | 2026-10-06 | На текущем candidate regression `cargo test -p replatform-app --test cross_lot_navigation cross_lot_report_verifies_continuation_and_recovery_boundaries -- --exact` прошёл 1/1 (app integration target, test profile). Покрыты lifecycle-corrected cross-lot actor path, route/arrival, owner-applied interaction, population validity, deterministic equal-seed/checkpoint continuation, movement and reservation/lease recovery, and rejection/no-mutation boundaries. Предыдущие focused TASK-079 acceptance evidence остаются действительными: relationship policy 17/17, Sim-to-Sim integration 13/13 и family formation 1/1; этот impl затронул только cross-lot evidence helper. В предыдущем workspace запуске app lib 118/118 и performance 9/9 прошли до данного cross-lot regression failure; полный workspace после исправления не запускался. Product/tests во время этого test этапа не менялись. GUI, production runtime и production-scale behavior остаются unverified; ожидается отдельный переход к `review`. |
+| review | - [x] | completed | 2026-10-06 | Точный candidate повторно подтверждён непосредственно перед verdict: commit `9b295f60c9ba589a7181442ff40885b4a3b39043`, tree `9af0d2aef1e549506442fa6f60e755a7a6d8728f`, diff scope только `cross_lot.rs` и `household_policy.rs`. Два независимых blind `gpt-6-luna/high` reviewer/critic прошли reciprocal critique; оба сохранили `APPROVE`, concrete findings и разрешённых разногласий нет. Критика отдельно проверила Adult-boundary clock jump и сохранение provenance ordering/count/event-ID assertions. Review охватывает этот двухфайловый corrective delta с релевантным контекстом, не заявляет повторный review всего прежнего TASK-079. Агенты не меняли код и не запускали тесты. Остаточные поверхности: GUI, production runtime и production-scale behavior не проверялись. Ожидается отдельный переход к `quality`. |
+| quality | - [x] | completed | 2026-10-06 | На unchanged source commit `9b295f60c9ba589a7181442ff40885b4a3b39043` прошли `cargo fmt --all -- --check`, `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace --quiet`, `cargo run -p replatform-app --bin replatform-headless` и `git diff --check`. Workspace suites завершены без failures: app lib 118/118; performance 9/9; simulation 131/131; остальные unit/integration/doc-test targets также прошли. Headless: tick 1728015, replay hash 2770317950806873674, replay digest 628143981352285991. Diff/source scope остался чистым; изменялись только локальные harness документы и pre-existing untracked `.DS_Store`/`target`. GUI, production runtime и production-scale behavior не проверялись. Ожидается отдельный переход к `docs`. |
+| docs | - [x] | completed | 2026-10-06 | В итог TASK-079 внесены реализованные ownership/behavior changes, все затронутые source/test files, commit series, точные final quality/test/headless evidence, independent cross-critique review и unverified GUI/production boundaries. `docs/PROJECT_MAP.md` синхронизирован с закрытым техническим результатом задачи. Public/product documentation не менялась: public/serialized/persistence contract не расширялись. |
+| done | - [x] | completed | 2026-10-06 | TASK-079 закрыта после завершения всех workflow stages и reconciliation acceptance с documented test/quality/review evidence. Residual surfaces (GUI, production runtime/frequency, production scale) остаются явно unverified; задача не подразумевает production approval beyond bounded evidence. |

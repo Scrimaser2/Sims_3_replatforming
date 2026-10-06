@@ -1,6 +1,6 @@
 # Roadmap
 
-Current Focus: TASK-078 repeat `test` completed after review correction. Navigation 26/26, persistence 10/10, app integration 4/4 with retry/exhaustion/interruption cleanup, and opt-in headless smoke passed. Awaiting explicit `review` transition.
+Current Focus: TASK-079 closed on commit `9b295f60c9ba589a7181442ff40885b4a3b39043` after all workflow stages completed. TASK-080 remains pending `spec` and requires an explicit transition.
 
 TASK-001 завершил `spec`; TASK-002 закрыт; TASK-003 прошёл review и quality; TASK-005 закрыт; TASK-006 закрыт.
 
@@ -400,7 +400,7 @@ TASK-058 closed: full `spec -> impl -> test -> review -> quality -> docs -> done
 | [TASK-076](tasks/TASK-076.md) | Needs, Traits, Emotions and Autonomy Integration | done | done / completed | TASK-075 |
 | [TASK-077](tasks/TASK-077.md) | Career and Household Economy Slice | done | done / completed | TASK-076 |
 | [TASK-078](tasks/TASK-078.md) | Household and Multi-Lot Routine | in_progress | test / completed | TASK-075..077 |
-| [TASK-079](tasks/TASK-079.md) | Social Interaction and Event Chain | pending | spec / ready | TASK-076, TASK-078 |
+| [TASK-079](tasks/TASK-079.md) | Social Interaction and Event Chain | done | done / completed | TASK-076, TASK-078 |
 | [TASK-080](tasks/TASK-080.md) | Aging and Everyday Story Continuation | pending | spec / ready | TASK-079 |
 | [TASK-081](tasks/TASK-081.md) | Playable Save, Load and Replay Boundary | pending | spec / ready | TASK-078..080 |
 | [TASK-082](tasks/TASK-082.md) | Playable GUI Controls and Sim Inspection | pending | spec / ready | TASK-075..081 |
