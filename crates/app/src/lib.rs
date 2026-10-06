@@ -1,5 +1,6 @@
 //! Cross-crate application orchestration boundaries.
 
+pub mod aging_story;
 pub mod alpha_neighborhood;
 pub mod autonomous_century;
 pub mod autonomy_alpha;
@@ -31,6 +32,11 @@ pub use daily::{
     DailyDecisionResolution, DailyNavigationFailure, DailyStepReport,
 };
 
+pub use aging_story::{
+    run_aging_story_household_continuation, AgingStoryDeferredReason, AgingStoryEventKind,
+    AgingStoryOutcome, AgingStoryProvenance, AgingStoryReport, AGING_STORY_CHILD_ID,
+    AGING_STORY_SCHEMA_VERSION,
+};
 pub use alpha_neighborhood::{
     alpha_neighborhood_replay_digest, build_alpha_neighborhood,
     reconstruct_alpha_neighborhood_streaming, validate_alpha_neighborhood, AlphaNeighborhoodError,

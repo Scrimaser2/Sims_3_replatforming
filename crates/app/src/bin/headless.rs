@@ -1,20 +1,20 @@
 use replatform_app::{
-    advance_daily_step_with_scheduler, run_autonomous_birth_risk_scenario,
-    run_autonomous_career_risk_scenario, run_autonomous_century_scenario,
-    run_autonomous_death_estate_scenario, run_autonomous_family_formation_scenario,
-    run_autonomous_generational_scenario, run_autonomous_household_scenario,
-    run_autonomous_joined_generational_scenario, run_autonomous_mortality_characterization,
-    run_autonomous_relationship_scenario, run_autonomous_remote_social_scenario,
-    run_autonomous_society_characterization, run_birth_residual_risk_scenario,
-    run_career_economy_alpha_scenario, run_cross_lot_navigation_evidence,
-    run_demographic_characterization_with_diagnostics, run_demographic_positive_cohort_fixture,
-    run_gameplay_balance_characterization, run_generational_concurrency_evidence,
-    run_generational_concurrency_worker, run_household_routine_alpha,
-    run_needs_traits_emotions_alpha, run_story_progression_characterization,
-    story_progression_has_repeated_chain, AutonomousCenturyManifest,
-    DemographicCharacterizationManifest, GameplayBalanceDisposition, GameplayBalanceManifest,
-    GenerationalGuiBoundaryDisposition, InteractionCoordinator, BIRTH_RISK_FIXTURE_SEED,
-    CAREER_RISK_MAX_SIMS,
+    advance_daily_step_with_scheduler, run_aging_story_household_continuation,
+    run_autonomous_birth_risk_scenario, run_autonomous_career_risk_scenario,
+    run_autonomous_century_scenario, run_autonomous_death_estate_scenario,
+    run_autonomous_family_formation_scenario, run_autonomous_generational_scenario,
+    run_autonomous_household_scenario, run_autonomous_joined_generational_scenario,
+    run_autonomous_mortality_characterization, run_autonomous_relationship_scenario,
+    run_autonomous_remote_social_scenario, run_autonomous_society_characterization,
+    run_birth_residual_risk_scenario, run_career_economy_alpha_scenario,
+    run_cross_lot_navigation_evidence, run_demographic_characterization_with_diagnostics,
+    run_demographic_positive_cohort_fixture, run_gameplay_balance_characterization,
+    run_generational_concurrency_evidence, run_generational_concurrency_worker,
+    run_household_routine_alpha, run_needs_traits_emotions_alpha,
+    run_story_progression_characterization, story_progression_has_repeated_chain,
+    AutonomousCenturyManifest, DemographicCharacterizationManifest, GameplayBalanceDisposition,
+    GameplayBalanceManifest, GenerationalGuiBoundaryDisposition, InteractionCoordinator,
+    BIRTH_RISK_FIXTURE_SEED, CAREER_RISK_MAX_SIMS,
 };
 use replatform_autonomy::Planner;
 use replatform_navigation::{
@@ -1650,6 +1650,33 @@ fn main() {
             report.pre_settlement_continuation_equal,
             report.post_settlement_restore_equal,
             report.post_settlement_continuation_equal,
+        );
+        return;
+    }
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--aging-story-alpha")
+    {
+        let report = run_aging_story_household_continuation(42)
+            .expect("aging/story alpha fixture should complete");
+        assert!(report.repeated_equal);
+        assert!(report.continuation_equal);
+        assert!(report.lifecycle_valid && report.genealogy_valid && report.households_valid);
+        assert_eq!(
+            report.outcome,
+            replatform_app::AgingStoryOutcome::HouseholdJoined
+        );
+        println!(
+            "Aging/story alpha: child={:?}, parent={:?}, adult_tick={}, outcome={:?}, repeated_equal={}, continuation_equal={}, lifecycle_valid={}, genealogy_valid={}, households_valid={}",
+            report.child_id,
+            report.parent_id,
+            report.adult_tick.0,
+            report.outcome,
+            report.repeated_equal,
+            report.continuation_equal,
+            report.lifecycle_valid,
+            report.genealogy_valid,
+            report.households_valid,
         );
         return;
     }
