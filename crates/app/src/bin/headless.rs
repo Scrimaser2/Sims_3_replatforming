@@ -10,7 +10,7 @@ use replatform_app::{
     run_cross_lot_navigation_evidence, run_demographic_characterization_with_diagnostics,
     run_demographic_positive_cohort_fixture, run_gameplay_balance_characterization,
     run_generational_concurrency_evidence, run_generational_concurrency_worker,
-    run_household_routine_alpha, run_needs_traits_emotions_alpha,
+    run_household_routine_alpha, run_needs_traits_emotions_alpha, run_playable_save_load_alpha,
     run_story_progression_characterization, story_progression_has_repeated_chain,
     AutonomousCenturyManifest, DemographicCharacterizationManifest, GameplayBalanceDisposition,
     GameplayBalanceManifest, GenerationalGuiBoundaryDisposition, InteractionCoordinator,
@@ -739,6 +739,38 @@ fn run_headless_scenario() -> HeadlessRun {
 
 fn main() {
     tracing_subscriber::fmt::init();
+    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if let Some(index) = arguments
+        .iter()
+        .position(|argument| argument == "--save-load-alpha")
+    {
+        let Some(root) = arguments.get(index + 1) else {
+            eprintln!("usage: replatform-headless --save-load-alpha <save-root>");
+            std::process::exit(2);
+        };
+        match run_playable_save_load_alpha(root, 42) {
+            Ok(report) => {
+                println!(
+                    "Playable save/load alpha: seed={}, uninterrupted_equal={}, replay_equal={}, equal_seed_equal={}, recovered_from_previous={}, digest={}, transcript_events={}",
+                    report.seed,
+                    report.uninterrupted_equal,
+                    report.replay_equal,
+                    report.equal_seed_equal,
+                    report.recovered_from_previous,
+                    report.digest,
+                    report.transcript_events,
+                );
+                if !report.uninterrupted_equal || !report.replay_equal || !report.equal_seed_equal {
+                    std::process::exit(1);
+                }
+            }
+            Err(error) => {
+                eprintln!("playable save/load alpha failed: {error:?}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if std::env::args()
         .skip(1)
         .any(|arg| arg == "--autonomy-alpha")

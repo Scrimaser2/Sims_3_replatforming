@@ -23,6 +23,7 @@ pub mod integrated_society;
 pub mod interaction;
 pub mod milestone;
 pub mod mortality_risk;
+pub mod playable_save_load;
 pub mod relationship_policy;
 pub mod remote_social;
 pub mod story_progression;
@@ -186,6 +187,10 @@ pub use story_progression::{
     CharacterizationDisposition, StoryProgressionDecision, StoryProgressionManifest,
     StoryProgressionPrecondition, StoryProgressionReport, STORY_PROGRESSION_PROVENANCE_CAPACITY,
     STORY_PROGRESSION_SCHEMA_VERSION,
+};
+
+pub use playable_save_load::{
+    run_playable_save_load_alpha, PlayableSaveLoadError, PlayableSaveLoadReport,
 };
 
 #[cfg(test)]
