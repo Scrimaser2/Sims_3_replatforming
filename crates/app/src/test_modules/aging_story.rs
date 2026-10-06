@@ -12,8 +12,17 @@ fn newborn_fixture() -> (WorldState, SimulationContext, SimId) {
 
 fn adult_fixture() -> (WorldState, SimulationContext, SimId) {
     let (mut world, mut context, child_id) = newborn_fixture();
-    world.time = GameTime::new(Tick(2));
-    advance_lifecycle(&world, &mut context, &mut SimulationTrace::default());
+    let child_birth_tick = context.lifecycle.records[&child_id].birth_tick;
+    let adult_tick = Tick(
+        child_birth_tick
+            .0
+            .saturating_add(context.lifecycle.policy.newborn_ticks),
+    );
+    world.time = GameTime::new(adult_tick);
+    assert_eq!(
+        advance_lifecycle(&world, &mut context, &mut SimulationTrace::default()),
+        1
+    );
     (world, context, child_id)
 }
 
@@ -25,21 +34,21 @@ fn aging_story_alpha_joins_the_only_parent_and_restores_across_boundary() {
     assert_eq!(report.schema_version, AGING_STORY_SCHEMA_VERSION);
     assert_eq!(report.child_id, AGING_STORY_CHILD_ID);
     assert_eq!(report.parent_id, Some(SimId(5)));
-    assert_eq!(report.adult_tick, Tick(2));
+    assert_eq!(report.adult_tick, Tick(4));
     assert_eq!(report.outcome, AgingStoryOutcome::HouseholdJoined);
     assert_eq!(
         report.provenance,
         vec![
             AgingStoryProvenance {
                 kind: AgingStoryEventKind::AdultTransition,
-                tick: Tick(2),
+                tick: Tick(4),
                 subject: AGING_STORY_CHILD_ID,
                 source_household: None,
                 destination_household: None,
             },
             AgingStoryProvenance {
                 kind: AgingStoryEventKind::HouseholdJoin,
-                tick: Tick(2),
+                tick: Tick(4),
                 subject: AGING_STORY_CHILD_ID,
                 source_household: Some(HouseholdId(1)),
                 destination_household: Some(HouseholdId(2)),
@@ -56,18 +65,38 @@ fn lifecycle_transition_occurs_at_adult_tick_once() {
     let (mut world, mut context, child_id) = newborn_fixture();
     let mut trace = SimulationTrace::default();
 
-    world.time = GameTime::new(Tick(1));
+    assert_eq!(world.time.tick, Tick(2));
+    assert_eq!(context.lifecycle.records[&SimId(5)].stage, LifeStage::Adult);
+
+    world.time = GameTime::new(Tick(3));
     assert_eq!(advance_lifecycle(&world, &mut context, &mut trace), 0);
     assert_eq!(
         context.lifecycle.records[&child_id].stage,
         LifeStage::Newborn
     );
+    assert_eq!(context.lifecycle.records[&SimId(5)].stage, LifeStage::Adult);
 
-    world.time = GameTime::new(Tick(2));
-    assert_eq!(advance_lifecycle(&world, &mut context, &mut trace), 2);
+    world.time = GameTime::new(Tick(4));
+    assert_eq!(advance_lifecycle(&world, &mut context, &mut trace), 1);
     assert_eq!(context.lifecycle.records[&child_id].stage, LifeStage::Adult);
     assert_eq!(context.lifecycle.records[&SimId(5)].stage, LifeStage::Adult);
     assert_eq!(advance_lifecycle(&world, &mut context, &mut trace), 0);
+}
+
+#[test]
+fn completed_story_continuation_is_rejected_without_duplicate_outcome() {
+    let (world, context, child_id) = newborn_fixture();
+    let completed = continue_story(world, context, child_id)
+        .expect("pre-boundary story continuation should complete");
+
+    assert_eq!(completed.report.outcome, AgingStoryOutcome::HouseholdJoined);
+    assert_eq!(completed.report.provenance.len(), 2);
+    let repeated = continue_story(completed.world, completed.context, child_id);
+
+    match repeated {
+        Err(reason) => assert_eq!(reason, "aging story adult boundary was already applied"),
+        Ok(_) => panic!("completed story continuation must not emit another result"),
+    }
 }
 
 #[test]
@@ -78,7 +107,7 @@ fn ambiguous_parent_defers_without_changing_household_membership() {
     let before = world.clone();
 
     let (_, outcome, provenance) =
-        join_sole_genealogical_parent(&mut world, &mut context, child_id, Tick(2));
+        join_sole_genealogical_parent(&mut world, &mut context, child_id, Tick(4));
 
     assert_eq!(
         outcome,
@@ -109,7 +138,7 @@ fn parent_at_destination_capacity_defers_without_changing_membership() {
     let before = world.clone();
 
     let (_, outcome, provenance) =
-        join_sole_genealogical_parent(&mut world, &mut context, child_id, Tick(2));
+        join_sole_genealogical_parent(&mut world, &mut context, child_id, Tick(4));
 
     assert_eq!(
         outcome,
@@ -126,7 +155,7 @@ fn inactive_genealogical_parent_defers_without_changing_household_membership() {
     let before = world.clone();
 
     let (parent_id, outcome, provenance) =
-        join_sole_genealogical_parent(&mut world, &mut context, child_id, Tick(2));
+        join_sole_genealogical_parent(&mut world, &mut context, child_id, Tick(4));
 
     assert_eq!(parent_id, Some(SimId(5)));
     assert_eq!(

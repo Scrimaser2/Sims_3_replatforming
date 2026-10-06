@@ -155,6 +155,9 @@ fn prepare_runtime_born_child(
         newborn_ticks: 2,
         elder_ticks: 100,
     };
+    // Start at the parent's Adult boundary so only the child ages in this continuation.
+    let story_start_tick = Tick(context.lifecycle.policy.newborn_ticks);
+    world.time = GameTime::new(story_start_tick);
     context.sim_lots.insert(AGING_STORY_CHILD_ID, child_lot);
     context.traits.insert(
         AGING_STORY_CHILD_ID,
@@ -164,12 +167,13 @@ fn prepare_runtime_born_child(
         parent_id,
         SimLifecycle {
             birth_tick: Tick(0),
-            stage: LifeStage::Newborn,
+            stage: LifeStage::Adult,
             death_tick: None,
             death_cause: None,
         },
     );
-    register_birth_with_parents(world, context, child, Tick(0), &[parent_id])
+    let child_birth_tick = world.time.tick;
+    register_birth_with_parents(world, context, child, child_birth_tick, &[parent_id])
         .map_err(|_| "aging story runtime birth failed")?;
     world.sims.sort_unstable_by_key(|sim| sim.id);
     if !world.sims.iter().any(|sim| sim.id == parent.id) {
@@ -189,6 +193,9 @@ fn continue_story(
         .get(&child_id)
         .copied()
         .ok_or("aging story child has no lifecycle record")?;
+    if child_record.stage != LifeStage::Newborn {
+        return Err("aging story adult boundary was already applied");
+    }
     let adult_tick = Tick(
         child_record
             .birth_tick
