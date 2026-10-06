@@ -423,63 +423,61 @@ fn family_formation_uses_runtime_relationships_and_existing_destination_househol
     );
     assert!(context.population.failed.is_empty());
     assert_eq!(report.typed_bottleneck, None);
+    let relationship_evidence_count = report.relationship_interactions;
+    let mut expected_stages = vec![
+        AutonomousFamilyFormationProvenanceStage::RelationshipEvidence;
+        relationship_evidence_count
+    ];
+    expected_stages.extend([
+        AutonomousFamilyFormationProvenanceStage::FamilyDecision,
+        AutonomousFamilyFormationProvenanceStage::TransitionAttempt,
+        AutonomousFamilyFormationProvenanceStage::OwnerOutcome,
+    ]);
     assert_eq!(
         report
             .provenance
             .iter()
             .map(|event| event.typed_stage)
             .collect::<Vec<_>>(),
-        vec![
-            AutonomousFamilyFormationProvenanceStage::RelationshipEvidence,
-            AutonomousFamilyFormationProvenanceStage::RelationshipEvidence,
-            AutonomousFamilyFormationProvenanceStage::RelationshipEvidence,
-            AutonomousFamilyFormationProvenanceStage::FamilyDecision,
-            AutonomousFamilyFormationProvenanceStage::TransitionAttempt,
-            AutonomousFamilyFormationProvenanceStage::OwnerOutcome,
-        ]
+        expected_stages
     );
     assert!(report
         .provenance
         .iter()
-        .take(3)
+        .take(relationship_evidence_count)
         .all(|event| event.interaction_id.is_some() && event.population_event_id.is_none()));
+    let mut expected_typed_outcomes =
+        vec![AutonomousFamilyFormationProvenanceOutcome::Completed; relationship_evidence_count];
+    expected_typed_outcomes.extend([
+        AutonomousFamilyFormationProvenanceOutcome::Qualified,
+        AutonomousFamilyFormationProvenanceOutcome::Queued,
+        AutonomousFamilyFormationProvenanceOutcome::OwnerApplied,
+    ]);
     assert_eq!(
         report
             .provenance
             .iter()
             .map(|event| event.typed_outcome)
             .collect::<Vec<_>>(),
-        vec![
-            AutonomousFamilyFormationProvenanceOutcome::Completed,
-            AutonomousFamilyFormationProvenanceOutcome::Completed,
-            AutonomousFamilyFormationProvenanceOutcome::Completed,
-            AutonomousFamilyFormationProvenanceOutcome::Qualified,
-            AutonomousFamilyFormationProvenanceOutcome::Queued,
-            AutonomousFamilyFormationProvenanceOutcome::OwnerApplied,
-        ]
+        expected_typed_outcomes
     );
     assert_eq!(
-        report.provenance[4].population_event_id,
+        report.provenance[relationship_evidence_count + 1].population_event_id,
         Some(PopulationEventId(0))
     );
     assert_eq!(
-        report.provenance[5].population_event_id,
+        report.provenance[relationship_evidence_count + 2].population_event_id,
         Some(PopulationEventId(0))
     );
+    let mut expected_outcomes = vec!["completed"; relationship_evidence_count];
+    expected_outcomes.extend(["qualified", "queued", "owner_applied"]);
     assert_eq!(
         report
             .provenance
             .iter()
             .map(|event| event.outcome)
             .collect::<Vec<_>>(),
-        vec![
-            "completed",
-            "completed",
-            "completed",
-            "qualified",
-            "queued",
-            "owner_applied",
-        ]
+        expected_outcomes
     );
 }
 

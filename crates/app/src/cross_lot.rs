@@ -113,6 +113,19 @@ fn run_cross_lot_navigation_execution(
 ) -> Result<CrossLotNavigationReport, &'static str> {
     let actor_started_lot = LotId(2);
     let target_lot = LotId(3);
+    let birth_tick = context
+        .lifecycle
+        .records
+        .get(&child_id)
+        .map(|record| record.birth_tick)
+        .ok_or("generational child has no lifecycle record")?;
+    let adult_tick = birth_tick
+        .0
+        .saturating_add(context.lifecycle.policy.newborn_ticks);
+    world.time = replatform_simulation::GameTime::new(replatform_simulation::Tick(
+        world.time.tick.0.max(adult_tick),
+    ));
+    replatform_simulation::advance_lifecycle(&world, &mut context, &mut SimulationTrace::default());
     if let Some(actor) = world.sims.iter_mut().find(|sim| sim.id == child_id) {
         actor.social_need = Motive::new(0.2, -0.00005, world.time);
     }
