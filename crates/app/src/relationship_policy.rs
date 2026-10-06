@@ -4,8 +4,8 @@ use replatform_navigation::ReservationTable;
 use replatform_simulation::{
     decay_social_state, demo_world, has_canonical_sim_order, relationship_disposition,
     ActionStatus, ActivityLevel, GameTime, InteractionId, LotId, Motive, RelationshipDisposition,
-    RelationshipKey, SimId, SimulationContext, SimulationSeed, SimulationTrace,
-    SocialInteractionKind, Tick, WorldState, SOCIAL_DECAY_DEFAULT_INTERVAL_TICKS,
+    RelationshipKey, ReplayExternalEvent, SimId, SimulationContext, SimulationSeed,
+    SimulationTrace, SocialInteractionKind, Tick, WorldState, SOCIAL_DECAY_DEFAULT_INTERVAL_TICKS,
     SOCIAL_DECAY_DEFAULT_STEP, SOCIAL_NEED_INTENT_THRESHOLD,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -348,6 +348,10 @@ pub struct AutonomousRelationshipReport {
     pub negative_completed: usize,
     pub decayed_relationships: usize,
     pub canonical_order: bool,
+    /// Typed coordinator events accumulated since its previous drain.
+    pub event_provenance: Vec<ReplayExternalEvent>,
+    /// True when the coordinator had to evict older entries from its bounded event buffer.
+    pub event_provenance_truncated: bool,
 }
 
 /// Advances one bounded, stateless relationship-policy step.
@@ -400,7 +404,7 @@ pub fn advance_autonomous_relationship_policy_with_diagnostics(
 
 /// Advances the policy once and returns bounded dispatch and immediate coordinator outcomes.
 ///
-/// `pending` only reports `advance -> Ok(None)` in this call; it does not imply a later advance.
+/// A pending interaction is advanced once on each subsequent policy call.
 pub fn advance_autonomous_relationship_policy_with_dispatch_diagnostics(
     world: &mut WorldState,
     context: &mut SimulationContext,
@@ -416,6 +420,76 @@ pub fn advance_autonomous_relationship_policy_with_dispatch_diagnostics(
     let mut report = AutonomousRelationshipReport::default();
     let mut selection = RelationshipSelectionDiagnostics::default();
     let mut dispatch = RelationshipDispatchDiagnostics::default();
+    if coordinator.is_active() {
+        report.canonical_order = has_canonical_sim_order(world);
+        let Some((kind, before)) = coordinator.active_completion_context() else {
+            report.failed = 1;
+            dispatch.advance_failed = 1;
+            dispatch.terminal_failed = 1;
+            dispatch
+                .advance_failures
+                .insert(InteractionFailure::ParticipantBusy, 1);
+            finish_relationship_report(
+                &mut report,
+                coordinator,
+                world,
+                context,
+                reservations,
+                trace,
+            );
+            return (report, selection, dispatch);
+        };
+        match coordinator.advance(world, context, reservations, trace) {
+            Ok(Some(outcome)) => {
+                report.completed = 1;
+                report.last_completed_interaction = Some(outcome.interaction_id);
+                report.last_completed_kind = Some(kind);
+                report.last_completed_pair = Some((outcome.actor, outcome.target));
+                report.last_completed_before = Some(before);
+                let after = relationship_disposition(context, outcome.actor, outcome.target);
+                report.last_completed_after = Some(after);
+                report
+                    .completed_interactions
+                    .push(AutonomousRelationshipCompletion {
+                        interaction_id: outcome.interaction_id,
+                        pair: (outcome.actor, outcome.target),
+                        before,
+                        after,
+                    });
+                if kind == SocialInteractionKind::Insult {
+                    report.negative_completed = 1;
+                }
+            }
+            Ok(None) => {
+                report.failed = 1;
+                dispatch.pending = 1;
+                finish_relationship_report(
+                    &mut report,
+                    coordinator,
+                    world,
+                    context,
+                    reservations,
+                    trace,
+                );
+                return (report, selection, dispatch);
+            }
+            Err(failure) => {
+                report.failed = 1;
+                dispatch.advance_failed = 1;
+                dispatch.terminal_failed = 1;
+                dispatch.advance_failures.insert(failure, 1);
+            }
+        }
+        finish_relationship_report(
+            &mut report,
+            coordinator,
+            world,
+            context,
+            reservations,
+            trace,
+        );
+        return (report, selection, dispatch);
+    }
     if !config.enabled {
         return (report, selection, dispatch);
     }
@@ -479,15 +553,27 @@ pub fn advance_autonomous_relationship_policy_with_dispatch_diagnostics(
                 candidate_ids.len() - candidate_index;
             break;
         }
-        let Some(target_id) =
+        let Some(selected_target_id) =
             select_local_target(world, context, actor_id, &candidate_ids, &busy_ids)
         else {
             selection.actors_without_local_target += 1;
             continue;
         };
         selection.actors_with_local_target += 1;
-        let Some(pair_key) = RelationshipKey::new(actor_id, target_id) else {
+        let Some(pair_key) = RelationshipKey::new(actor_id, selected_target_id) else {
             continue;
+        };
+        // The Sim who was addressed by the previous dyadic interaction takes
+        // the next turn, making the post-outcome policy step an actual response.
+        let (actor_id, target_id) = if context
+            .relationships
+            .get(&pair_key)
+            .is_some_and(|state| state.interaction_count % 2 == 1)
+            && actor_id < selected_target_id
+        {
+            (selected_target_id, actor_id)
+        } else {
+            (actor_id, selected_target_id)
         };
         if !seen_pairs.insert(pair_key) {
             selection.actor_candidates_with_duplicate_pair += 1;
@@ -567,12 +653,32 @@ pub fn advance_autonomous_relationship_policy_with_dispatch_diagnostics(
             }
         }
     }
+    finish_relationship_report(
+        &mut report,
+        coordinator,
+        world,
+        context,
+        reservations,
+        trace,
+    );
+    (report, selection, dispatch)
+}
+
+fn finish_relationship_report(
+    report: &mut AutonomousRelationshipReport,
+    coordinator: &mut InteractionCoordinator,
+    world: &WorldState,
+    context: &SimulationContext,
+    reservations: &ReservationTable,
+    trace: &SimulationTrace,
+) {
     report.relationships = context.relationships.len();
     report.trace_events = trace.work_counters().trace_events_emitted as usize;
     report.coordinator_active = coordinator.is_active();
     report.reservations = reservations.reservations().len();
     report.movements = world.movements.len();
-    (report, selection, dispatch)
+    report.event_provenance = coordinator.drain_events();
+    report.event_provenance_truncated = coordinator.take_provenance_truncated();
 }
 
 fn select_interaction_kind(

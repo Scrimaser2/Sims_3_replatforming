@@ -41,6 +41,21 @@ fn enabled_relationship_fixture_is_deterministic_and_completes_local_greet() {
     assert_eq!(first.2.reservations, 0);
     assert_eq!(first.2.movements, 0);
     assert_eq!(first.1.relationships.len(), 1);
+    assert!(matches!(
+        first.2.event_provenance.as_slice(),
+        [
+            replatform_simulation::ReplayExternalEvent::InteractionIntent { .. },
+            replatform_simulation::ReplayExternalEvent::InteractionReservation { .. },
+            replatform_simulation::ReplayExternalEvent::InteractionOutcome {
+                outcome: replatform_simulation::ReplayInteractionOutcome::Completed,
+                ..
+            },
+            replatform_simulation::ReplayExternalEvent::InteractionCleanup {
+                reason: replatform_simulation::ReplayInteractionCleanup::Completed,
+                ..
+            }
+        ]
+    ));
 }
 
 #[test]
@@ -136,6 +151,158 @@ fn dispatch_diagnostics_keep_pending_separate_from_legacy_failed_counter() {
         .movements
         .contains_key(&replatform_simulation::SimId(1)));
     assert!(context.relationships.is_empty());
+}
+
+#[test]
+fn relationship_policy_resumes_pending_greet_and_receives_dyadic_insult_response() {
+    let (mut world, mut context) = fresh_dispatch_fixture(42);
+    world.sim_positions.insert(
+        replatform_simulation::SimId(1),
+        replatform_simulation::CellId(1),
+    );
+    world.sim_positions.insert(
+        replatform_simulation::SimId(2),
+        replatform_simulation::CellId(2),
+    );
+    world.layout = replatform_world::HouseLayout {
+        portals: vec![replatform_world::Portal {
+            id: replatform_world::PortalId(1),
+            from: replatform_simulation::CellId(1),
+            to: replatform_simulation::CellId(2),
+            traversal_ticks: 3,
+            open: true,
+            bidirectional: true,
+        }],
+        ..replatform_world::HouseLayout::default()
+    };
+    let mut coordinator = InteractionCoordinator::new();
+    let mut reservations = replatform_navigation::ReservationTable::default();
+    let mut trace = replatform_simulation::SimulationTrace::default();
+    let config = AutonomousRelationshipConfig {
+        enabled: true,
+        cooldown_ticks: 1,
+        ..AutonomousRelationshipConfig::default()
+    };
+
+    let (started, _, dispatch) = advance_autonomous_relationship_policy_with_dispatch_diagnostics(
+        &mut world,
+        &mut context,
+        &mut coordinator,
+        &mut reservations,
+        &mut trace,
+        &config,
+    );
+    assert_eq!(started.started, 1);
+    assert_eq!(dispatch.pending, 1);
+    assert!(coordinator.is_active());
+    assert!(matches!(
+        started.event_provenance.as_slice(),
+        [
+            replatform_simulation::ReplayExternalEvent::InteractionIntent { .. },
+            replatform_simulation::ReplayExternalEvent::InteractionReservation { .. }
+        ]
+    ));
+
+    let mut completed = None;
+    for tick in 1..=4 {
+        world.time = replatform_simulation::GameTime::new(replatform_simulation::Tick(tick));
+        let (report, _, _) = advance_autonomous_relationship_policy_with_dispatch_diagnostics(
+            &mut world,
+            &mut context,
+            &mut coordinator,
+            &mut reservations,
+            &mut trace,
+            &config,
+        );
+        if report.completed == 1 {
+            completed = Some(report);
+            break;
+        }
+    }
+    let completed = completed.expect("resumed interaction should reach owner-applied outcome");
+    assert_eq!(
+        completed.last_completed_kind,
+        Some(replatform_simulation::SocialInteractionKind::Greet)
+    );
+    assert!(context
+        .emotions
+        .get(&replatform_simulation::SimId(1))
+        .is_some_and(|emotions| emotions
+            .iter()
+            .any(|emotion| { emotion.kind == replatform_simulation::EmotionKind::Joy })));
+    assert!(matches!(
+        completed.event_provenance.as_slice(),
+        [
+            replatform_simulation::ReplayExternalEvent::InteractionOutcome {
+                outcome: replatform_simulation::ReplayInteractionOutcome::Completed,
+                ..
+            },
+            replatform_simulation::ReplayExternalEvent::InteractionCleanup {
+                reason: replatform_simulation::ReplayInteractionCleanup::Completed,
+                ..
+            }
+        ]
+    ));
+    assert_eq!(
+        context
+            .relationships
+            .values()
+            .next()
+            .map(|state| state.interaction_count),
+        Some(1)
+    );
+
+    world.time.tick.0 = world.time.tick.0.saturating_add(config.cooldown_ticks);
+    for sim in &mut world.sims {
+        sim.social_need = replatform_simulation::Motive::new(0.2, 0.0, world.time);
+    }
+    let (response, _, response_dispatch) =
+        advance_autonomous_relationship_policy_with_dispatch_diagnostics(
+            &mut world,
+            &mut context,
+            &mut coordinator,
+            &mut reservations,
+            &mut trace,
+            &config,
+        );
+    assert_eq!(response_dispatch.completed, 1);
+    assert_eq!(response.negative_completed, 1);
+    assert_eq!(
+        response.last_completed_kind,
+        Some(replatform_simulation::SocialInteractionKind::Insult)
+    );
+    assert_eq!(
+        response.last_completed_pair,
+        Some((
+            replatform_simulation::SimId(2),
+            replatform_simulation::SimId(1)
+        ))
+    );
+    assert!(response.event_provenance.iter().any(|event| matches!(
+        event,
+        replatform_simulation::ReplayExternalEvent::InteractionOutcome {
+            outcome: replatform_simulation::ReplayInteractionOutcome::Completed,
+            ..
+        }
+    )));
+    let relationship = context.relationships.values().next().unwrap();
+    assert!(relationship.trust < 0);
+    assert!(relationship.respect < 0);
+    assert!(relationship.tension > 0);
+    assert!(context
+        .emotions
+        .get(&replatform_simulation::SimId(2))
+        .is_some_and(|emotions| emotions
+            .iter()
+            .any(|emotion| { emotion.kind == replatform_simulation::EmotionKind::Anger })));
+    assert!(context
+        .emotions
+        .get(&replatform_simulation::SimId(1))
+        .is_some_and(|emotions| emotions
+            .iter()
+            .any(|emotion| { emotion.kind == replatform_simulation::EmotionKind::Sadness })));
+    assert!(!coordinator.is_active());
+    assert!(reservations.reservations().is_empty());
 }
 
 #[test]
@@ -409,8 +576,8 @@ fn relationship_policy_selects_insult_after_first_interaction_and_reports_causal
     assert_eq!(
         report.last_completed_pair,
         Some((
-            replatform_simulation::SimId(1),
-            replatform_simulation::SimId(2)
+            replatform_simulation::SimId(2),
+            replatform_simulation::SimId(1)
         ))
     );
     assert!(report.last_completed_before.is_some());

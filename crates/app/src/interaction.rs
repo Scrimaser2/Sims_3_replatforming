@@ -4,14 +4,17 @@ use replatform_navigation::{
     RouteRequest,
 };
 use replatform_simulation::{
-    apply_social_interaction, interrupt_movement, restore_social_need, ActionStatus, ActivityLevel,
-    InteractionId, SimId, SimulationContext, SimulationTrace, SocialInteractionFailure,
-    SocialOutcome, Tick, TraceEvent, WorldState, SOCIAL_NEED_INTENT_THRESHOLD,
+    apply_social_interaction, interrupt_movement, relationship_disposition, restore_social_need,
+    ActionStatus, ActivityLevel, InteractionId, RelationshipDisposition, ReplayExternalEvent,
+    ReplayInteractionCleanup, ReplayInteractionOutcome, SimId, SimulationContext, SimulationTrace,
+    SocialInteractionFailure, SocialOutcome, Tick, TraceEvent, WorldState,
+    SOCIAL_NEED_INTENT_THRESHOLD,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const MAX_INTERACTION_ATTEMPTS: u8 = 3;
 const MAX_RETRY_ENTRIES: usize = 4_096;
+const MAX_PROVENANCE_EVENTS: usize = 4_096;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum InteractionFailure {
@@ -19,6 +22,7 @@ pub enum InteractionFailure {
     InvalidTarget,
     SelfInteraction,
     SocialNeedSatisfied,
+    NotLivePolicyEligible,
     HistoricalParticipant,
     MissingPosition,
     ParticipantBusy,
@@ -50,6 +54,7 @@ struct ActiveInteraction {
     target_position: replatform_simulation::CellId,
     lot_id: replatform_world::LotId,
     kind: replatform_simulation::SocialInteractionKind,
+    relationship_before: RelationshipDisposition,
 }
 
 #[derive(Default)]
@@ -58,6 +63,8 @@ pub struct InteractionCoordinator {
     attempts: BTreeMap<(SimId, SimId), u8>,
     next_interaction_id: u64,
     active: Option<ActiveInteraction>,
+    events: VecDeque<ReplayExternalEvent>,
+    provenance_truncated: bool,
 }
 
 impl InteractionCoordinator {
@@ -70,6 +77,27 @@ impl InteractionCoordinator {
 
     pub fn is_active(&self) -> bool {
         self.active.is_some()
+    }
+
+    /// Captures the active interaction's policy context before it is advanced.
+    pub fn active_completion_context(
+        &self,
+    ) -> Option<(
+        replatform_simulation::SocialInteractionKind,
+        RelationshipDisposition,
+    )> {
+        self.active
+            .map(|active| (active.kind, active.relationship_before))
+    }
+
+    /// Returns and clears typed replay provenance emitted by this coordinator.
+    pub fn drain_events(&mut self) -> Vec<ReplayExternalEvent> {
+        std::mem::take(&mut self.events).into_iter().collect()
+    }
+
+    /// Reports and clears whether provenance was evicted since the previous check.
+    pub fn take_provenance_truncated(&mut self) -> bool {
+        std::mem::take(&mut self.provenance_truncated)
     }
 
     pub fn start(
@@ -99,9 +127,6 @@ impl InteractionCoordinator {
         if self.claims.contains(&intent.actor) || self.claims.contains(&intent.target) {
             return Err(InteractionFailure::ParticipantBusy);
         }
-        self.claims.insert(intent.actor);
-        self.claims.insert(intent.target);
-
         let actor_position = *world
             .sim_positions
             .get(&intent.actor)
@@ -110,6 +135,14 @@ impl InteractionCoordinator {
             .sim_positions
             .get(&intent.target)
             .ok_or(InteractionFailure::MissingPosition)?;
+        let lot_id = context
+            .sim_lots
+            .get(&intent.actor)
+            .copied()
+            .ok_or(InteractionFailure::LotMismatch)?;
+        let relationship_before = relationship_disposition(context, intent.actor, intent.target);
+        self.claims.insert(intent.actor);
+        self.claims.insert(intent.target);
         let interaction_id = loop {
             let candidate = InteractionId(self.next_interaction_id);
             self.next_interaction_id = self.next_interaction_id.saturating_add(1);
@@ -117,6 +150,13 @@ impl InteractionCoordinator {
                 break candidate;
             }
         };
+        self.record_event(ReplayExternalEvent::InteractionIntent {
+            tick: world.time.tick,
+            interaction_id,
+            actor: intent.actor,
+            target: intent.target,
+            kind: intent.kind,
+        });
         let route_request = RouteRequest {
             sim_id: intent.actor,
             origin: actor_position,
@@ -132,6 +172,14 @@ impl InteractionCoordinator {
                 Err(explanation) => {
                     trace_interaction_failure(trace, world.time.tick, intent.actor);
                     self.release_pair(intent.actor, intent.target, world, reservations, trace);
+                    self.record_terminal(
+                        interaction_id,
+                        intent.actor,
+                        intent.target,
+                        world.time.tick,
+                        ReplayInteractionOutcome::Failed,
+                        ReplayInteractionCleanup::Failed,
+                    );
                     return Err(self.record_failure(pair, route_failure(explanation.failure)));
                 }
             };
@@ -140,14 +188,23 @@ impl InteractionCoordinator {
             {
                 trace_interaction_failure(trace, world.time.tick, intent.actor);
                 self.release_pair(intent.actor, intent.target, world, reservations, trace);
+                self.record_terminal(
+                    interaction_id,
+                    intent.actor,
+                    intent.target,
+                    world.time.tick,
+                    ReplayInteractionOutcome::Failed,
+                    ReplayInteractionCleanup::Failed,
+                );
                 return Err(self.record_failure(pair, route_failure(Some(failure))));
             }
         }
-        let lot_id = context
-            .sim_lots
-            .get(&intent.actor)
-            .copied()
-            .ok_or(InteractionFailure::LotMismatch)?;
+        self.record_event(ReplayExternalEvent::InteractionReservation {
+            tick: world.time.tick,
+            interaction_id,
+            actor: intent.actor,
+            target: intent.target,
+        });
         self.active = Some(ActiveInteraction {
             interaction_id,
             actor: intent.actor,
@@ -155,6 +212,7 @@ impl InteractionCoordinator {
             target_position,
             lot_id,
             kind: intent.kind,
+            relationship_before,
         });
         Ok(())
     }
@@ -169,9 +227,59 @@ impl InteractionCoordinator {
         let Some(active) = self.active else {
             return Ok(None);
         };
+        if !replatform_simulation::is_live_policy_eligible(world, context, active.actor)
+            || !replatform_simulation::is_live_policy_eligible(world, context, active.target)
+        {
+            trace_interaction_failure(trace, world.time.tick, active.actor);
+            return Err(self.abort(
+                active,
+                world,
+                reservations,
+                trace,
+                InteractionFailure::NotLivePolicyEligible,
+            ));
+        }
+        if !is_socially_active(context, active.actor) || !is_socially_active(context, active.target)
+        {
+            trace_interaction_failure(trace, world.time.tick, active.actor);
+            return Err(self.abort(
+                active,
+                world,
+                reservations,
+                trace,
+                InteractionFailure::HistoricalParticipant,
+            ));
+        }
+        if world
+            .sims
+            .iter()
+            .find(|sim| sim.id == active.actor)
+            .is_none_or(|actor| {
+                actor.social_need.value_at(world.time) >= SOCIAL_NEED_INTENT_THRESHOLD
+            })
+        {
+            trace_interaction_failure(trace, world.time.tick, active.actor);
+            return Err(self.abort(
+                active,
+                world,
+                reservations,
+                trace,
+                InteractionFailure::SocialNeedSatisfied,
+            ));
+        }
         if context.sim_lots.get(&active.target) != Some(&active.lot_id)
             || world.sim_positions.get(&active.target) != Some(&active.target_position)
             || world.movements.contains_key(&active.target)
+            || reservations
+                .reservations()
+                .iter()
+                .any(|reservation| reservation.sim_id == active.target)
+            || world.sims.iter().any(|sim| {
+                sim.id == active.target
+                    && sim.actions.front().is_some_and(|action| {
+                        matches!(action.status, ActionStatus::Queued | ActionStatus::Running)
+                    })
+            })
         {
             trace_interaction_failure(trace, world.time.tick, active.actor);
             return Err(self.abort(
@@ -253,6 +361,11 @@ impl InteractionCoordinator {
         if intent.actor == intent.target {
             return Err(InteractionFailure::SelfInteraction);
         }
+        if !replatform_simulation::is_live_policy_eligible(world, context, intent.actor)
+            || !replatform_simulation::is_live_policy_eligible(world, context, intent.target)
+        {
+            return Err(InteractionFailure::NotLivePolicyEligible);
+        }
         let actor = world
             .sims
             .iter()
@@ -323,6 +436,14 @@ impl InteractionCoordinator {
                 self.release_pair(active.actor, active.target, world, reservations, trace);
                 self.attempts.remove(&(active.actor, active.target));
                 self.active = None;
+                self.record_terminal(
+                    active.interaction_id,
+                    active.actor,
+                    active.target,
+                    world.time.tick,
+                    ReplayInteractionOutcome::Completed,
+                    ReplayInteractionCleanup::Completed,
+                );
                 trace.push(TraceEvent {
                     tick: world.time.tick,
                     name: "interaction_completed",
@@ -358,7 +479,59 @@ impl InteractionCoordinator {
     ) -> InteractionFailure {
         self.release_pair(active.actor, active.target, world, reservations, trace);
         self.active = None;
+        let (outcome, cleanup) = if failure == InteractionFailure::Interrupted {
+            (
+                ReplayInteractionOutcome::Interrupted,
+                ReplayInteractionCleanup::Interrupted,
+            )
+        } else {
+            (
+                ReplayInteractionOutcome::Failed,
+                ReplayInteractionCleanup::Failed,
+            )
+        };
+        self.record_terminal(
+            active.interaction_id,
+            active.actor,
+            active.target,
+            world.time.tick,
+            outcome,
+            cleanup,
+        );
         self.record_failure((active.actor, active.target), failure)
+    }
+
+    fn record_terminal(
+        &mut self,
+        interaction_id: InteractionId,
+        actor: SimId,
+        target: SimId,
+        tick: Tick,
+        outcome: ReplayInteractionOutcome,
+        reason: ReplayInteractionCleanup,
+    ) {
+        self.record_event(ReplayExternalEvent::InteractionOutcome {
+            tick,
+            interaction_id,
+            actor,
+            target,
+            outcome,
+        });
+        self.record_event(ReplayExternalEvent::InteractionCleanup {
+            tick,
+            interaction_id,
+            actor,
+            target,
+            reason,
+        });
+    }
+
+    fn record_event(&mut self, event: ReplayExternalEvent) {
+        if self.events.len() == MAX_PROVENANCE_EVENTS {
+            self.events.pop_front();
+            self.provenance_truncated = true;
+        }
+        self.events.push_back(event);
     }
 
     fn release_pair(

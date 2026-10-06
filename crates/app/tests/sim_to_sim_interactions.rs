@@ -2,9 +2,10 @@ use replatform_app::{InteractionCoordinator, InteractionFailure, MAX_INTERACTION
 use replatform_autonomy::SocialInteractionIntent;
 use replatform_navigation::{find_route, ReservationTable, RouteRequest};
 use replatform_simulation::{
-    apply_social_interaction, demo_world, ActionQueue, GameTime, HouseholdId, Motive, Sim, SimId,
-    SimulationContext, SimulationPhase, SimulationSeed, SimulationTrace, SocialContext,
-    SocialInteractionKind, Tick,
+    apply_social_interaction, demo_world, ActionQueue, GameTime, HouseholdId, LifeStage, Motive,
+    ReplayExternalEvent, ReplayInteractionCleanup, ReplayInteractionOutcome, Sim, SimId,
+    SimLifecycle, SimulationContext, SimulationPhase, SimulationSeed, SimulationTrace,
+    SocialContext, SocialInteractionKind, Tick,
 };
 use replatform_world::{CellId, HouseLayout, LotId, Portal, PortalId};
 
@@ -230,6 +231,22 @@ fn interruption_aborts_and_releases_navigation_and_claims() {
     assert!(reservations.reservations().is_empty());
     assert!(!world.movements.contains_key(&SimId(1)));
     assert!(context.relationships.is_empty());
+    let events = coordinator.drain_events();
+    assert!(matches!(
+        events.as_slice(),
+        [
+            ReplayExternalEvent::InteractionIntent { .. },
+            ReplayExternalEvent::InteractionReservation { .. },
+            ReplayExternalEvent::InteractionOutcome {
+                outcome: ReplayInteractionOutcome::Interrupted,
+                ..
+            },
+            ReplayExternalEvent::InteractionCleanup {
+                reason: ReplayInteractionCleanup::Interrupted,
+                ..
+            }
+        ]
+    ));
 }
 
 #[test]
@@ -282,6 +299,68 @@ fn lost_reservation_aborts_and_interrupts_stale_movement() {
     assert!(!coordinator.is_active());
     assert!(!world.movements.contains_key(&SimId(1)));
     assert!(reservations.reservations().is_empty());
+}
+
+#[test]
+fn lifecycle_change_before_commit_aborts_without_social_mutation_and_records_cleanup() {
+    let (mut world, mut context) = fixture(true);
+    let mut reservations = ReservationTable::default();
+    let mut trace = SimulationTrace::default();
+    let mut coordinator = InteractionCoordinator::new();
+
+    coordinator
+        .start(
+            &mut world,
+            &context,
+            &mut reservations,
+            &mut trace,
+            intent(),
+        )
+        .unwrap();
+    context.lifecycle.records.insert(
+        SimId(2),
+        SimLifecycle {
+            birth_tick: Tick(0),
+            stage: LifeStage::Newborn,
+            death_tick: None,
+            death_cause: None,
+        },
+    );
+    world.time = GameTime::new(Tick(1));
+
+    assert_eq!(
+        coordinator.advance(&mut world, &mut context, &mut reservations, &mut trace),
+        Err(InteractionFailure::NotLivePolicyEligible)
+    );
+    assert!(!coordinator.is_active());
+    assert!(reservations.reservations().is_empty());
+    assert!(world.movements.is_empty());
+    assert!(context.relationships.is_empty());
+    assert!(context.applied_interactions.is_empty());
+    assert_eq!(context.snapshot().rng_draws, 0);
+    let events = coordinator.drain_events();
+    assert!(matches!(
+        events.as_slice(),
+        [
+            ReplayExternalEvent::InteractionIntent { interaction_id: intent_id, .. },
+            ReplayExternalEvent::InteractionReservation {
+                interaction_id: reservation_id,
+                ..
+            },
+            ReplayExternalEvent::InteractionOutcome {
+                interaction_id: outcome_id,
+                outcome: ReplayInteractionOutcome::Failed,
+                ..
+            },
+            ReplayExternalEvent::InteractionCleanup {
+                interaction_id: cleanup_id,
+                reason: ReplayInteractionCleanup::Failed,
+                ..
+            }
+        ] if intent_id == reservation_id
+            && reservation_id == outcome_id
+            && outcome_id == cleanup_id
+    ));
 }
 
 #[test]
