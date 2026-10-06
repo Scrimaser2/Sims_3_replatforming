@@ -1,6 +1,6 @@
 # Roadmap
 
-Current Focus: TASK-079 closed on commit `9b295f60c9ba589a7181442ff40885b4a3b39043` after all workflow stages completed. TASK-080 remains pending `spec` and requires an explicit transition.
+Current Focus: TASK-080 closed after the full `spec → impl → test → review → quality → docs → done` workflow on candidate `9eabc347e976cb1cbecfb711f9f6e75a1d6fd994`. The bounded opt-in aging and household continuation is verified; malformed-snapshot lifecycle stage/time coherence, durable cross-process report identity, GUI/player flow, production runtime and production-scale behavior remain unverified or residual. TASK-079 remains closed on commit `9b295f60c9ba589a7181442ff40885b4a3b39043`.
 
 TASK-001 завершил `spec`; TASK-002 закрыт; TASK-003 прошёл review и quality; TASK-005 закрыт; TASK-006 закрыт.
 
@@ -401,7 +401,7 @@ TASK-058 closed: full `spec -> impl -> test -> review -> quality -> docs -> done
 | [TASK-077](tasks/TASK-077.md) | Career and Household Economy Slice | done | done / completed | TASK-076 |
 | [TASK-078](tasks/TASK-078.md) | Household and Multi-Lot Routine | in_progress | test / completed | TASK-075..077 |
 | [TASK-079](tasks/TASK-079.md) | Social Interaction and Event Chain | done | done / completed | TASK-076, TASK-078 |
-| [TASK-080](tasks/TASK-080.md) | Aging and Everyday Story Continuation | pending | spec / ready | TASK-079 |
+| [TASK-080](tasks/TASK-080.md) | Aging and Everyday Story Continuation | done | done / completed | TASK-079 |
 | [TASK-081](tasks/TASK-081.md) | Playable Save, Load and Replay Boundary | pending | spec / ready | TASK-078..080 |
 | [TASK-082](tasks/TASK-082.md) | Playable GUI Controls and Sim Inspection | pending | spec / ready | TASK-075..081 |
 | [TASK-083](tasks/TASK-083.md) | Integrated 10-Sim Alpha Day | pending | spec / ready | TASK-075..082 |
@@ -409,6 +409,8 @@ TASK-058 closed: full `spec -> impl -> test -> review -> quality -> docs -> done
 | [TASK-085](tasks/TASK-085.md) | MVP Alpha Packaging and Release Gate | pending | spec / ready | TASK-082..084 |
 
 - TASK-078 repeat `test` round 2 завершён: navigation 26/26, persistence household 10/10, app integration 4/4 (transient retry, typed exhaustion, interruption cleanup), opt-in headless round trip and resource cleanup passed; fmt/diff checks pass. Workspace-wide, GUI and production behavior remain unverified. Awaiting explicit `review`.
+
+- TASK-080 закрыта: opt-in runtime-born Sim достигает Adult на tick 4 и присоединяется к household генеалогического родителя; повтор после boundary отклоняется до mutation. Два независимых взаимно-критикующих reviewers одобрили candidate; полный workspace quality и оба headless запуска прошли. Реализация не меняет persistence schema и default lifecycle policy. Malformed snapshot coherence, durable report identity, GUI/player flow, production runtime и production-scale behavior остаются residual/unverified; подробности в TASK-080.
 
 TASK-074 `test` завершён: focused `cargo test -p replatform-app demographic_selection_reachability --lib -- --test-threads=1` — 7/7; `cargo fmt --all -- --check` прошёл. Regressions проверяют positioned/unpositioned/orphan identities, lot coverage, dedup и report repeat/continuation. Полный `--demographic-characterization` CLI smoke остановлен после примерно 5 минут без вывода (exit 130), поэтому CLI 9-profile runtime output остаётся unverified.
 TASK-074 `review` завершён: два независимых `gpt-6-luna high` blind reviewer/critic дали `APPROVED`, затем обменялись отчётами и согласовали отсутствие findings; все семь candidate file hashes и selected diff SHA-256 `90a2f7eb7521986986a22e371859f282f785488d3afc7ef15dc6ac30a5a49182` сверены непосредственно перед verdict. Полный CLI smoke и production-wide поведение остаются unverified. Следующий переход к `quality` требует отдельного подтверждения.
