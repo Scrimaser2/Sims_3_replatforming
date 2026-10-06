@@ -171,6 +171,9 @@ pub enum MacroTripFailure {
 }
 
 /// Acquire link claims and region leases without changing canonical location.
+// The five mutable/immutable owners and route identity/timing inputs have
+// separate ownership boundaries; bundling their references would obscure them.
+#[allow(clippy::too_many_arguments)]
 pub fn start_macro_route_progress(
     layout: &DistrictLayout,
     streaming: &mut StreamingState,
@@ -369,10 +372,10 @@ fn validate_macro_plan(
         return Err(MacroTripFailure::StaleTopology);
     }
     if plan.lots.iter().any(|lot| {
-        !layout
+        layout
             .lot_cells
             .get(lot)
-            .is_some_and(|cells| !cells.is_empty())
+            .is_none_or(|cells| cells.is_empty())
     }) {
         return Err(MacroTripFailure::MissingLotPosition);
     }
