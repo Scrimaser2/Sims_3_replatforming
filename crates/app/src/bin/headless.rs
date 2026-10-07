@@ -751,7 +751,7 @@ fn main() {
         match run_playable_save_load_alpha(root, 42) {
             Ok(report) => {
                 println!(
-                    "Playable save/load alpha: seed={}, uninterrupted_equal={}, replay_equal={}, equal_seed_equal={}, recovered_from_previous={}, digest={}, transcript_events={}",
+                    "Playable save/load alpha: seed={}, uninterrupted_equal={}, replay_equal={}, equal_seed_equal={}, recovered_from_previous={}, digest={}, transcript_events={}, transcript={:?}",
                     report.seed,
                     report.uninterrupted_equal,
                     report.replay_equal,
@@ -759,6 +759,7 @@ fn main() {
                     report.recovered_from_previous,
                     report.digest,
                     report.transcript_events,
+                    report.transcript,
                 );
                 if !report.uninterrupted_equal || !report.replay_equal || !report.equal_seed_equal {
                     std::process::exit(1);

@@ -1,9 +1,16 @@
-use replatform_app::{build_alpha_neighborhood, AlphaNeighborhoodManifest};
+use replatform_app::{
+    build_alpha_neighborhood, run_playable_save_load_alpha, AlphaNeighborhoodManifest,
+};
 use replatform_persistence::{
-    restore_into_full, snapshot, CandidateFailure, DurableSaveStore, SaveError, StorageError,
+    decode_replay_fixture, encode_replay_fixture, restore_into_full, snapshot, CandidateFailure,
+    DurableSaveStore, ReplayFixture, SaveError, StorageError, CURRENT_REPLAY_FIXTURE_VERSION,
     CURRENT_SCHEMA_VERSION,
 };
-use replatform_simulation::SimId;
+use replatform_simulation::{
+    ReplayDigest, ReplayExternalEvent, ReplayNavigationOutcome, ReplayRecord, SimId, Tick,
+    SIMULATION_VERSION,
+};
+use replatform_world::RegionId;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -48,8 +55,98 @@ fn headless_alpha_command_saves_restores_and_compares_replay_continuation() {
     assert!(stdout.contains("replay_equal=true"), "{stdout}");
     assert!(stdout.contains("equal_seed_equal=true"), "{stdout}");
     assert!(stdout.contains("transcript_events=2"), "{stdout}");
+    let request_index = stdout
+        .find("NavigationRequest {")
+        .expect("report should contain the request event");
+    let outcome_index = stdout
+        .find("NavigationOutcome {")
+        .expect("report should contain the outcome event");
+    assert!(
+        request_index < outcome_index,
+        "request must precede outcome"
+    );
     assert!(root.0.join("alpha-primary/current.save").is_file());
     assert!(root.0.join("alpha-repeat/current.save").is_file());
+}
+
+#[test]
+fn replay_digest_uses_pre_request_state_and_excludes_streaming_leases() {
+    let root = TempRoot::new();
+    let report =
+        run_playable_save_load_alpha(&root.0, 42).expect("alpha checkpoint flow should complete");
+    let fixture = build_alpha_neighborhood(AlphaNeighborhoodManifest {
+        seed: 42,
+        household_count: 3,
+        ..AlphaNeighborhoodManifest::default()
+    })
+    .expect("expected replay fixture should build");
+    assert!(fixture.streaming.regions[&RegionId(1)].lease_count > 0);
+    let sim_id = fixture.world.sims[0].id;
+    let origin = fixture.world.sim_positions[&sim_id];
+    assert!(fixture.world.movements.is_empty());
+    let target = fixture
+        .district
+        .buildings
+        .values()
+        .next()
+        .and_then(|building| {
+            building
+                .layout
+                .portals
+                .iter()
+                .find(|portal| portal.from == origin)
+        })
+        .expect("initial position should have an adjacent portal")
+        .to;
+    let events = vec![
+        ReplayExternalEvent::NavigationRequest {
+            tick: fixture.world.time.tick,
+            sim_id,
+            origin,
+            target,
+            request_tick: fixture.world.time.tick,
+            request_sequence: 1,
+            action_id: None,
+        },
+        ReplayExternalEvent::NavigationOutcome {
+            tick: Tick(fixture.world.time.tick.0 + 1),
+            sim_id,
+            outcome: ReplayNavigationOutcome::Completed,
+        },
+    ];
+    assert_eq!(report.transcript, events);
+
+    let replay = ReplayFixture {
+        schema_version: CURRENT_REPLAY_FIXTURE_VERSION,
+        simulation_version: SIMULATION_VERSION.to_owned(),
+        world: fixture.world,
+        context: fixture.context.snapshot(),
+        district: Some(fixture.district),
+        streaming: None,
+        events,
+    };
+    let encoded = encode_replay_fixture(&replay).expect("canonical replay fixture should encode");
+    let replay = decode_replay_fixture(&encoded).expect("canonical replay fixture should decode");
+    let mut digest = ReplayDigest::new();
+    digest
+        .record(&ReplayRecord::InitialState {
+            schema_version: replay.schema_version,
+            simulation_version: replay.simulation_version,
+            world: replay.world,
+            context: replay.context,
+            district: replay.district,
+            streaming: replay.streaming,
+        })
+        .expect("initial replay record should be accepted");
+    for event in &replay.events {
+        digest
+            .record(&ReplayRecord::External(event.clone()))
+            .expect("ordered transcript event should be accepted");
+    }
+    assert_eq!(
+        report.digest,
+        digest.value().expect("digest should initialize")
+    );
 }
 
 #[test]

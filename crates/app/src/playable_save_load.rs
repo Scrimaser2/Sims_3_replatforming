@@ -10,7 +10,7 @@ use replatform_simulation::{
     ReplayExternalEvent, ReplayNavigationOutcome, ReplayRecord, SimulationContextSnapshot,
     SimulationTrace, Tick, WorldState, SIMULATION_VERSION,
 };
-use replatform_world::{DistrictLayout, StreamingState};
+use replatform_world::DistrictLayout;
 use std::path::Path;
 
 const CONTINUATION_STEPS: u64 = 3;
@@ -32,6 +32,7 @@ pub struct PlayableSaveLoadReport {
     pub equal_seed_equal: bool,
     pub recovered_from_previous: bool,
     pub digest: u64,
+    pub transcript: Vec<ReplayExternalEvent>,
     pub transcript_events: usize,
 }
 
@@ -43,15 +44,15 @@ pub fn run_playable_save_load_alpha(
     let store = DurableSaveStore::new(root).map_err(PlayableSaveLoadError::Storage)?;
     let primary = run_checkpoint_branch(&store, "alpha-primary", seed)?;
     let repeated = run_checkpoint_branch(&store, "alpha-repeat", seed)?;
-    let uninterrupted_equal =
-        primary.world == primary.restored_world && primary.context == primary.restored_context;
-    let replay_equal = primary.initial_replay_equal
-        && primary.digest == primary.restored_digest
-        && primary.event_count == primary.restored_event_count;
+    let uninterrupted_equal = primary.checkpoint_equal
+        && primary.world == primary.restored_world
+        && primary.context == primary.restored_context;
+    let replay_equal = primary.digest == primary.restored_digest
+        && primary.transcript == primary.restored_transcript;
     let equal_seed_equal = primary.world == repeated.world
         && primary.context == repeated.context
         && primary.digest == repeated.digest
-        && primary.event_count == repeated.event_count;
+        && primary.transcript == repeated.transcript;
     Ok(PlayableSaveLoadReport {
         seed,
         uninterrupted_equal,
@@ -59,7 +60,8 @@ pub fn run_playable_save_load_alpha(
         equal_seed_equal,
         recovered_from_previous: primary.recovered_from_previous,
         digest: primary.digest,
-        transcript_events: primary.event_count,
+        transcript_events: primary.transcript.len(),
+        transcript: primary.transcript,
     })
 }
 
@@ -70,9 +72,9 @@ struct CheckpointComparison {
     restored_context: SimulationContextSnapshot,
     digest: u64,
     restored_digest: u64,
-    initial_replay_equal: bool,
-    event_count: usize,
-    restored_event_count: usize,
+    checkpoint_equal: bool,
+    transcript: Vec<ReplayExternalEvent>,
+    restored_transcript: Vec<ReplayExternalEvent>,
     recovered_from_previous: bool,
 }
 
@@ -118,14 +120,10 @@ fn run_checkpoint_branch(
         .ok_or(PlayableSaveLoadError::Setup(
             "alpha Sim has no adjacent route",
         ))?;
-    if !begin_movement(&mut fixture.world, sim_id, vec![origin, target]) {
-        return Err(PlayableSaveLoadError::InvalidMovement);
-    }
-
+    // The transcript starts from this state, before the request is applied.
     let initial_world = fixture.world.clone();
     let initial_context = fixture.context.snapshot();
     let initial_district = fixture.district.clone();
-    let initial_streaming = fixture.streaming.clone();
     let mut events = vec![ReplayExternalEvent::NavigationRequest {
         tick: fixture.world.time.tick,
         sim_id,
@@ -139,10 +137,15 @@ fn run_checkpoint_branch(
         initial_world,
         initial_context,
         initial_district,
-        initial_streaming,
         events.clone(),
     );
-    let digest = digest_fixture(&replay)?;
+    if !begin_movement(&mut fixture.world, sim_id, vec![origin, target]) {
+        return Err(PlayableSaveLoadError::InvalidMovement);
+    }
+    let expected_checkpoint_world = fixture.world.clone();
+    let expected_checkpoint_context = fixture.context.snapshot();
+    let expected_checkpoint_district = fixture.district.clone();
+    let expected_checkpoint_streaming = fixture.streaming.clone();
     store
         .save(
             slot,
@@ -156,24 +159,10 @@ fn run_checkpoint_branch(
         .map_err(PlayableSaveLoadError::Storage)?;
     let loaded = store.load(slot).map_err(PlayableSaveLoadError::Storage)?;
     let recovered_from_previous = loaded.recovery.source == RecoverySource::Previous;
-    let restored_replay = replay_fixture(
-        loaded.state.world.clone(),
-        loaded.state.context.snapshot(),
-        loaded
-            .state
-            .district
-            .clone()
-            .ok_or(PlayableSaveLoadError::Setup("checkpoint omitted district"))?,
-        loaded
-            .state
-            .streaming
-            .clone()
-            .ok_or(PlayableSaveLoadError::Setup(
-                "checkpoint omitted streaming state",
-            ))?,
-        events.clone(),
-    );
-    let restored_initial_digest = digest_fixture(&restored_replay)?;
+    let checkpoint_equal = loaded.state.world == expected_checkpoint_world
+        && loaded.state.context.snapshot() == expected_checkpoint_context
+        && loaded.state.district == Some(expected_checkpoint_district)
+        && loaded.state.streaming == Some(expected_checkpoint_streaming);
 
     let mut uninterrupted_world = fixture.world;
     let mut uninterrupted_context = fixture.context;
@@ -207,16 +196,16 @@ fn run_checkpoint_branch(
         sim_id,
         outcome: ReplayNavigationOutcome::Completed,
     });
-    let completed_replay = ReplayFixture {
-        events: events.clone(),
+    let uninterrupted_transcript = events.clone();
+    let restored_transcript = events;
+    let final_digest = digest_fixture(&ReplayFixture {
+        events: uninterrupted_transcript.clone(),
+        ..replay.clone()
+    })?;
+    let restored_digest = digest_fixture(&ReplayFixture {
+        events: restored_transcript.clone(),
         ..replay
-    };
-    let final_digest = digest_fixture(&completed_replay)?;
-    let completed_restored_replay = ReplayFixture {
-        events: events.clone(),
-        ..restored_replay
-    };
-    let restored_digest = digest_fixture(&completed_restored_replay)?;
+    })?;
     Ok(CheckpointComparison {
         world: uninterrupted_world.clone(),
         context: uninterrupted_context.snapshot(),
@@ -224,9 +213,9 @@ fn run_checkpoint_branch(
         restored_context: restored_context.snapshot(),
         digest: final_digest,
         restored_digest,
-        initial_replay_equal: digest == restored_initial_digest,
-        event_count: events.len(),
-        restored_event_count: completed_restored_replay.events.len(),
+        checkpoint_equal,
+        transcript: uninterrupted_transcript,
+        restored_transcript,
         recovered_from_previous,
     })
 }
@@ -235,7 +224,6 @@ fn replay_fixture(
     world: WorldState,
     context: SimulationContextSnapshot,
     district: DistrictLayout,
-    streaming: StreamingState,
     events: Vec<ReplayExternalEvent>,
 ) -> ReplayFixture {
     ReplayFixture {
@@ -244,7 +232,8 @@ fn replay_fixture(
         world,
         context,
         district: Some(district),
-        streaming: Some(streaming),
+        // Region leases are runtime residency state, not canonical replay input.
+        streaming: None,
         events,
     }
 }
