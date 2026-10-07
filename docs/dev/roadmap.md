@@ -1,6 +1,6 @@
 # Roadmap
 
-Current Focus: TASK-081 closed on 2026-10-07 after the full `spec → impl → test → review → quality → docs → done` workflow for final candidate `1c923923fd5a7db6982b67e2d7e5ce153b6b4f80`. Implementation, tests, cross-critiqued review, quality evidence and residuals are recorded in TASK-081 and Project Map. GUI, production runtime/deployment and legacy v0 error specificity remain residual. TASK-082 remains pending its own explicit `spec` transition.
+Current Focus: TASK-082 `test` completed on 2026-10-07 after the corrective query fix. Presentation tests pass 12/12, including navigation feedback streaming states, clock speeds/pause, selection/action commands and projection purity; the deterministic 10-Sim fixture test passes 1/1. Windowed GUI input and visual layout/clipping remain unverified. Awaiting explicit transition to `review`.
 
 TASK-001 завершил `spec`; TASK-002 закрыт; TASK-003 прошёл review и quality; TASK-005 закрыт; TASK-006 закрыт.
 
@@ -403,7 +403,7 @@ TASK-058 closed: full `spec -> impl -> test -> review -> quality -> docs -> done
 | [TASK-079](tasks/TASK-079.md) | Social Interaction and Event Chain | done | done / completed | TASK-076, TASK-078 |
 | [TASK-080](tasks/TASK-080.md) | Aging and Everyday Story Continuation | done | done / completed | TASK-079 |
 | [TASK-081](tasks/TASK-081.md) | Playable Save, Load and Replay Boundary | done | done / completed | TASK-078..080 |
-| [TASK-082](tasks/TASK-082.md) | Playable GUI Controls and Sim Inspection | pending | spec / ready | TASK-075..081 |
+| [TASK-082](tasks/TASK-082.md) | Playable GUI Controls and Sim Inspection | in_progress | test / completed | TASK-075..081 |
 | [TASK-083](tasks/TASK-083.md) | Integrated 10-Sim Alpha Day | pending | spec / ready | TASK-075..082 |
 | [TASK-084](tasks/TASK-084.md) | 100-Sim / 1-Year Engineering Gate | pending | spec / ready | TASK-083 |
 | [TASK-085](tasks/TASK-085.md) | MVP Alpha Packaging and Release Gate | pending | spec / ready | TASK-082..084 |

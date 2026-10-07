@@ -1,12 +1,13 @@
+use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 use replatform_simulation::{
-    advance_action_queues, demo_world, trace_tick, ActionStatus, GameTime, Scheduler, SimId,
-    SimulationContext, SimulationPhase, SimulationSeed, SimulationTrace, Tick, WorldState,
-    TICKS_PER_SECOND,
+    advance_action_queues, demo_world, enqueue_actions, trace_tick, Action, ActionId, ActionKind,
+    ActionStatus, EmotionState, GameTime, HouseholdId, Scheduler, SimId, SimulationContext,
+    SimulationPhase, SimulationSeed, SimulationTrace, Tick, Traits, WorldState, TICKS_PER_SECOND,
 };
 use replatform_world::{
-    CellId, DistrictLayout, ObjectId, RegionId, RegionLease, RegionResidency, RegionSnapshot,
-    StreamingState, WorldLocation, WorldObjectKind,
+    CellId, DistrictLayout, ObjectId, RegionId, RegionResidency, StreamingState, WorldLocation,
+    WorldObjectKind,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -22,6 +23,17 @@ pub struct SimProjection {
     pub hunger: f32,
     pub position: Option<CellId>,
     pub action: Option<ActionProjection>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SimInspectionProjection {
+    id: SimId,
+    social_need: f32,
+    household: HouseholdId,
+    traits: Traits,
+    emotions: Vec<EmotionState>,
+    actions: Vec<ActionProjection>,
+    location: Option<WorldLocation>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -129,6 +141,43 @@ pub fn project(
     }
 }
 
+fn project_sim_inspection(
+    world: &WorldState,
+    context: &SimulationContext,
+    district: &DistrictLayout,
+) -> Vec<SimInspectionProjection> {
+    world
+        .sims
+        .iter()
+        .map(|sim| SimInspectionProjection {
+            id: sim.id,
+            social_need: sim.social_need.value_at(GameTime::new(world.time.tick)),
+            household: sim.household,
+            traits: context.traits.get(&sim.id).copied().unwrap_or_default(),
+            emotions: context.emotions.get(&sim.id).cloned().unwrap_or_default(),
+            actions: sim
+                .actions
+                .iter()
+                .map(|action| ActionProjection {
+                    id: action.id.0,
+                    status: action.status,
+                    remaining_ticks: action.remaining_ticks,
+                })
+                .collect(),
+            location: context
+                .sim_lots
+                .get(&sim.id)
+                .and_then(|lot_id| district.lots.get(lot_id))
+                .map(|lot| WorldLocation {
+                    region_id: lot.region_id,
+                    lot_id: lot.id,
+                    building_id: lot.building_id,
+                    cell_id: world.sim_positions.get(&sim.id).copied(),
+                }),
+        })
+        .collect()
+}
+
 #[derive(Resource)]
 struct PresentationSimulation {
     world: WorldState,
@@ -139,8 +188,34 @@ struct PresentationSimulation {
     streaming: StreamingState,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Resource)]
+struct PresentationClock {
+    paused: bool,
+    speed: u8,
+}
+
+#[derive(Resource, Default)]
+struct TickAccumulator(Duration);
+
+#[derive(Resource, Default)]
+struct SelectedSim(Option<SimId>);
+
+#[derive(Clone, Copy, Component)]
+enum UiCommand {
+    TogglePause,
+    SetSpeed(u8),
+    Select(SimId),
+    Queue(ActionKind),
+}
+
+#[derive(Resource, Default)]
+struct PendingCommands(Vec<UiCommand>);
+
 #[derive(Resource, Clone)]
-struct CurrentPresentation(PresentationSnapshot);
+struct CurrentPresentation {
+    snapshot: PresentationSnapshot,
+    sims: Vec<SimInspectionProjection>,
+}
 
 #[derive(Component)]
 struct PresentationSim(SimId);
@@ -149,8 +224,31 @@ struct PresentationSim(SimId);
 struct PresentationObject(ObjectId);
 
 #[derive(Component)]
-struct PresentationHud;
+struct SimDetails;
 
+#[derive(Component)]
+struct ClockLabel;
+
+#[derive(Component)]
+struct NavigationLabel;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NavigationFeedback {
+    AtLocation { lot: u32, cell: Option<u32> },
+    Loading(RegionId),
+    Unavailable,
+}
+
+use std::time::Duration;
+
+pub struct PresentationStartup {
+    pub world: WorldState,
+    pub context: SimulationContext,
+    pub district: DistrictLayout,
+    pub streaming: StreamingState,
+}
+
+/// Launches the small built-in presentation scene for callers without an app-owned fixture.
 pub fn run() {
     let mut world = demo_world();
     world.sims[0].hunger.value = 0.35;
@@ -158,49 +256,36 @@ pub fn run() {
         id: ObjectId(1),
         kind: WorldObjectKind::Fridge,
     });
-    replatform_simulation::enqueue_actions(
+    enqueue_actions(
         &mut world.sims[0],
-        [replatform_simulation::Action::new(
-            replatform_simulation::ActionId(1),
-            replatform_simulation::ActionKind::Eat,
-            20,
-        )],
+        [Action::new(ActionId(0), ActionKind::Eat, 20)],
     );
-    let context = SimulationContext::new(SimulationSeed(42));
+    run_with_startup(PresentationStartup {
+        world,
+        context: SimulationContext::new(SimulationSeed(42)),
+        district: DistrictLayout::default(),
+        streaming: StreamingState::default(),
+    });
+}
+
+/// Starts the GUI with canonical state assembled by the application composition root.
+pub fn run_with_startup(startup: PresentationStartup) {
+    let PresentationStartup {
+        world,
+        context,
+        district,
+        streaming,
+    } = startup;
     let trace = SimulationTrace::default();
     let scheduler = Scheduler::default()
         .with_phase_system(SimulationPhase::Time, trace_tick)
         .with_phase_system(SimulationPhase::Actions, advance_action_queues);
-    let district = DistrictLayout {
-        regions: [(
-            RegionId(1),
-            RegionSnapshot {
-                id: RegionId(1),
-                lot_ids: Vec::new(),
-                macro_link_ids: Vec::new(),
-            },
-        )]
-        .into_iter()
-        .collect(),
-        ..DistrictLayout::default()
+    let initial = CurrentPresentation {
+        snapshot: project(&world, &trace, Some(&district), Some(&streaming)),
+        sims: project_sim_inspection(&world, &context, &district),
     };
-    let streaming = StreamingState {
-        budget: 1,
-        regions: [(
-            RegionId(1),
-            RegionLease {
-                status: RegionResidency::Loaded,
-                lease_count: 0,
-                last_interest_tick: 0,
-            },
-        )]
-        .into_iter()
-        .collect(),
-    };
-    let initial = project(&world, &trace, Some(&district), Some(&streaming));
 
     let mut app = App::new();
-    app.insert_resource(Time::<Fixed>::from_hz(TICKS_PER_SECOND as f64));
     app.insert_resource(PresentationSimulation {
         world,
         context,
@@ -209,86 +294,355 @@ pub fn run() {
         district,
         streaming,
     });
-    app.insert_resource(CurrentPresentation(initial));
+    app.insert_resource(initial);
+    app.insert_resource(PresentationClock {
+        paused: false,
+        speed: 1,
+    });
+    app.insert_resource(TickAccumulator::default());
+    app.insert_resource(SelectedSim(None));
+    app.insert_resource(PendingCommands::default());
     app.add_plugins(DefaultPlugins);
     app.add_systems(Startup, setup);
     configure_presentation_schedule(&mut app).run();
 }
 
 fn configure_presentation_schedule(app: &mut App) -> &mut App {
-    app.add_systems(
-        FixedUpdate,
-        (advance_presentation_simulation, refresh_projection).chain(),
+    app.add_systems(Startup, setup_ui).add_systems(
+        Update,
+        (
+            handle_keyboard_controls,
+            handle_ui_commands,
+            apply_pending_commands,
+            advance_presentation_simulation,
+            refresh_projection,
+            refresh_hud,
+            sync_entity_positions,
+            update_camera_controls,
+        )
+            .chain(),
     )
-    .add_systems(Update, (refresh_hud, sync_entity_positions))
 }
 
-fn setup(mut commands: Commands, current: Res<CurrentPresentation>) {
+fn setup(
+    mut commands: Commands,
+    current: Res<CurrentPresentation>,
+    mut selected: ResMut<SelectedSim>,
+) {
     commands.spawn(Camera2d);
     commands.spawn((
         Sprite::from_color(Color::srgb(0.08, 0.10, 0.15), Vec2::new(900.0, 520.0)),
         Transform::from_xyz(0.0, 0.0, -1.0),
     ));
-    commands.spawn((
-        Text2d::new("Initializing presentation"),
-        TextFont {
-            font_size: 22.0,
-            ..default()
-        },
-        TextColor(Color::WHITE),
-        Transform::from_xyz(-430.0, 240.0, 10.0),
-        PresentationHud,
-    ));
-    spawn_projection_entities(&mut commands, &current.0);
+    selected.0 = current.snapshot.sims.first().map(|sim| sim.id);
+    spawn_projection_entities(&mut commands, &current.snapshot);
 }
 
-fn advance_presentation_simulation(mut simulation: ResMut<PresentationSimulation>) {
-    let PresentationSimulation {
-        world,
-        context,
-        trace,
-        scheduler,
-        ..
-    } = &mut *simulation;
-    scheduler.step(world, context, trace);
+fn setup_ui(mut commands: Commands, current: Res<CurrentPresentation>) {
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(12.0),
+                top: Val::Px(12.0),
+                width: Val::Px(340.0),
+                height: Val::Percent(96.0),
+                padding: UiRect::all(Val::Px(14.0)),
+                row_gap: Val::Px(8.0),
+                flex_direction: FlexDirection::Column,
+                overflow: Overflow::clip_y(),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.035, 0.055, 0.09, 0.94)),
+        ))
+        .with_children(|panel| {
+            panel.spawn((Text::new("REPLATFORM  •  ALPHA"), text_style(19.0)));
+            panel.spawn((Text::new("Tick 0 | 1x"), text_style(15.0), ClockLabel));
+            button(panel, "Pause / Resume  [Space]", UiCommand::TogglePause);
+            panel
+                .spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(6.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    button(row, "1x", UiCommand::SetSpeed(1));
+                    button(row, "2x", UiCommand::SetSpeed(2));
+                    button(row, "4x", UiCommand::SetSpeed(4));
+                });
+            panel.spawn((Text::new("Sims"), text_style(17.0)));
+            for sim in &current.sims {
+                button(
+                    panel,
+                    &format!("Sim {}  •  Household {}", sim.id.0, sim.household.0),
+                    UiCommand::Select(sim.id),
+                );
+            }
+            panel.spawn((Text::new("Selected Sim"), text_style(17.0)));
+            panel.spawn((Text::new("Loading…"), text_style(14.0), SimDetails));
+            panel.spawn((Text::new("Actions"), text_style(17.0)));
+            panel
+                .spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(6.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    button(row, "Queue Eat", UiCommand::Queue(ActionKind::Eat));
+                    button(row, "Queue Sleep", UiCommand::Queue(ActionKind::Sleep));
+                });
+            panel.spawn((Text::new("Camera: WASD pan, wheel zoom"), text_style(12.0)));
+            panel.spawn((
+                Text::new("Navigation: unavailable"),
+                text_style(12.0),
+                NavigationLabel,
+            ));
+        });
+}
+
+fn text_style(font_size: f32) -> TextFont {
+    TextFont {
+        font_size,
+        ..default()
+    }
+}
+
+fn button(parent: &mut ChildBuilder, label: &str, command: UiCommand) {
+    parent
+        .spawn((
+            Button,
+            Node {
+                min_height: Val::Px(28.0),
+                padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.12, 0.22, 0.34)),
+            command,
+        ))
+        .with_children(|button| {
+            button.spawn((
+                Text::new(label.to_owned()),
+                text_style(13.0),
+                TextColor(Color::WHITE),
+            ));
+        });
+}
+
+fn handle_keyboard_controls(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut clock: ResMut<PresentationClock>,
+    mut selected: ResMut<SelectedSim>,
+    current: Res<CurrentPresentation>,
+) {
+    if keys.just_pressed(KeyCode::Space) {
+        clock.paused = !clock.paused;
+    }
+    for (key, speed) in [
+        (KeyCode::Digit1, 1),
+        (KeyCode::Digit2, 2),
+        (KeyCode::Digit3, 4),
+    ] {
+        if keys.just_pressed(key) {
+            clock.speed = speed;
+        }
+    }
+    if keys.just_pressed(KeyCode::Tab) && !current.sims.is_empty() {
+        let index = current
+            .sims
+            .iter()
+            .position(|sim| Some(sim.id) == selected.0)
+            .unwrap_or(0);
+        selected.0 = Some(current.sims[(index + 1) % current.sims.len()].id);
+    }
+}
+
+fn handle_ui_commands(
+    mut buttons: Query<(&Interaction, &UiCommand), (Changed<Interaction>, With<Button>)>,
+    mut pending: ResMut<PendingCommands>,
+) {
+    for (interaction, command) in &mut buttons {
+        if *interaction == Interaction::Pressed {
+            pending.0.push(*command);
+        }
+    }
+}
+
+fn apply_pending_commands(
+    mut pending: ResMut<PendingCommands>,
+    mut clock: ResMut<PresentationClock>,
+    mut selected: ResMut<SelectedSim>,
+    current: Res<CurrentPresentation>,
+    mut simulation: ResMut<PresentationSimulation>,
+) {
+    for command in pending.0.drain(..) {
+        match command {
+            UiCommand::TogglePause => clock.paused = !clock.paused,
+            UiCommand::SetSpeed(speed) => clock.speed = speed,
+            UiCommand::Select(id) => {
+                selected.0 = current.sims.iter().any(|sim| sim.id == id).then_some(id);
+            }
+            UiCommand::Queue(kind) => {
+                let Some(id) = selected.0 else { continue };
+                if let Some(sim) = simulation.world.sims.iter_mut().find(|sim| sim.id == id) {
+                    enqueue_actions(
+                        sim,
+                        [Action::new(
+                            replatform_simulation::ActionId(0),
+                            kind,
+                            20 * 10,
+                        )],
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn advance_presentation_simulation(
+    real_time: Res<Time<Real>>,
+    clock: Res<PresentationClock>,
+    mut accumulator: ResMut<TickAccumulator>,
+    mut simulation: ResMut<PresentationSimulation>,
+) {
+    if clock.paused {
+        return;
+    }
+    accumulator.0 += real_time.delta().mul_f64(f64::from(clock.speed));
+    let tick_duration = Duration::from_secs_f64(1.0 / TICKS_PER_SECOND as f64);
+    while accumulator.0 >= tick_duration {
+        let PresentationSimulation {
+            world,
+            context,
+            trace,
+            scheduler,
+            ..
+        } = &mut *simulation;
+        scheduler.step(world, context, trace);
+        accumulator.0 -= tick_duration;
+    }
 }
 
 fn refresh_projection(
     simulation: Res<PresentationSimulation>,
     mut current: ResMut<CurrentPresentation>,
 ) {
-    current.0 = project(
+    current.snapshot = project(
         &simulation.world,
         &simulation.trace,
         Some(&simulation.district),
         Some(&simulation.streaming),
     );
+    current.sims =
+        project_sim_inspection(&simulation.world, &simulation.context, &simulation.district);
 }
 
 fn refresh_hud(
     current: Res<CurrentPresentation>,
-    mut commands: Commands,
-    huds: Query<Entity, With<PresentationHud>>,
+    simulation: Res<PresentationSimulation>,
+    selected: Res<SelectedSim>,
+    clock: Res<PresentationClock>,
+    mut details: Query<
+        &mut Text,
+        (
+            With<SimDetails>,
+            Without<ClockLabel>,
+            Without<NavigationLabel>,
+        ),
+    >,
+    mut labels: Query<
+        &mut Text,
+        (
+            With<ClockLabel>,
+            Without<SimDetails>,
+            Without<NavigationLabel>,
+        ),
+    >,
+    mut navigation_labels: Query<
+        &mut Text,
+        (
+            With<NavigationLabel>,
+            Without<SimDetails>,
+            Without<ClockLabel>,
+        ),
+    >,
 ) {
-    if !current.is_changed() {
-        return;
+    let sim = current.sims.iter().find(|sim| Some(sim.id) == selected.0);
+    let navigation =
+        sim.and_then(|sim| sim.location)
+            .map_or(NavigationFeedback::Unavailable, |location| match simulation
+                .streaming
+                .regions
+                .get(&location.region_id)
+                .map(|lease| lease.status)
+            {
+                Some(RegionResidency::Loaded) => NavigationFeedback::AtLocation {
+                    lot: location.lot_id.0,
+                    cell: location.cell_id.map(|cell| cell.0),
+                },
+                Some(RegionResidency::Requested | RegionResidency::Loading) => {
+                    NavigationFeedback::Loading(location.region_id)
+                }
+                Some(RegionResidency::Unloaded | RegionResidency::Evicting) | None => {
+                    NavigationFeedback::Unavailable
+                }
+            });
+    for mut text in &mut details {
+        text.0 = sim.map_or_else(|| "No Sim selected".to_owned(), |sim| {
+            let hunger = current.snapshot.sims.iter().find(|candidate| candidate.id == sim.id).map_or(0.0, |candidate| candidate.hunger);
+            let traits = sim.traits;
+            let emotions = sim.emotions.iter().map(|e| format!("{:?} {}", e.kind, e.intensity)).collect::<Vec<_>>().join(", ");
+            let actions = sim.actions.iter().map(|a| format!("{:?}#{} {:?}", a.status, a.id, a.remaining_ticks)).collect::<Vec<_>>().join(" → ");
+            let location = sim.location.map_or_else(|| "unknown".to_owned(), |loc| format!("lot {} / cell {:?}", loc.lot_id.0, loc.cell_id));
+            format!("Sim {}\nHousehold {}\nHunger {:.2}  Social {:.2}\nTraits E{} A{} S{} H{} T{}\nEmotions {}\nQueue {}\nLocation {}", sim.id.0, sim.household.0, hunger, sim.social_need, traits.empathy, traits.assertiveness, traits.sociability, traits.honesty, traits.temper, if emotions.is_empty() { "none" } else { &emotions }, if actions.is_empty() { "empty" } else { &actions }, location)
+        });
     }
-    let snapshot = &current.0;
-    let sim = snapshot.sims.first();
-    let action = sim.and_then(|sim| sim.action.as_ref()).map_or_else(
-        || "idle".to_owned(),
-        |action| format!("{:?}", action.status),
-    );
-    let text = format!(
-        "Tick: {}  Sim: {}  Hunger: {:.2}  Action: {}  Replay: {}",
-        snapshot.tick.0,
-        sim.map_or(0, |sim| sim.id.0),
-        sim.map_or(0.0, |sim| sim.hunger),
-        action,
-        snapshot.replay_hash,
-    );
-    for entity in &huds {
-        commands.entity(entity).insert(Text2d::new(text.clone()));
+    for mut text in &mut labels {
+        text.0 = format!(
+            "Tick {} | {}{}",
+            current.snapshot.tick.0,
+            clock.speed,
+            if clock.paused { "x  •  PAUSED" } else { "x" }
+        );
+    }
+    for mut text in &mut navigation_labels {
+        text.0 = match navigation {
+            NavigationFeedback::AtLocation { lot, cell } => {
+                format!("Navigation: at lot {lot}, cell {cell:?} (no player route command wired)")
+            }
+            NavigationFeedback::Loading(region) => {
+                format!("Navigation: region {} is loading", region.0)
+            }
+            NavigationFeedback::Unavailable => "Navigation: location unavailable".to_owned(),
+        };
+    }
+}
+
+fn update_camera_controls(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut wheel: EventReader<MouseWheel>,
+    mut cameras: Query<(&mut Transform, &mut OrthographicProjection), With<Camera2d>>,
+    real_time: Res<Time<Real>>,
+) {
+    let Ok((mut transform, mut projection)) = cameras.get_single_mut() else {
+        return;
+    };
+    let mut direction = Vec2::ZERO;
+    if keys.pressed(KeyCode::KeyA) {
+        direction.x -= 1.0;
+    }
+    if keys.pressed(KeyCode::KeyD) {
+        direction.x += 1.0;
+    }
+    if keys.pressed(KeyCode::KeyW) {
+        direction.y += 1.0;
+    }
+    if keys.pressed(KeyCode::KeyS) {
+        direction.y -= 1.0;
+    }
+    transform.translation += (direction * 420.0 * real_time.delta_secs()).extend(0.0);
+    for event in wheel.read() {
+        projection.scale = (projection.scale * (1.0 - event.y * 0.08)).clamp(0.35, 3.0);
     }
 }
 
@@ -298,13 +652,13 @@ fn sync_entity_positions(
     mut objects: Query<(&PresentationObject, &mut Transform), Without<PresentationSim>>,
 ) {
     for (entity, mut transform) in &mut sims {
-        if let Some(sim) = current.0.sims.iter().find(|sim| sim.id == entity.0) {
+        if let Some(sim) = current.snapshot.sims.iter().find(|sim| sim.id == entity.0) {
             transform.translation = scene_position(sim.position, 2.0);
         }
     }
     for (entity, mut transform) in &mut objects {
         if let Some(object) = current
-            .0
+            .snapshot
             .objects
             .iter()
             .find(|object| object.id == entity.0)
@@ -347,221 +701,5 @@ fn spawn_projection_entities(commands: &mut Commands, snapshot: &PresentationSna
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use replatform_simulation::{enqueue_actions, Action, ActionId, ActionKind};
-    use replatform_world::{RegionId, RegionLease, RegionResidency, RegionSnapshot};
-
-    #[test]
-    fn projection_maps_canonical_sim_objects_actions_and_streaming() {
-        let mut world = demo_world();
-        world.sims[0].hunger.value = 0.25;
-        enqueue_actions(
-            &mut world.sims[0],
-            [Action::new(ActionId(7), ActionKind::Sleep, 12)],
-        );
-        world.sim_positions.insert(SimId(1), CellId(4));
-        world.objects.push(replatform_simulation::WorldObject {
-            id: ObjectId(3),
-            kind: WorldObjectKind::Fridge,
-        });
-        let district = DistrictLayout {
-            regions: [(
-                RegionId(1),
-                RegionSnapshot {
-                    id: RegionId(1),
-                    lot_ids: Vec::new(),
-                    macro_link_ids: Vec::new(),
-                },
-            )]
-            .into_iter()
-            .collect(),
-            ..DistrictLayout::default()
-        };
-        let streaming = StreamingState {
-            budget: 1,
-            regions: [(
-                RegionId(1),
-                RegionLease {
-                    status: RegionResidency::Loaded,
-                    lease_count: 0,
-                    last_interest_tick: 3,
-                },
-            )]
-            .into_iter()
-            .collect(),
-        };
-        let trace = SimulationTrace::default();
-        let snapshot = project(&world, &trace, Some(&district), Some(&streaming));
-
-        assert_eq!(snapshot.tick, Tick(0));
-        assert_eq!(snapshot.sims.len(), 1);
-        assert_eq!(snapshot.sims[0].id, SimId(1));
-        assert_eq!(snapshot.sims[0].position, Some(CellId(4)));
-        assert_eq!(snapshot.sims[0].action.as_ref().unwrap().id, 1);
-        assert_eq!(
-            snapshot.sims[0].action.as_ref().unwrap().status,
-            ActionStatus::Queued
-        );
-        assert_eq!(
-            snapshot.objects,
-            vec![ObjectProjection {
-                id: ObjectId(3),
-                kind: WorldObjectKind::Fridge,
-                location: None,
-            }]
-        );
-        assert_eq!(
-            snapshot.district,
-            Some(DistrictProjection {
-                region_count: 1,
-                loaded_region_count: 1
-            })
-        );
-    }
-
-    #[test]
-    fn projection_is_deterministic_and_does_not_mutate_canonical_world() {
-        let mut world = demo_world();
-        world.sims[0].hunger.value = 0.4;
-        let before = world.clone();
-        let trace = SimulationTrace::default();
-        let first = project(&world, &trace, None, None);
-        let second = project(&world, &trace, None, None);
-
-        assert_eq!(first, second);
-        assert_eq!(world, before);
-    }
-
-    #[test]
-    fn presentation_fixed_time_matches_simulation_tick_rate() {
-        let fixed = Time::<Fixed>::from_hz(TICKS_PER_SECOND as f64);
-        assert_eq!(
-            fixed.timestep().as_secs_f32(),
-            1.0 / TICKS_PER_SECOND as f32
-        );
-    }
-
-    #[test]
-    fn scene_mapping_follows_canonical_sim_and_object_locations() {
-        assert_eq!(
-            scene_position(Some(CellId(5)), 2.0),
-            Vec3::new(-140.0, -20.0, 2.0)
-        );
-        assert_eq!(
-            object_scene_position(
-                Some(WorldLocation {
-                    region_id: RegionId(1),
-                    lot_id: replatform_world::LotId(7),
-                    building_id: None,
-                    cell_id: Some(CellId(3)),
-                }),
-                1.0,
-            ),
-            Vec3::new(-188.0, -20.0, 1.0)
-        );
-    }
-
-    #[test]
-    fn entity_sync_accepts_sim_and_object_queries_without_access_conflict() {
-        let snapshot = PresentationSnapshot {
-            tick: Tick(0),
-            replay_hash: 0,
-            sims: vec![SimProjection {
-                id: SimId(1),
-                hunger: 0.5,
-                position: Some(CellId(2)),
-                action: None,
-            }],
-            objects: vec![ObjectProjection {
-                id: ObjectId(3),
-                kind: WorldObjectKind::Fridge,
-                location: Some(WorldLocation {
-                    region_id: RegionId(1),
-                    lot_id: replatform_world::LotId(1),
-                    building_id: None,
-                    cell_id: Some(CellId(4)),
-                }),
-            }],
-            district: None,
-        };
-        let mut app = App::new();
-        app.insert_resource(CurrentPresentation(snapshot))
-            .add_systems(Update, sync_entity_positions);
-        app.world_mut()
-            .spawn((PresentationSim(SimId(1)), Transform::default()));
-        app.world_mut()
-            .spawn((PresentationObject(ObjectId(3)), Transform::default()));
-
-        app.update();
-    }
-
-    #[test]
-    fn generational_gui_boundary_is_versioned_and_explicitly_deferred() {
-        let report = generational_gui_boundary_report();
-
-        assert_eq!(report.schema_version, "generational-gui-boundary-v1");
-        assert_eq!(report.source_task, "TASK-049");
-        assert_eq!(
-            report.fixture_id,
-            "replatform-presentation-generational-gui-boundary-v1"
-        );
-        assert_eq!(
-            report.disposition,
-            GenerationalGuiBoundaryDisposition::Deferred
-        );
-        assert_eq!(report.missing_capabilities.len(), 3);
-        assert!(report
-            .missing_capabilities
-            .contains(&"generational_lifecycle_projection"));
-    }
-
-    #[test]
-    fn generational_gui_boundary_preserves_fixed_tick_and_renderer_ownership() {
-        let report = generational_gui_boundary_report();
-
-        assert!(report.fixed_tick_authority);
-        assert!(!report.renderer_authority);
-        assert!(report.reason.contains("lifecycle"));
-        assert!(report.reason.contains("provenance"));
-    }
-
-    #[test]
-    fn configured_schedule_keeps_update_read_only_and_fixed_update_authoritative() {
-        let world = demo_world();
-        let context = SimulationContext::new(SimulationSeed(42));
-        let trace = SimulationTrace::default();
-        let scheduler = Scheduler::default().with_phase_system(SimulationPhase::Time, trace_tick);
-        let initial = project(&world, &trace, None, None);
-        let initial_world = world.clone();
-        let initial_tick = world.time.tick;
-        let mut app = App::new();
-        app.insert_resource(Time::<Fixed>::from_hz(TICKS_PER_SECOND as f64));
-        app.insert_resource(PresentationSimulation {
-            world,
-            context,
-            trace,
-            scheduler,
-            district: DistrictLayout::default(),
-            streaming: StreamingState::default(),
-        });
-        app.insert_resource(CurrentPresentation(initial.clone()));
-        configure_presentation_schedule(&mut app);
-
-        app.world_mut().run_schedule(Update);
-
-        let after_update = app.world().resource::<PresentationSimulation>();
-        assert_eq!(after_update.world, initial_world);
-        assert_eq!(after_update.world.time.tick, initial_tick);
-        assert_eq!(&app.world().resource::<CurrentPresentation>().0, &initial);
-
-        app.world_mut().run_schedule(FixedUpdate);
-
-        let after_fixed = app.world().resource::<PresentationSimulation>();
-        assert_eq!(after_fixed.world.time.tick, Tick(initial_tick.0 + 1));
-        assert_eq!(
-            app.world().resource::<CurrentPresentation>().0.tick,
-            after_fixed.world.time.tick
-        );
-    }
-}
+#[path = "presentation_tests.rs"]
+mod tests;
