@@ -17,7 +17,7 @@ use replatform_simulation::{
     TICKS_PER_DAY,
 };
 use replatform_world::{
-    CellId, DistrictLayout, MacroLink, MacroLinkId, ObjectId, PortalId, StreamingState,
+    CellId, DistrictLayout, MacroLink, MacroLinkId, ObjectId, PortalId, RegionId, StreamingState,
     WorldObject, WorldObjectKind, ZoneKind,
 };
 use serde::{Deserialize, Serialize};
@@ -388,6 +388,7 @@ struct DayState {
     context: SimulationContext,
     district: DistrictLayout,
     streaming: StreamingState,
+    expected_streaming_lease_counts: std::collections::BTreeMap<RegionId, u32>,
     trace: SimulationTrace,
     reservations: ReservationTable,
     macro_reservations: MacroLinkReservations,
@@ -444,6 +445,7 @@ fn clone_fixture(source: &DayState) -> Result<DayState, IntegratedAlphaDayError>
         streaming: restored.streaming.ok_or(IntegratedAlphaDayError::Setup(
             "streaming missing from fixture snapshot",
         ))?,
+        expected_streaming_lease_counts: source.expected_streaming_lease_counts.clone(),
         trace: SimulationTrace::default(),
         reservations: ReservationTable::default(),
         macro_reservations: MacroLinkReservations::default(),
@@ -488,11 +490,18 @@ fn into_day_state(
                 .then_some(*id)
         })
         .ok_or(IntegratedAlphaDayError::Setup("public lot missing"))?;
+    let expected_streaming_lease_counts = fixture
+        .streaming
+        .regions
+        .iter()
+        .map(|(region, lease)| (*region, lease.lease_count))
+        .collect();
     Ok(DayState {
         world: fixture.world,
         context: fixture.context,
         district: fixture.district,
         streaming: fixture.streaming,
+        expected_streaming_lease_counts,
         trace: SimulationTrace::default(),
         reservations: ReservationTable::default(),
         macro_reservations: MacroLinkReservations::default(),
@@ -1045,7 +1054,84 @@ fn has_leaked_transient_state(state: &DayState) -> bool {
         || has_stale_reservations(state)
         || !state.world.movements.is_empty()
         || state.route.is_some()
+        || !streaming_lease_counts_match_baseline(
+            &state.streaming,
+            &state.expected_streaming_lease_counts,
+        )
 }
+
+fn streaming_lease_counts_match_baseline(
+    streaming: &StreamingState,
+    expected_lease_counts: &std::collections::BTreeMap<RegionId, u32>,
+) -> bool {
+    streaming.regions.iter().all(|(region, lease)| {
+        expected_lease_counts
+            .get(region)
+            .copied()
+            .unwrap_or_default()
+            == lease.lease_count
+    }) && expected_lease_counts.iter().all(|(region, expected)| {
+        streaming
+            .regions
+            .get(region)
+            .map_or(0, |lease| lease.lease_count)
+            == *expected
+    })
+}
+
+fn has_valid_final_locations(
+    world: &WorldState,
+    context: &SimulationContext,
+    district: &DistrictLayout,
+) -> bool {
+    let sim_ids = world
+        .sims
+        .iter()
+        .map(|sim| sim.id)
+        .collect::<std::collections::BTreeSet<_>>();
+    if sim_ids.len() != world.sims.len()
+        || context
+            .sim_lots
+            .keys()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+            != sim_ids
+        || world
+            .sim_positions
+            .keys()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+            != sim_ids
+    {
+        return false;
+    }
+
+    world.sims.iter().all(|sim| {
+        let Some(lot_id) = context.sim_lots.get(&sim.id).copied() else {
+            return false;
+        };
+        let Some(lot) = district.lots.get(&lot_id) else {
+            return false;
+        };
+        let Some(region) = district.regions.get(&lot.region_id) else {
+            return false;
+        };
+        let Some(position) = world.sim_positions.get(&sim.id) else {
+            return false;
+        };
+        lot.id == lot_id
+            && region.id == lot.region_id
+            && region.lot_ids.contains(&lot_id)
+            && district
+                .lot_cells
+                .get(&lot_id)
+                .is_some_and(|cells| cells.contains(position))
+    })
+}
+
+#[cfg(test)]
+#[path = "test_modules/integrated_alpha_day_validation.rs"]
+mod validation_tests;
 
 fn invariant_violations(state: &DayState) -> usize {
     [
@@ -1053,6 +1139,7 @@ fn invariant_violations(state: &DayState) -> usize {
         validate_work_state(&state.world, &state.context).is_err(),
         validate_economy_state(&state.world, &state.context).is_err(),
         validate_lifecycle_state(&state.world, &state.context).is_err(),
+        !has_valid_final_locations(&state.world, &state.context, &state.district),
     ]
     .into_iter()
     .filter(|failed| *failed)
