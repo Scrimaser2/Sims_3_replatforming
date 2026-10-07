@@ -19,6 +19,7 @@ pub mod generational_concurrency;
 pub mod generational_risk;
 pub mod household_policy;
 pub mod household_routine;
+pub mod integrated_alpha_day;
 pub mod integrated_society;
 pub mod interaction;
 pub mod milestone;
@@ -111,6 +112,11 @@ pub use integrated_society::{
     run_autonomous_society_characterization, AutonomousSocietyBottleneck,
     AutonomousSocietyDisposition, AutonomousSocietyManifest, AutonomousSocietyReport,
     AUTONOMOUS_SOCIETY_FIXTURE_ID, AUTONOMOUS_SOCIETY_SCHEMA_VERSION,
+};
+
+pub use integrated_alpha_day::{
+    run_integrated_alpha_day, IntegratedAlphaDayError, IntegratedAlphaDayManifest,
+    IntegratedAlphaDayReport, INTEGRATED_ALPHA_DAY_SCHEMA_VERSION,
 };
 
 pub use household_policy::{
@@ -229,6 +235,9 @@ mod generational_tests;
 #[cfg(test)]
 #[path = "test_modules/household_policy.rs"]
 mod household_policy_tests;
+#[cfg(test)]
+#[path = "test_modules/integrated_alpha_day.rs"]
+mod integrated_alpha_day_tests;
 #[cfg(test)]
 #[path = "test_modules/integrated_society.rs"]
 mod integrated_society_tests;

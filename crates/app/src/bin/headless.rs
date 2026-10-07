@@ -10,10 +10,11 @@ use replatform_app::{
     run_cross_lot_navigation_evidence, run_demographic_characterization_with_diagnostics,
     run_demographic_positive_cohort_fixture, run_gameplay_balance_characterization,
     run_generational_concurrency_evidence, run_generational_concurrency_worker,
-    run_household_routine_alpha, run_needs_traits_emotions_alpha, run_playable_save_load_alpha,
-    run_story_progression_characterization, story_progression_has_repeated_chain,
-    AutonomousCenturyManifest, DemographicCharacterizationManifest, GameplayBalanceDisposition,
-    GameplayBalanceManifest, GenerationalGuiBoundaryDisposition, InteractionCoordinator,
+    run_household_routine_alpha, run_integrated_alpha_day, run_needs_traits_emotions_alpha,
+    run_playable_save_load_alpha, run_story_progression_characterization,
+    story_progression_has_repeated_chain, AutonomousCenturyManifest,
+    DemographicCharacterizationManifest, GameplayBalanceDisposition, GameplayBalanceManifest,
+    GenerationalGuiBoundaryDisposition, IntegratedAlphaDayManifest, InteractionCoordinator,
     BIRTH_RISK_FIXTURE_SEED, CAREER_RISK_MAX_SIMS,
 };
 use replatform_autonomy::Planner;
@@ -1711,6 +1712,29 @@ fn main() {
             report.genealogy_valid,
             report.households_valid,
         );
+        return;
+    }
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--integrated-alpha-day")
+    {
+        match run_integrated_alpha_day(IntegratedAlphaDayManifest::default()) {
+            Ok(report) => {
+                println!(
+                    "Integrated alpha day: seed={}, sims={}/{}, ticks={}, decisions={}, work={}, income={}, trips={}, social={}, aging={}, checkpoint={}, restore_equal={}, replay_equal={}, repeat_equal={}, valid={}, stuck={}, stale_reservations={}, transient_leaks={}, digest={}",
+                    report.seed, report.initial_sims, report.final_sims, report.ticks,
+                    report.autonomy_decisions, report.work_completions, report.income.0,
+                    report.completed_trips, report.social_events, report.aging_events,
+                    report.checkpoint_tick.0, report.restore_equal, report.replay_equal,
+                    report.repeated_equal, report.valid, report.stuck_sims,
+                    report.stale_reservations, report.leaked_transient_state, report.final_digest,
+                );
+            }
+            Err(error) => {
+                eprintln!("integrated alpha day failed: {error:?}");
+                std::process::exit(1);
+            }
+        }
         return;
     }
     if std::env::args()
