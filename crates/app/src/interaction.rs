@@ -79,6 +79,15 @@ impl InteractionCoordinator {
         self.active.is_some()
     }
 
+    /// Avoids retrying an intent when its participants are already owned or its retry budget is spent.
+    pub fn can_attempt(&self, intent: SocialInteractionIntent) -> bool {
+        let pair = (intent.actor, intent.target);
+        self.active.is_none()
+            && !self.claims.contains(&intent.actor)
+            && !self.claims.contains(&intent.target)
+            && self.attempts.get(&pair).copied().unwrap_or_default() < MAX_INTERACTION_ATTEMPTS
+    }
+
     /// Captures the active interaction's policy context before it is advanced.
     pub fn active_completion_context(
         &self,

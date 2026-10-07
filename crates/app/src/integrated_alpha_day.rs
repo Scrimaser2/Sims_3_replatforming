@@ -7,15 +7,19 @@ use replatform_navigation::{
 };
 use replatform_persistence::{decode, encode, restore, snapshot};
 use replatform_simulation::{
-    advance_autonomous_career_system, advance_lifecycle, advance_work_system,
-    apply_social_interaction, open_account, register_birth, register_work_definition,
-    register_work_income, validate_economy_state, validate_households, validate_lifecycle_state,
-    validate_work_state, AutonomousCareerConfig, CareerId, InteractionId, LifeStage, Money, Motive,
-    Scheduler, SimId, SimulationContext, SimulationPhase, SimulationTrace, SocialContext,
-    SocialInteractionKind, SocialInteractionRequest, Tick, WorkDefinition, WorkStatus, WorkUnitId,
-    WorldState, TICKS_PER_DAY,
+    advance_action_queues, advance_autonomous_career_system, advance_lifecycle,
+    advance_work_system, apply_social_interaction, open_account, register_birth,
+    register_work_definition, register_work_income, validate_economy_state, validate_households,
+    validate_lifecycle_state, validate_work_state, ActionId, ActionStatus, AutonomousCareerConfig,
+    CareerId, GameTime, InteractionId, LifeStage, Money, Motive, Scheduler, SimId,
+    SimulationContext, SimulationPhase, SimulationTrace, SocialContext, SocialInteractionKind,
+    SocialInteractionRequest, Tick, WorkDefinition, WorkStatus, WorkUnitId, WorldState,
+    TICKS_PER_DAY,
 };
-use replatform_world::{CellId, DistrictLayout, MacroLink, MacroLinkId, StreamingState, ZoneKind};
+use replatform_world::{
+    CellId, DistrictLayout, MacroLink, MacroLinkId, ObjectId, PortalId, StreamingState,
+    WorldObject, WorldObjectKind, ZoneKind,
+};
 use serde::{Deserialize, Serialize};
 
 pub const INTEGRATED_ALPHA_DAY_SCHEMA_VERSION: u16 = 1;
@@ -24,6 +28,8 @@ const WORK_CAREER: CareerId = CareerId(1);
 const WORK_UNIT: WorkUnitId = WorkUnitId(1);
 const WORK_INCOME: Money = Money(250);
 const STORY_SIM: SimId = SimId(10);
+const MAX_OWNER_EVENTS: usize = 64;
+const MAX_OWNER_EVENT_SAMPLES_PER_KIND: usize = 8;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct IntegratedAlphaDayManifest {
@@ -50,7 +56,26 @@ pub enum IntegratedAlphaDayError {
     Route(replatform_navigation::MacroTripFailure),
     Social(replatform_simulation::SocialInteractionFailure),
     Validation(&'static str),
+    FinalValidation(Box<IntegratedAlphaDayReport>),
     EventMissing(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub enum IntegratedAlphaDayEventKind {
+    ActionEffectApplied,
+    WorkCompleted,
+    IncomeSettled,
+    MultiLotTravelCompleted,
+    SocialOutcomeApplied,
+    AgingTransitionApplied,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct IntegratedAlphaDayEvent {
+    pub tick: Tick,
+    pub kind: IntegratedAlphaDayEventKind,
+    pub subject: u64,
+    pub value: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -75,7 +100,42 @@ pub struct IntegratedAlphaDayReport {
     pub stale_reservations: bool,
     pub leaked_transient_state: bool,
     pub final_digest: u64,
+    pub event_evidence_equal: bool,
+    pub owner_events: Vec<IntegratedAlphaDayEvent>,
+    pub owner_event_count: u64,
+    pub owner_event_counts: std::collections::BTreeMap<IntegratedAlphaDayEventKind, u64>,
+    pub owner_event_digest: u64,
+    pub owner_events_truncated: bool,
+    pub daily_failures: u64,
+    pub daily_failure_kinds: std::collections::BTreeMap<crate::DailyFailureKind, u64>,
+    pub trace_failures: u64,
+    pub replay_digest: u64,
+    pub invariant_violations: usize,
+    /// Run order: restored continuation, uninterrupted, repeated.
+    pub branch_diagnostics: [IntegratedAlphaDayBranchDiagnostics; 3],
 }
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IntegratedAlphaDayBranchDiagnostics {
+    pub ticks: u64,
+    pub daily_failures: u64,
+    pub daily_failure_kinds: std::collections::BTreeMap<crate::DailyFailureKind, u64>,
+    pub trace_failures: u64,
+    pub invariant_violations: usize,
+    pub stuck_sims: usize,
+    pub stale_reservations: bool,
+    pub leaked_transient_state: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ActionProgress {
+    action_id: ActionId,
+    remaining_ticks: u32,
+    status: ActionStatus,
+    stalled_ticks: u8,
+}
+
+const STUCK_ACTION_TICK_LIMIT: u8 = 2;
 
 /// Runs a complete fixed-tick day on a single app-owned fixture and its restored branch.
 pub fn run_integrated_alpha_day(
@@ -95,7 +155,8 @@ pub fn run_integrated_alpha_day(
     let initial_count = fixture.world.sims.len();
     install_work(&mut fixture.world, &mut fixture.context)?;
     install_story_sim(&mut fixture.world, &mut fixture.context)?;
-    install_public_route(&mut fixture.district)?;
+    constrain_fixture_social_need(&mut fixture.world);
+    install_public_route(&mut fixture.district, &fixture.context)?;
 
     let mut continuous = into_day_state(fixture)?;
     let mut restored = clone_fixture(&continuous)?;
@@ -130,21 +191,61 @@ pub fn run_integrated_alpha_day(
         ))?;
     let resumed_counts = run_to(&mut restored, TICKS_PER_DAY)?;
     let continuous_counts = run_to(&mut continuous, TICKS_PER_DAY)?;
-    let repeated = run_full(manifest)?;
+    let (repeated, repeated_counts) = run_full(manifest)?;
 
     let continuous_state = canonical_state(&continuous)?;
     let restored_state = canonical_state(&restored)?;
+    let repeated_state = canonical_state(&repeated)?;
+    let continuous_events = owner_evidence_bytes(&continuous);
+    let restored_events = owner_evidence_bytes(&restored);
+    let repeated_events = owner_evidence_bytes(&repeated);
     let digest = stable_digest(&continuous_state);
-    let final_equal = continuous_state == restored_state;
-    if continuous.world.time.tick.0 != TICKS_PER_DAY
-        || !final_equal
-        || checkpoint_counts.ticks + resumed_counts.ticks != TICKS_PER_DAY
-        || continuous_counts.ticks != TICKS_PER_DAY
-    {
-        return Err(IntegratedAlphaDayError::Validation(
-            "full-day branches diverged",
-        ));
+    let event_equal = continuous_events == restored_events;
+    let final_equal = continuous_state == restored_state && event_equal;
+    let replay_digest = stable_digest(&replay_bytes(&continuous_state, &continuous_events));
+    let branch_diagnostics = [
+        summarize_branch(
+            &restored,
+            checkpoint_counts.daily_failures + resumed_counts.daily_failures,
+            merge_failure_kinds(
+                &checkpoint_counts.daily_failure_kinds,
+                &resumed_counts.daily_failure_kinds,
+            ),
+        ),
+        summarize_branch(
+            &continuous,
+            continuous_counts.daily_failures,
+            continuous_counts.daily_failure_kinds.clone(),
+        ),
+        summarize_branch(
+            &repeated,
+            repeated_counts.daily_failures,
+            repeated_counts.daily_failure_kinds.clone(),
+        ),
+    ];
+    let daily_failures = branch_diagnostics
+        .iter()
+        .map(|diagnostics| diagnostics.daily_failures)
+        .sum();
+    let trace_failures = branch_diagnostics
+        .iter()
+        .map(|diagnostics| diagnostics.trace_failures)
+        .sum();
+    let mut daily_failure_kinds = std::collections::BTreeMap::new();
+    for diagnostics in &branch_diagnostics {
+        for (kind, count) in &diagnostics.daily_failure_kinds {
+            let total = daily_failure_kinds.entry(*kind).or_insert(0_u64);
+            *total = total.saturating_add(*count);
+        }
     }
+    let stuck_sims = branch_diagnostics
+        .iter()
+        .map(|diagnostics| diagnostics.stuck_sims)
+        .sum();
+    let invariant_violations = branch_diagnostics
+        .iter()
+        .map(|diagnostics| diagnostics.invariant_violations)
+        .sum();
     let completed_work = continuous
         .context
         .work_schedules
@@ -170,6 +271,42 @@ pub fn run_integrated_alpha_day(
     if !adult_story {
         return Err(IntegratedAlphaDayError::EventMissing("aging transition"));
     }
+    for (kind, name) in [
+        (
+            IntegratedAlphaDayEventKind::ActionEffectApplied,
+            "action effect",
+        ),
+        (
+            IntegratedAlphaDayEventKind::WorkCompleted,
+            "work completion provenance",
+        ),
+        (
+            IntegratedAlphaDayEventKind::IncomeSettled,
+            "income settlement provenance",
+        ),
+        (
+            IntegratedAlphaDayEventKind::MultiLotTravelCompleted,
+            "multi-lot travel provenance",
+        ),
+        (
+            IntegratedAlphaDayEventKind::SocialOutcomeApplied,
+            "social outcome provenance",
+        ),
+        (
+            IntegratedAlphaDayEventKind::AgingTransitionApplied,
+            "aging transition provenance",
+        ),
+    ] {
+        if continuous
+            .owner_event_counts
+            .get(&kind)
+            .copied()
+            .unwrap_or_default()
+            == 0
+        {
+            return Err(IntegratedAlphaDayError::EventMissing(name));
+        }
+    }
     let report = IntegratedAlphaDayReport {
         schema_version: INTEGRATED_ALPHA_DAY_SCHEMA_VERSION,
         seed: manifest.seed,
@@ -193,45 +330,55 @@ pub fn run_integrated_alpha_day(
         checkpoint_tick: Tick(CHECKPOINT_TICK),
         restore_equal: restored_equal,
         replay_equal: final_equal,
-        repeated_equal: digest == stable_digest(&canonical_state(&repeated)?),
-        valid: validate_households(&continuous.world, &continuous.context.household_homes, None)
-            .is_ok()
-            && validate_work_state(&continuous.world, &continuous.context).is_ok()
-            && validate_economy_state(&continuous.world, &continuous.context).is_ok()
-            && validate_lifecycle_state(&continuous.world, &continuous.context).is_ok(),
-        stuck_sims: continuous
-            .world
-            .sims
-            .iter()
-            .filter(|sim| {
-                sim.actions
-                    .iter()
-                    .any(|action| action.status == replatform_simulation::ActionStatus::Failed)
-            })
-            .count(),
-        stale_reservations: !continuous.macro_reservations.is_empty()
-            || !continuous.reservations.reservations().is_empty(),
-        leaked_transient_state: continuous.interactions.is_active()
-            || !continuous.macro_reservations.is_empty()
-            || !continuous.reservations.reservations().is_empty()
-            || !continuous.world.movements.is_empty()
-            || continuous.route.is_some(),
+        repeated_equal: continuous_state == repeated_state && continuous_events == repeated_events,
+        valid: invariant_violations == 0,
+        stuck_sims,
+        stale_reservations: has_stale_reservations(&continuous)
+            || has_stale_reservations(&restored)
+            || has_stale_reservations(&repeated),
+        leaked_transient_state: has_leaked_transient_state(&continuous)
+            || has_leaked_transient_state(&restored)
+            || has_leaked_transient_state(&repeated),
         final_digest: digest,
+        event_evidence_equal: event_equal,
+        owner_events: continuous.owner_events.clone(),
+        owner_event_count: continuous.owner_event_count,
+        owner_event_counts: continuous.owner_event_counts.clone(),
+        owner_event_digest: continuous.owner_event_digest,
+        owner_events_truncated: continuous.owner_event_count > continuous.owner_events.len() as u64,
+        daily_failures,
+        daily_failure_kinds,
+        trace_failures,
+        replay_digest,
+        invariant_violations,
+        branch_diagnostics,
     };
     if report.autonomy_decisions == 0 {
         return Err(IntegratedAlphaDayError::EventMissing("autonomy decision"));
     }
     if !report.valid
+        || report.ticks != TICKS_PER_DAY
+        || report
+            .branch_diagnostics
+            .iter()
+            .any(|branch| branch.ticks != TICKS_PER_DAY)
+        || checkpoint_counts.ticks + resumed_counts.ticks != TICKS_PER_DAY
+        || continuous_counts.ticks != TICKS_PER_DAY
+        || checkpoint_counts.daily_failures + resumed_counts.daily_failures
+            != continuous_counts.daily_failures
+        || continuous_events != repeated_events
         || report.stuck_sims != 0
         || report.stale_reservations
         || report.leaked_transient_state
         || !report.restore_equal
         || !report.replay_equal
         || !report.repeated_equal
+        || !report.event_evidence_equal
+        || report.daily_failures != 0
+        || report.trace_failures != 0
+        || report.invariant_violations != 0
     {
-        return Err(IntegratedAlphaDayError::Validation(
-            "final invariants or transient cleanup failed",
-        ));
+        return Err(IntegratedAlphaDayError::FinalValidation(Box::new(report)));
     }
     Ok(report)
 }
@@ -248,11 +395,31 @@ struct DayState {
     public_lot: replatform_simulation::LotId,
     route: Option<MacroRouteProgress>,
     trip_done: bool,
+    owner_events: Vec<IntegratedAlphaDayEvent>,
+    owner_event_count: u64,
+    owner_event_counts: std::collections::BTreeMap<IntegratedAlphaDayEventKind, u64>,
+    owner_event_digest: u64,
+    action_progress: std::collections::BTreeMap<SimId, ActionProgress>,
+    stalled_actions: std::collections::BTreeSet<SimId>,
 }
 
 struct RunCounts {
     ticks: u64,
     decisions: u64,
+    daily_failures: u64,
+    daily_failure_kinds: std::collections::BTreeMap<crate::DailyFailureKind, u64>,
+}
+
+fn merge_failure_kinds(
+    first: &std::collections::BTreeMap<crate::DailyFailureKind, u64>,
+    second: &std::collections::BTreeMap<crate::DailyFailureKind, u64>,
+) -> std::collections::BTreeMap<crate::DailyFailureKind, u64> {
+    let mut merged = first.clone();
+    for (kind, count) in second {
+        let total = merged.entry(*kind).or_default();
+        *total = total.saturating_add(*count);
+    }
+    merged
 }
 
 fn clone_fixture(source: &DayState) -> Result<DayState, IntegratedAlphaDayError> {
@@ -284,12 +451,30 @@ fn clone_fixture(source: &DayState) -> Result<DayState, IntegratedAlphaDayError>
         public_lot: source.public_lot,
         route: None,
         trip_done: false,
+        owner_events: source.owner_events.clone(),
+        owner_event_count: source.owner_event_count,
+        owner_event_counts: source.owner_event_counts.clone(),
+        owner_event_digest: source.owner_event_digest,
+        action_progress: source.action_progress.clone(),
+        stalled_actions: source.stalled_actions.clone(),
     })
 }
 
 fn into_day_state(
-    fixture: crate::AlphaNeighborhoodFixture,
+    mut fixture: crate::AlphaNeighborhoodFixture,
 ) -> Result<DayState, IntegratedAlphaDayError> {
+    fixture.world.layout.portals = fixture
+        .district
+        .buildings
+        .values()
+        .flat_map(|building| building.layout.portals.iter())
+        .enumerate()
+        .map(|(index, portal)| {
+            let mut portal = *portal;
+            portal.id = PortalId(index as u32);
+            portal
+        })
+        .collect();
     let public_lot = fixture
         .district
         .lots
@@ -315,6 +500,12 @@ fn into_day_state(
         public_lot,
         route: None,
         trip_done: false,
+        owner_events: Vec::new(),
+        owner_event_count: 0,
+        owner_event_counts: std::collections::BTreeMap::new(),
+        owner_event_digest: 14_695_981_039_346_656_037,
+        action_progress: std::collections::BTreeMap::new(),
+        stalled_actions: std::collections::BTreeSet::new(),
     })
 }
 
@@ -322,6 +513,13 @@ fn install_work(
     world: &mut WorldState,
     context: &mut SimulationContext,
 ) -> Result<(), IntegratedAlphaDayError> {
+    world.objects.push(WorldObject {
+        id: ObjectId(1),
+        kind: WorldObjectKind::Fridge,
+    });
+    if let Some(sim) = world.sims.iter_mut().find(|sim| sim.id == SimId(1)) {
+        sim.hunger = Motive::new(0.15, 0.0, GameTime::new(world.time.tick));
+    }
     register_work_definition(
         context,
         WorkDefinition {
@@ -365,12 +563,24 @@ fn install_story_sim(
     Ok(())
 }
 
-fn install_public_route(layout: &mut DistrictLayout) -> Result<(), IntegratedAlphaDayError> {
-    let home = *layout
-        .lots
-        .keys()
-        .next()
-        .ok_or(IntegratedAlphaDayError::Setup("home lot missing"))?;
+fn constrain_fixture_social_need(world: &mut WorldState) {
+    for sim in &mut world.sims {
+        sim.social_need = Motive::new(1.0, 0.0, world.time);
+    }
+}
+
+fn install_public_route(
+    layout: &mut DistrictLayout,
+    context: &SimulationContext,
+) -> Result<(), IntegratedAlphaDayError> {
+    let homes = context
+        .household_homes
+        .values()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    if homes.is_empty() {
+        return Err(IntegratedAlphaDayError::Setup("home lot missing"));
+    }
     let public = layout
         .lots
         .iter()
@@ -382,42 +592,65 @@ fn install_public_route(layout: &mut DistrictLayout) -> Result<(), IntegratedAlp
                 .then_some(*id)
         })
         .ok_or(IntegratedAlphaDayError::Setup("public lot missing"))?;
-    let home_cells = layout
-        .buildings
-        .values()
-        .find(|building| building.lot_id == home)
-        .map(|building| {
-            building
-                .layout
-                .portals
-                .iter()
-                .flat_map(|portal| [portal.from, portal.to])
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>()
-        })
-        .filter(|cells: &Vec<_>| !cells.is_empty())
-        .ok_or(IntegratedAlphaDayError::Setup("home cells missing"))?;
-    layout.lot_cells.insert(home, home_cells);
     layout.lot_cells.insert(public, vec![CellId(10_000)]);
-    let region = layout
-        .lots
-        .get(&home)
-        .ok_or(IntegratedAlphaDayError::Setup("home missing"))?
-        .region_id;
-    layout.macro_links.push(MacroLink {
-        id: MacroLinkId(10_000),
-        from_lot: home,
-        to_lot: public,
-        traversal_ticks: 1,
-        open: true,
-        bidirectional: true,
-        region_id: region,
-    });
-    if let Some(snapshot) = layout.regions.get_mut(&region) {
-        snapshot.macro_link_ids.push(MacroLinkId(10_000));
-        snapshot.macro_link_ids.sort_unstable();
-        snapshot.macro_link_ids.dedup();
+    let mut links_by_region = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for (index, home) in homes.into_iter().enumerate() {
+        let home_cells = layout
+            .buildings
+            .values()
+            .filter(|building| building.lot_id == home)
+            .flat_map(|building| {
+                building
+                    .layout
+                    .portals
+                    .iter()
+                    .flat_map(|portal| [portal.from, portal.to])
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        if home_cells.is_empty() {
+            return Err(IntegratedAlphaDayError::Setup("home cells missing"));
+        }
+        layout.lot_cells.insert(home, home_cells);
+        let region = layout
+            .lots
+            .get(&home)
+            .ok_or(IntegratedAlphaDayError::Setup("home missing"))?
+            .region_id;
+        let outbound = MacroLinkId(10_000 + index as u32 * 2);
+        let inbound = MacroLinkId(outbound.0 + 1);
+        layout.macro_links.extend([
+            MacroLink {
+                id: outbound,
+                from_lot: home,
+                to_lot: public,
+                traversal_ticks: 1,
+                open: true,
+                bidirectional: false,
+                region_id: region,
+            },
+            MacroLink {
+                id: inbound,
+                from_lot: public,
+                to_lot: home,
+                traversal_ticks: 1,
+                open: true,
+                bidirectional: false,
+                region_id: region,
+            },
+        ]);
+        links_by_region
+            .entry(region)
+            .or_default()
+            .extend([outbound, inbound]);
+    }
+    for (region, links) in links_by_region {
+        if let Some(snapshot) = layout.regions.get_mut(&region) {
+            snapshot.macro_link_ids.extend(links);
+            snapshot.macro_link_ids.sort_unstable();
+            snapshot.macro_link_ids.dedup();
+        }
     }
     Ok(())
 }
@@ -425,11 +658,14 @@ fn install_public_route(layout: &mut DistrictLayout) -> Result<(), IntegratedAlp
 fn run_to(state: &mut DayState, target_tick: u64) -> Result<RunCounts, IntegratedAlphaDayError> {
     let scheduler = Scheduler::default()
         .with_phase_system(SimulationPhase::Autonomy, advance_autonomous_career_system)
+        .with_phase_system(SimulationPhase::Actions, advance_action_queues)
         .with_phase_system(SimulationPhase::Background, advance_work_system)
         .with_phase_system(SimulationPhase::Diagnostics, advance_lifecycle_system);
     let mut counts = RunCounts {
         ticks: 0,
         decisions: 0,
+        daily_failures: 0,
+        daily_failure_kinds: std::collections::BTreeMap::new(),
     };
     while state.world.time.tick.0 < target_tick {
         let tick = state.world.time.tick.0;
@@ -493,6 +729,15 @@ fn run_to(state: &mut DayState, target_tick: u64) -> Result<RunCounts, Integrate
                 },
             )
             .map_err(IntegratedAlphaDayError::Social)?;
+            push_owner_event(
+                state,
+                IntegratedAlphaDayEvent {
+                    tick: Tick(tick),
+                    kind: IntegratedAlphaDayEventKind::SocialOutcomeApplied,
+                    subject: SimId(1).0,
+                    value: target.0,
+                },
+            )?;
         }
         if let Some(progress) = state.route.as_mut() {
             let arrived = advance_macro_route_progress(
@@ -508,6 +753,15 @@ fn run_to(state: &mut DayState, target_tick: u64) -> Result<RunCounts, Integrate
             if arrived.is_some() {
                 state.trip_done = true;
                 state.route = None;
+                push_owner_event(
+                    state,
+                    IntegratedAlphaDayEvent {
+                        tick: Tick(tick),
+                        kind: IntegratedAlphaDayEventKind::MultiLotTravelCompleted,
+                        subject: SimId(1).0,
+                        value: state.public_lot.0.into(),
+                    },
+                )?;
             }
         }
         let report = crate::advance_daily_step_with_scheduler(
@@ -520,13 +774,69 @@ fn run_to(state: &mut DayState, target_tick: u64) -> Result<RunCounts, Integrate
             &mut state.interactions,
             &mut state.trace,
         );
+        update_action_progress(state);
         counts.decisions = counts.decisions.saturating_add(u64::from(report.decisions));
+        counts.daily_failures = counts
+            .daily_failures
+            .saturating_add(u64::from(report.failures));
+        for (kind, count) in report.failure_kinds {
+            let total = counts.daily_failure_kinds.entry(kind).or_default();
+            *total = total.saturating_add(u64::from(count));
+        }
+        let trace_events = state
+            .trace
+            .events()
+            .filter(|event| event.tick == Tick(tick))
+            .filter_map(|event| {
+                let kind = match event.name {
+                    "hunger_restored" => Some(IntegratedAlphaDayEventKind::ActionEffectApplied),
+                    "work_completed" => Some(IntegratedAlphaDayEventKind::WorkCompleted),
+                    "lifecycle_stage_changed" => {
+                        Some(IntegratedAlphaDayEventKind::AgingTransitionApplied)
+                    }
+                    _ => None,
+                };
+                kind.map(|kind| IntegratedAlphaDayEvent {
+                    tick: event.tick,
+                    kind,
+                    subject: event.value,
+                    value: event.value,
+                })
+            })
+            .collect::<Vec<_>>();
+        for event in trace_events {
+            push_owner_event(state, event)?;
+        }
+        let settlement_events = state
+            .context
+            .economy
+            .transactions
+            .values()
+            .filter(|transaction| transaction.tick == Tick(tick))
+            .filter(|transaction| {
+                !state.owner_events.iter().any(|event| {
+                    event.kind == IntegratedAlphaDayEventKind::IncomeSettled
+                        && event.subject == transaction.id.0
+                })
+            })
+            .map(|transaction| IntegratedAlphaDayEvent {
+                tick: transaction.tick,
+                kind: IntegratedAlphaDayEventKind::IncomeSettled,
+                subject: transaction.id.0,
+                value: transaction.amount.0 as u64,
+            })
+            .collect::<Vec<_>>();
+        for event in settlement_events {
+            push_owner_event(state, event)?;
+        }
         counts.ticks += 1;
     }
     Ok(counts)
 }
 
-fn run_full(manifest: IntegratedAlphaDayManifest) -> Result<DayState, IntegratedAlphaDayError> {
+fn run_full(
+    manifest: IntegratedAlphaDayManifest,
+) -> Result<(DayState, RunCounts), IntegratedAlphaDayError> {
     let fixture = build_alpha_neighborhood(AlphaNeighborhoodManifest {
         seed: manifest.seed,
         household_count: manifest.household_count,
@@ -536,9 +846,10 @@ fn run_full(manifest: IntegratedAlphaDayManifest) -> Result<DayState, Integrated
     let mut state = into_day_state(fixture)?;
     install_work(&mut state.world, &mut state.context)?;
     install_story_sim(&mut state.world, &mut state.context)?;
-    install_public_route(&mut state.district)?;
-    run_to(&mut state, TICKS_PER_DAY)?;
-    Ok(state)
+    constrain_fixture_social_need(&mut state.world);
+    install_public_route(&mut state.district, &state.context)?;
+    let counts = run_to(&mut state, TICKS_PER_DAY)?;
+    Ok((state, counts))
 }
 
 fn canonical_state(state: &DayState) -> Result<Vec<u8>, IntegratedAlphaDayError> {
@@ -557,6 +868,212 @@ fn stable_digest(bytes: &[u8]) -> u64 {
         .fold(14_695_981_039_346_656_037_u64, |hash, byte| {
             (hash ^ u64::from(*byte)).wrapping_mul(1_099_511_628_211)
         })
+}
+
+fn owner_events_bytes(events: &[IntegratedAlphaDayEvent]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(events.len().saturating_mul(25));
+    for event in events {
+        bytes.extend_from_slice(&event.tick.0.to_le_bytes());
+        bytes.push(match event.kind {
+            IntegratedAlphaDayEventKind::ActionEffectApplied => 1,
+            IntegratedAlphaDayEventKind::WorkCompleted => 2,
+            IntegratedAlphaDayEventKind::IncomeSettled => 3,
+            IntegratedAlphaDayEventKind::MultiLotTravelCompleted => 4,
+            IntegratedAlphaDayEventKind::SocialOutcomeApplied => 5,
+            IntegratedAlphaDayEventKind::AgingTransitionApplied => 6,
+        });
+        bytes.extend_from_slice(&event.subject.to_le_bytes());
+        bytes.extend_from_slice(&event.value.to_le_bytes());
+    }
+    bytes
+}
+
+fn owner_evidence_bytes(state: &DayState) -> Vec<u8> {
+    let sample = owner_events_bytes(&state.owner_events);
+    let mut bytes = Vec::with_capacity(sample.len().saturating_add(8 * 8 * 3));
+    bytes.extend_from_slice(&state.owner_event_count.to_le_bytes());
+    bytes.extend_from_slice(&state.owner_event_digest.to_le_bytes());
+    bytes.extend_from_slice(&(sample.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(&sample);
+    for kind in [
+        IntegratedAlphaDayEventKind::ActionEffectApplied,
+        IntegratedAlphaDayEventKind::WorkCompleted,
+        IntegratedAlphaDayEventKind::IncomeSettled,
+        IntegratedAlphaDayEventKind::MultiLotTravelCompleted,
+        IntegratedAlphaDayEventKind::SocialOutcomeApplied,
+        IntegratedAlphaDayEventKind::AgingTransitionApplied,
+    ] {
+        let tag = match kind {
+            IntegratedAlphaDayEventKind::ActionEffectApplied => 1,
+            IntegratedAlphaDayEventKind::WorkCompleted => 2,
+            IntegratedAlphaDayEventKind::IncomeSettled => 3,
+            IntegratedAlphaDayEventKind::MultiLotTravelCompleted => 4,
+            IntegratedAlphaDayEventKind::SocialOutcomeApplied => 5,
+            IntegratedAlphaDayEventKind::AgingTransitionApplied => 6,
+        };
+        bytes.push(tag);
+        bytes.extend_from_slice(
+            &state
+                .owner_event_counts
+                .get(&kind)
+                .copied()
+                .unwrap_or_default()
+                .to_le_bytes(),
+        );
+    }
+    bytes
+}
+
+fn replay_bytes(state: &[u8], events: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(state.len().saturating_add(events.len()).saturating_add(16));
+    bytes.extend_from_slice(&(state.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(state);
+    bytes.extend_from_slice(&(events.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(events);
+    bytes
+}
+
+fn push_owner_event(
+    state: &mut DayState,
+    event: IntegratedAlphaDayEvent,
+) -> Result<(), IntegratedAlphaDayError> {
+    state.owner_event_count =
+        state
+            .owner_event_count
+            .checked_add(1)
+            .ok_or(IntegratedAlphaDayError::Validation(
+                "owner event count overflow",
+            ))?;
+    let event_count = state.owner_event_counts.entry(event.kind).or_default();
+    *event_count = event_count
+        .checked_add(1)
+        .ok_or(IntegratedAlphaDayError::Validation(
+            "owner event category count overflow",
+        ))?;
+    for byte in owner_events_bytes(std::slice::from_ref(&event)) {
+        state.owner_event_digest =
+            (state.owner_event_digest ^ u64::from(byte)).wrapping_mul(1_099_511_628_211);
+    }
+    let category_samples = state
+        .owner_events
+        .iter()
+        .filter(|sample| sample.kind == event.kind)
+        .count();
+    if state.owner_events.len() < MAX_OWNER_EVENTS
+        && category_samples < MAX_OWNER_EVENT_SAMPLES_PER_KIND
+    {
+        state.owner_events.push(event);
+    }
+    if state.owner_events.len() > MAX_OWNER_EVENTS {
+        return Err(IntegratedAlphaDayError::Validation(
+            "owner event sample capacity exceeded",
+        ));
+    }
+    Ok(())
+}
+
+fn update_action_progress(state: &mut DayState) {
+    let current_actions = state
+        .world
+        .sims
+        .iter()
+        .map(|sim| (sim.id, sim.actions.front().cloned()))
+        .collect::<Vec<_>>();
+    for (sim_id, action) in current_actions {
+        let Some(action) = action else {
+            state.action_progress.remove(&sim_id);
+            state.stalled_actions.remove(&sim_id);
+            continue;
+        };
+        match action.status {
+            ActionStatus::Failed | ActionStatus::Interrupted => {
+                state.action_progress.remove(&sim_id);
+                state.stalled_actions.insert(sim_id);
+            }
+            ActionStatus::Queued | ActionStatus::Running => {
+                let previous = state.action_progress.get(&sim_id).copied();
+                let progressed = previous.is_some_and(|previous| {
+                    previous.action_id == action.id
+                        && (previous.status != action.status
+                            || action.remaining_ticks < previous.remaining_ticks)
+                });
+                let stalled_ticks = match previous {
+                    Some(previous) if previous.action_id == action.id && !progressed => {
+                        previous.stalled_ticks.saturating_add(1)
+                    }
+                    _ => 0,
+                };
+                if progressed || previous.is_none_or(|previous| previous.action_id != action.id) {
+                    state.stalled_actions.remove(&sim_id);
+                }
+                if stalled_ticks >= STUCK_ACTION_TICK_LIMIT {
+                    state.stalled_actions.insert(sim_id);
+                }
+                state.action_progress.insert(
+                    sim_id,
+                    ActionProgress {
+                        action_id: action.id,
+                        remaining_ticks: action.remaining_ticks,
+                        status: action.status,
+                        stalled_ticks,
+                    },
+                );
+            }
+            ActionStatus::Completed => {
+                state.action_progress.remove(&sim_id);
+                state.stalled_actions.remove(&sim_id);
+            }
+        }
+    }
+}
+
+fn count_stuck_sims(state: &DayState) -> usize {
+    let mut stuck_sims = state.stalled_actions.clone();
+    stuck_sims.extend(state.world.movements.keys().copied());
+    if state.route.is_some() {
+        stuck_sims.insert(SimId(1));
+    }
+    stuck_sims.len()
+}
+
+fn has_stale_reservations(state: &DayState) -> bool {
+    !state.macro_reservations.is_empty() || !state.reservations.reservations().is_empty()
+}
+
+fn has_leaked_transient_state(state: &DayState) -> bool {
+    state.interactions.is_active()
+        || has_stale_reservations(state)
+        || !state.world.movements.is_empty()
+        || state.route.is_some()
+}
+
+fn invariant_violations(state: &DayState) -> usize {
+    [
+        validate_households(&state.world, &state.context.household_homes, None).is_err(),
+        validate_work_state(&state.world, &state.context).is_err(),
+        validate_economy_state(&state.world, &state.context).is_err(),
+        validate_lifecycle_state(&state.world, &state.context).is_err(),
+    ]
+    .into_iter()
+    .filter(|failed| *failed)
+    .count()
+}
+
+fn summarize_branch(
+    state: &DayState,
+    daily_failures: u64,
+    daily_failure_kinds: std::collections::BTreeMap<crate::DailyFailureKind, u64>,
+) -> IntegratedAlphaDayBranchDiagnostics {
+    IntegratedAlphaDayBranchDiagnostics {
+        ticks: state.world.time.tick.0,
+        daily_failures,
+        daily_failure_kinds,
+        trace_failures: state.trace.work_counters().failures,
+        invariant_violations: invariant_violations(state),
+        stuck_sims: count_stuck_sims(state),
+        stale_reservations: has_stale_reservations(state),
+        leaked_transient_state: has_leaked_transient_state(state),
+    }
 }
 
 fn advance_lifecycle_system(

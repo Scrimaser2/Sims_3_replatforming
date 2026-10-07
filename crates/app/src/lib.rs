@@ -31,7 +31,7 @@ pub mod story_progression;
 
 pub use daily::{
     advance_daily_step, advance_daily_step_with_scheduler, resolve_daily_decision,
-    DailyDecisionResolution, DailyNavigationFailure, DailyStepReport,
+    DailyDecisionResolution, DailyFailureKind, DailyNavigationFailure, DailyStepReport,
 };
 
 pub use aging_story::{

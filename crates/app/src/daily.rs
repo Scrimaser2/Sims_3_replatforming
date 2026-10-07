@@ -1,4 +1,4 @@
-use crate::InteractionCoordinator;
+use crate::{InteractionCoordinator, InteractionFailure};
 use replatform_autonomy::{DailyDecision, Planner};
 use replatform_navigation::{
     find_macro_route, start_macro_movement, MacroRouteFailure, MacroRoutePlan, MacroRouteRequest,
@@ -9,8 +9,9 @@ use replatform_simulation::{
     SimulationPhase, SimulationTrace, WorldState,
 };
 use replatform_world::{DistrictLayout, StreamingState};
+use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum DailyNavigationFailure {
     InvalidActor,
     ActorHouseholdMismatch,
@@ -23,19 +24,41 @@ pub enum DailyNavigationFailure {
     SearchBoundExceeded,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum DailyFailureKind {
+    ActionActorMissing,
+    InterruptedRecovery,
+    ReturnHomeDistrictMissing,
+    ReturnHomeStreamingMissing,
+    ReturnHomeNoNavigation,
+    ReturnHomeResolution(DailyNavigationFailure),
+    ReturnHomeMovement,
+    SocialStart(InteractionFailure),
+    SocialMovement,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DailyDecisionResolution {
     NoNavigation,
     ReturnHomeReady { sim_id: SimId, plan: MacroRoutePlan },
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DailyStepReport {
     pub decisions: u32,
     pub actions_enqueued: u32,
     pub home_steps: u32,
     pub social_started: u32,
     pub failures: u32,
+    pub failure_kinds: BTreeMap<DailyFailureKind, u32>,
+}
+
+impl DailyStepReport {
+    fn record_failure(&mut self, kind: DailyFailureKind) {
+        self.failures = self.failures.saturating_add(1);
+        let count = self.failure_kinds.entry(kind).or_default();
+        *count = count.saturating_add(1);
+    }
 }
 
 pub fn advance_daily_step(
@@ -62,23 +85,23 @@ pub fn advance_daily_step(
                     enqueue_actions(sim, plan.actions);
                     report.actions_enqueued = report.actions_enqueued.saturating_add(1);
                 } else {
-                    report.failures = report.failures.saturating_add(1);
+                    report.record_failure(DailyFailureKind::ActionActorMissing);
                 }
             }
             DailyDecision::RecoverInterrupted { .. } => {
                 if !recover_interrupted_action(world, sim_id, trace) {
-                    report.failures = report.failures.saturating_add(1);
+                    report.record_failure(DailyFailureKind::InterruptedRecovery);
                 }
             }
             DailyDecision::ReturnHome { .. } => {
                 let Some(district) = district else {
                     tracing::debug!(sim_id = ?sim_id, "daily return-home failure: district unavailable");
-                    report.failures = report.failures.saturating_add(1);
+                    report.record_failure(DailyFailureKind::ReturnHomeDistrictMissing);
                     continue;
                 };
                 let Some(streaming) = streaming.as_deref_mut() else {
                     tracing::debug!(sim_id = ?sim_id, "daily return-home failure: streaming unavailable");
-                    report.failures = report.failures.saturating_add(1);
+                    report.record_failure(DailyFailureKind::ReturnHomeStreamingMissing);
                     continue;
                 };
                 let resolved = resolve_daily_decision(
@@ -93,12 +116,12 @@ pub fn advance_daily_step(
                     Ok(DailyDecisionResolution::ReturnHomeReady { plan, .. }) => plan,
                     Ok(DailyDecisionResolution::NoNavigation) => {
                         tracing::debug!(sim_id = ?sim_id, "daily return-home failure: no navigation");
-                        report.failures = report.failures.saturating_add(1);
+                        report.record_failure(DailyFailureKind::ReturnHomeNoNavigation);
                         continue;
                     }
                     Err(failure) => {
                         tracing::debug!(sim_id = ?sim_id, ?failure, "daily return-home resolution failed");
-                        report.failures = report.failures.saturating_add(1);
+                        report.record_failure(DailyFailureKind::ReturnHomeResolution(failure));
                         continue;
                     }
                 };
@@ -117,19 +140,20 @@ pub fn advance_daily_step(
                     }
                     Err(failure) => {
                         tracing::debug!(sim_id = ?sim_id, ?failure, "daily return-home movement failed");
-                        report.failures = report.failures.saturating_add(1);
+                        report.record_failure(DailyFailureKind::ReturnHomeMovement);
                     }
                 }
             }
             DailyDecision::Social { intent, .. } => {
-                if interactions
-                    .start(world, context, reservations, trace, intent)
-                    .is_ok()
-                {
-                    report.social_started = report.social_started.saturating_add(1);
-                } else {
-                    tracing::debug!(sim_id = ?sim_id, ?intent, "daily social start failed");
-                    report.failures = report.failures.saturating_add(1);
+                if !interactions.can_attempt(intent) {
+                    continue;
+                }
+                match interactions.start(world, context, reservations, trace, intent) {
+                    Ok(()) => report.social_started = report.social_started.saturating_add(1),
+                    Err(failure) => {
+                        tracing::debug!(sim_id = ?sim_id, ?intent, ?failure, "daily social start failed");
+                        report.record_failure(DailyFailureKind::SocialStart(failure));
+                    }
                 }
             }
             DailyDecision::ContinueCurrent { .. } | DailyDecision::Idle { .. } => {}
@@ -171,7 +195,7 @@ pub fn advance_daily_step_with_scheduler(
             } else if phase == SimulationPhase::Movement && interactions.is_active() {
                 if let Err(failure) = interactions.advance(world, context, reservations, trace) {
                     tracing::debug!(?failure, "daily social movement failed");
-                    report.failures = report.failures.saturating_add(1);
+                    report.record_failure(DailyFailureKind::SocialMovement);
                 }
             }
         },

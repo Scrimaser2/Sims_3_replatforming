@@ -1721,13 +1721,19 @@ fn main() {
         match run_integrated_alpha_day(IntegratedAlphaDayManifest::default()) {
             Ok(report) => {
                 println!(
-                    "Integrated alpha day: seed={}, sims={}/{}, ticks={}, decisions={}, work={}, income={}, trips={}, social={}, aging={}, checkpoint={}, restore_equal={}, replay_equal={}, repeat_equal={}, valid={}, stuck={}, stale_reservations={}, transient_leaks={}, digest={}",
+                    "Integrated alpha day: seed={}, sims={}/{}, ticks={}, decisions={}, work={}, income={}, trips={}, social={}, aging={}, checkpoint={}, restore_equal={}, replay_equal={}, event_evidence_equal={}, repeat_equal={}, valid={}, daily_failures={}, daily_failure_kinds={:?}, trace_failures={}, invariant_violations={}, stuck={}, stale_reservations={}, transient_leaks={}, final_digest={}, replay_digest={}, owner_event_count={}, owner_event_digest={}, owner_event_counts={:?}, owner_events_truncated={}, owner_events={:?}, branch_diagnostics={:?}",
                     report.seed, report.initial_sims, report.final_sims, report.ticks,
                     report.autonomy_decisions, report.work_completions, report.income.0,
                     report.completed_trips, report.social_events, report.aging_events,
                     report.checkpoint_tick.0, report.restore_equal, report.replay_equal,
-                    report.repeated_equal, report.valid, report.stuck_sims,
-                    report.stale_reservations, report.leaked_transient_state, report.final_digest,
+                    report.event_evidence_equal, report.repeated_equal, report.valid,
+                    report.daily_failures, report.daily_failure_kinds, report.trace_failures,
+                    report.invariant_violations,
+                    report.stuck_sims,
+                    report.stale_reservations, report.leaked_transient_state,
+                    report.final_digest, report.replay_digest, report.owner_event_count,
+                    report.owner_event_digest, report.owner_event_counts,
+                    report.owner_events_truncated, report.owner_events, report.branch_diagnostics,
                 );
             }
             Err(error) => {
