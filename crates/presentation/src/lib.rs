@@ -1,5 +1,6 @@
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 use replatform_simulation::{
     advance_action_queues, demo_world, enqueue_actions, trace_tick, Action, ActionId, ActionKind,
     ActionStatus, EmotionState, GameTime, HouseholdId, Scheduler, SimId, SimulationContext,
@@ -200,6 +201,9 @@ struct TickAccumulator(Duration);
 #[derive(Resource, Default)]
 struct SelectedSim(Option<SimId>);
 
+#[derive(Resource, Default)]
+struct CameraFraming(Option<Vec2>);
+
 #[derive(Clone, Copy, Component)]
 enum UiCommand {
     TogglePause,
@@ -231,6 +235,9 @@ struct ClockLabel;
 
 #[derive(Component)]
 struct NavigationLabel;
+
+#[derive(Component)]
+struct ControlPanel;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum NavigationFeedback {
@@ -301,6 +308,7 @@ pub fn run_with_startup(startup: PresentationStartup) {
     });
     app.insert_resource(TickAccumulator::default());
     app.insert_resource(SelectedSim(None));
+    app.insert_resource(CameraFraming::default());
     app.insert_resource(PendingCommands::default());
     app.add_plugins(DefaultPlugins);
     app.add_systems(Startup, setup);
@@ -318,6 +326,8 @@ fn configure_presentation_schedule(app: &mut App) -> &mut App {
             refresh_projection,
             refresh_hud,
             sync_entity_positions,
+            fit_camera_to_scene,
+            scroll_control_panel,
             update_camera_controls,
         )
             .chain(),
@@ -330,9 +340,12 @@ fn setup(
     mut selected: ResMut<SelectedSim>,
 ) {
     commands.spawn(Camera2d);
+    let (minimum, maximum) = scene_bounds(&current.snapshot);
+    let center = (minimum + maximum) / 2.0;
+    let background_size = Vec2::new((maximum.x - minimum.x + 128.0).max(900.0), 520.0);
     commands.spawn((
-        Sprite::from_color(Color::srgb(0.08, 0.10, 0.15), Vec2::new(900.0, 520.0)),
-        Transform::from_xyz(0.0, 0.0, -1.0),
+        Sprite::from_color(Color::srgb(0.08, 0.10, 0.15), background_size),
+        Transform::from_xyz(center.x, center.y, -1.0),
     ));
     selected.0 = current.snapshot.sims.first().map(|sim| sim.id);
     spawn_projection_entities(&mut commands, &current.snapshot);
@@ -350,10 +363,12 @@ fn setup_ui(mut commands: Commands, current: Res<CurrentPresentation>) {
                 padding: UiRect::all(Val::Px(14.0)),
                 row_gap: Val::Px(8.0),
                 flex_direction: FlexDirection::Column,
-                overflow: Overflow::clip_y(),
+                overflow: Overflow::scroll_y(),
                 ..default()
             },
             BackgroundColor(Color::srgba(0.035, 0.055, 0.09, 0.94)),
+            ScrollPosition::default(),
+            ControlPanel,
         ))
         .with_children(|panel| {
             panel.spawn((Text::new("REPLATFORM  •  ALPHA"), text_style(19.0)));
@@ -623,7 +638,9 @@ fn update_camera_controls(
     mut wheel: EventReader<MouseWheel>,
     mut cameras: Query<(&mut Transform, &mut OrthographicProjection), With<Camera2d>>,
     real_time: Res<Time<Real>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
 ) {
+    let wheel_events: Vec<_> = wheel.read().copied().collect();
     let Ok((mut transform, mut projection)) = cameras.get_single_mut() else {
         return;
     };
@@ -641,9 +658,98 @@ fn update_camera_controls(
         direction.y -= 1.0;
     }
     transform.translation += (direction * 420.0 * real_time.delta_secs()).extend(0.0);
-    for event in wheel.read() {
-        projection.scale = (projection.scale * (1.0 - event.y * 0.08)).clamp(0.35, 3.0);
+    let pointer_over_panel = windows.get_single().ok().is_some_and(|window| {
+        window.cursor_position().is_some_and(|cursor| {
+            cursor.x >= window.width() - 352.0
+                && cursor.y >= 12.0
+                && cursor.y <= window.height() * 0.96 + 12.0
+        })
+    });
+    if !pointer_over_panel {
+        for event in wheel_events {
+            projection.scale = (projection.scale * (1.0 - event.y * 0.08)).clamp(0.35, 3.0);
+        }
     }
+}
+
+fn scroll_control_panel(
+    mut wheel: EventReader<MouseWheel>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut panels: Query<&mut ScrollPosition, With<ControlPanel>>,
+) {
+    let wheel_events: Vec<_> = wheel.read().copied().collect();
+    let Ok(window) = windows.get_single() else {
+        return;
+    };
+    let Some(cursor) = window.cursor_position() else {
+        return;
+    };
+    if cursor.x < window.width() - 352.0
+        || cursor.y < 12.0
+        || cursor.y > window.height() * 0.96 + 12.0
+    {
+        return;
+    }
+    let Ok(mut scroll) = panels.get_single_mut() else {
+        return;
+    };
+    for event in wheel_events {
+        scroll.offset_y = (scroll.offset_y - event.y * 32.0).max(0.0);
+    }
+}
+
+fn fit_camera_to_scene(
+    current: Res<CurrentPresentation>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut cameras: Query<(&mut Transform, &mut OrthographicProjection), With<Camera2d>>,
+    mut framing: ResMut<CameraFraming>,
+) {
+    let Ok(window) = windows.get_single() else {
+        return;
+    };
+    let viewport = Vec2::new(window.width(), window.height());
+    if framing.0 == Some(viewport) {
+        return;
+    }
+    let Ok((mut transform, mut projection)) = cameras.get_single_mut() else {
+        return;
+    };
+    let (minimum, maximum) = scene_bounds(&current.snapshot);
+    let sprite_half_extent = Vec2::new(21.0, 32.0);
+    let minimum = minimum - sprite_half_extent;
+    let maximum = maximum + sprite_half_extent;
+    let bounds = maximum - minimum;
+    let available_width = (viewport.x - 400.0).max(320.0);
+    let available_height = (viewport.y - 48.0).max(240.0);
+    let scale = (bounds.x / available_width)
+        .max(bounds.y / available_height)
+        .max(1.0);
+    let center = (minimum + maximum) / 2.0;
+    transform.translation.x = center.x + ((viewport.x - available_width) / 2.0) * scale;
+    transform.translation.y = center.y;
+    projection.scale = scale;
+    framing.0 = Some(viewport);
+}
+
+fn scene_bounds(snapshot: &PresentationSnapshot) -> (Vec2, Vec2) {
+    let positions = snapshot
+        .sims
+        .iter()
+        .map(|sim| scene_position(sim.position, 0.0).truncate())
+        .chain(
+            snapshot
+                .objects
+                .iter()
+                .map(|object| object_scene_position(object.location, 0.0).truncate()),
+        );
+    positions
+        .fold(None::<(Vec2, Vec2)>, |bounds, position| {
+            Some(match bounds {
+                Some((minimum, maximum)) => (minimum.min(position), maximum.max(position)),
+                None => (position, position),
+            })
+        })
+        .unwrap_or((Vec2::new(-450.0, -260.0), Vec2::new(450.0, 260.0)))
 }
 
 fn sync_entity_positions(

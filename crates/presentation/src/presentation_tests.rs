@@ -4,6 +4,8 @@ use replatform_world::{RegionId, RegionLease, RegionResidency, RegionSnapshot};
 
 #[path = "presentation_navigation_tests.rs"]
 mod navigation_feedback;
+#[path = "presentation_view_tests.rs"]
+mod view_controls;
 
 #[test]
 fn projection_maps_canonical_sim_objects_actions_and_streaming() {
