@@ -1,4 +1,4 @@
-use bevy::input::mouse::MouseWheel;
+use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use replatform_simulation::{
@@ -658,7 +658,9 @@ fn update_camera_controls(
         direction.y -= 1.0;
     }
     transform.translation += (direction * 420.0 * real_time.delta_secs()).extend(0.0);
-    let pointer_over_panel = windows.get_single().ok().is_some_and(|window| {
+    let window = windows.get_single().ok();
+    let scale_factor = window.map_or(1.0, Window::scale_factor);
+    let pointer_over_panel = window.is_some_and(|window| {
         window.cursor_position().is_some_and(|cursor| {
             cursor.x >= window.width() - 352.0
                 && cursor.y >= 12.0
@@ -667,7 +669,8 @@ fn update_camera_controls(
     });
     if !pointer_over_panel {
         for event in wheel_events {
-            projection.scale = (projection.scale * (1.0 - event.y * 0.08)).clamp(0.35, 3.0);
+            let delta_lines = wheel_delta_lines(event, scale_factor);
+            projection.scale = (projection.scale * (1.0 - delta_lines * 0.08)).clamp(0.35, 3.0);
         }
     }
 }
@@ -693,8 +696,17 @@ fn scroll_control_panel(
     let Ok(mut scroll) = panels.get_single_mut() else {
         return;
     };
+    let scale_factor = window.scale_factor();
     for event in wheel_events {
-        scroll.offset_y = (scroll.offset_y - event.y * 32.0).max(0.0);
+        let delta_pixels = wheel_delta_lines(event, scale_factor) * 32.0;
+        scroll.offset_y = (scroll.offset_y - delta_pixels).max(0.0);
+    }
+}
+
+fn wheel_delta_lines(event: MouseWheel, scale_factor: f32) -> f32 {
+    match event.unit {
+        MouseScrollUnit::Line => event.y,
+        MouseScrollUnit::Pixel => event.y / scale_factor / 32.0,
     }
 }
 

@@ -50,11 +50,11 @@ fn input_app(cursor: Vec2) -> (App, Entity) {
     (app, window_entity)
 }
 
-fn send_wheel(app: &mut App, window: Entity, y: f32) {
+fn send_wheel(app: &mut App, window: Entity, unit: MouseScrollUnit, y: f32) {
     app.world_mut()
         .resource_mut::<Events<MouseWheel>>()
         .send(MouseWheel {
-            unit: MouseScrollUnit::Line,
+            unit,
             x: 0.0,
             y,
             window,
@@ -103,7 +103,7 @@ fn camera_framing_keeps_all_rendered_sims_on_screen_and_out_of_panel() {
 #[test]
 fn wheel_events_are_not_replayed_after_pointer_crosses_panel_boundary() {
     let (mut app, window) = input_app(Vec2::new(1100.0, 100.0));
-    send_wheel(&mut app, window, -1.0);
+    send_wheel(&mut app, window, MouseScrollUnit::Line, -1.0);
     app.world_mut().run_schedule(Update);
     let mut panel_query = app
         .world_mut()
@@ -114,7 +114,7 @@ fn wheel_events_are_not_replayed_after_pointer_crosses_panel_boundary() {
         .get_mut::<Window>(window)
         .unwrap()
         .set_cursor_position(Some(Vec2::new(200.0, 100.0)));
-    send_wheel(&mut app, window, 1.0);
+    send_wheel(&mut app, window, MouseScrollUnit::Line, 1.0);
     app.world_mut().run_schedule(Update);
 
     let mut camera_query = app
@@ -127,18 +127,55 @@ fn wheel_events_are_not_replayed_after_pointer_crosses_panel_boundary() {
 #[test]
 fn scene_wheel_events_are_not_replayed_as_panel_scroll() {
     let (mut app, window) = input_app(Vec2::new(200.0, 100.0));
-    send_wheel(&mut app, window, -1.0);
+    send_wheel(&mut app, window, MouseScrollUnit::Line, -1.0);
     app.world_mut().run_schedule(Update);
 
     app.world_mut()
         .get_mut::<Window>(window)
         .unwrap()
         .set_cursor_position(Some(Vec2::new(1100.0, 100.0)));
-    send_wheel(&mut app, window, -1.0);
+    send_wheel(&mut app, window, MouseScrollUnit::Line, -1.0);
     app.world_mut().run_schedule(Update);
 
     let mut panel_query = app
         .world_mut()
         .query_filtered::<&ScrollPosition, With<ControlPanel>>();
     assert_eq!(panel_query.single(app.world()).offset_y, 32.0);
+}
+
+#[test]
+fn pixel_wheel_scroll_is_normalized_to_logical_panel_pixels() {
+    let (mut app, window) = input_app(Vec2::new(1100.0, 100.0));
+    app.world_mut()
+        .get_mut::<Window>(window)
+        .unwrap()
+        .resolution
+        .set_scale_factor_override(Some(2.0));
+
+    send_wheel(&mut app, window, MouseScrollUnit::Pixel, -64.0);
+    app.world_mut().run_schedule(Update);
+
+    let mut panel_query = app
+        .world_mut()
+        .query_filtered::<&ScrollPosition, With<ControlPanel>>();
+    assert_eq!(panel_query.single(app.world()).offset_y, 32.0);
+}
+
+#[test]
+fn pixel_wheel_zoom_is_normalized_by_window_scale_factor() {
+    let (mut app, window) = input_app(Vec2::new(200.0, 100.0));
+    app.world_mut()
+        .get_mut::<Window>(window)
+        .unwrap()
+        .resolution
+        .set_scale_factor_override(Some(2.0));
+
+    send_wheel(&mut app, window, MouseScrollUnit::Pixel, 64.0);
+    app.world_mut().run_schedule(Update);
+
+    let mut camera_query = app
+        .world_mut()
+        .query_filtered::<&OrthographicProjection, With<Camera2d>>();
+    let camera_scale = camera_query.single(app.world()).scale;
+    assert!((camera_scale - 0.92).abs() < f32::EPSILON);
 }
