@@ -9,12 +9,12 @@ use replatform_persistence::{decode, encode, restore, snapshot};
 use replatform_simulation::{
     advance_action_queues, advance_autonomous_career_system, advance_lifecycle,
     advance_work_system, apply_social_interaction, open_account, register_birth,
-    register_work_definition, register_work_income, validate_economy_state, validate_households,
-    validate_lifecycle_state, validate_work_state, ActionId, ActionStatus, AutonomousCareerConfig,
-    CareerId, GameTime, InteractionId, LifeStage, Money, Motive, Scheduler, SimId,
-    SimulationContext, SimulationPhase, SimulationTrace, SocialContext, SocialInteractionKind,
-    SocialInteractionRequest, Tick, WorkDefinition, WorkStatus, WorkUnitId, WorldState,
-    TICKS_PER_DAY,
+    register_work_definition, register_work_income, set_sim_position, validate_economy_state,
+    validate_households, validate_lifecycle_state, validate_work_state, ActionId, ActionStatus,
+    AutonomousCareerConfig, CareerId, GameTime, InteractionId, LifeStage, Money, Motive, Scheduler,
+    SimId, SimulationContext, SimulationPhase, SimulationTrace, SocialContext,
+    SocialInteractionKind, SocialInteractionRequest, Tick, WorkDefinition, WorkStatus, WorkUnitId,
+    WorldState, TICKS_PER_DAY,
 };
 use replatform_world::{
     CellId, DistrictLayout, MacroLink, MacroLinkId, ObjectId, PortalId, RegionId, StreamingState,
@@ -773,6 +773,7 @@ fn run_to(state: &mut DayState, target_tick: u64) -> Result<RunCounts, Integrate
                 )?;
             }
         }
+        let lots_before_daily_step = state.context.sim_lots.clone();
         let report = crate::advance_daily_step_with_scheduler(
             &scheduler,
             &mut state.world,
@@ -783,6 +784,24 @@ fn run_to(state: &mut DayState, target_tick: u64) -> Result<RunCounts, Integrate
             &mut state.interactions,
             &mut state.trace,
         );
+        for (&sim_id, &lot_id) in &state.context.sim_lots {
+            if lots_before_daily_step.get(&sim_id) == Some(&lot_id) {
+                continue;
+            }
+            let cell = state
+                .district
+                .lot_cells
+                .get(&lot_id)
+                .and_then(|cells| cells.iter().min().copied())
+                .ok_or(IntegratedAlphaDayError::Validation(
+                    "arrived lot has no canonical cell",
+                ))?;
+            if !set_sim_position(&mut state.world, sim_id, cell) {
+                return Err(IntegratedAlphaDayError::Validation(
+                    "arrived Sim is missing from world",
+                ));
+            }
+        }
         update_action_progress(state);
         counts.decisions = counts.decisions.saturating_add(u64::from(report.decisions));
         counts.daily_failures = counts

@@ -5,8 +5,8 @@ use replatform_navigation::{
     ReservationTable,
 };
 use replatform_simulation::{
-    enqueue_actions, recover_interrupted_action, set_sim_position, Scheduler, SimId,
-    SimulationContext, SimulationPhase, SimulationTrace, WorldState,
+    enqueue_actions, recover_interrupted_action, Scheduler, SimId, SimulationContext,
+    SimulationPhase, SimulationTrace, WorldState,
 };
 use replatform_world::{DistrictLayout, StreamingState};
 use std::collections::BTreeMap;
@@ -134,17 +134,8 @@ pub fn advance_daily_step(
                     context,
                 ) {
                     Ok(mut movement) => {
-                        if let Some(arrived_lot) = movement.advance(context, world.time.tick.0) {
-                            let target_cell = district
-                                .lot_cells
-                                .get(&arrived_lot)
-                                .and_then(|cells| cells.iter().min().copied());
-                            if target_cell.is_some_and(|cell| set_sim_position(world, sim_id, cell))
-                            {
-                                report.home_steps = report.home_steps.saturating_add(1);
-                            } else {
-                                report.record_failure(DailyFailureKind::ReturnHomeMovement);
-                            }
+                        if movement.advance(context, world.time.tick.0).is_some() {
+                            report.home_steps = report.home_steps.saturating_add(1);
                         }
                     }
                     Err(failure) => {
