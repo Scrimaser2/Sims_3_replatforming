@@ -36,6 +36,53 @@ fn durable_store_reports_explicit_platform_and_writer_support_profile() {
 }
 
 #[test]
+fn durable_store_keeps_incompatible_simulation_version_distinct_from_invalid_payload() {
+    let root = temp_root();
+    let store = DurableSaveStore::new(&root).expect("store should initialize");
+    let (world, context) = fixture();
+    store
+        .save("typed_errors", snapshot(&world, &context, None, None))
+        .expect("valid save should commit");
+
+    let current_path = root.join("typed_errors").join("current.save");
+    let valid_bytes = fs::read(&current_path).expect("current save should be readable");
+    let mut incompatible: SaveEnvelope = serde_json::from_slice(&valid_bytes).unwrap();
+    incompatible.simulation_version = "incompatible".to_owned();
+    fs::write(
+        &current_path,
+        serde_json::to_vec(&incompatible).expect("incompatible envelope should serialize"),
+    )
+    .expect("incompatible envelope should be written");
+
+    assert!(matches!(
+        store.load("typed_errors"),
+        Err(StorageError::NoValidGeneration {
+            current: CandidateFailure::Save(SaveError::IncompatibleSimulationVersion),
+            previous: CandidateFailure::Missing,
+        })
+    ));
+
+    let mut invalid: SaveEnvelope = serde_json::from_slice(&valid_bytes).unwrap();
+    invalid.payload.context.version = "incompatible".to_owned();
+    invalid.checksum = checksum(&serde_json::to_vec(&invalid.payload).unwrap());
+    fs::write(
+        &current_path,
+        serde_json::to_vec(&invalid).expect("invalid payload envelope should serialize"),
+    )
+    .expect("invalid payload envelope should be written");
+
+    assert!(matches!(
+        store.load("typed_errors"),
+        Err(StorageError::NoValidGeneration {
+            current: CandidateFailure::Save(SaveError::InvalidPayload(message)),
+            previous: CandidateFailure::Missing,
+        }) if message.contains("context version")
+    ));
+
+    fs::remove_dir_all(root).expect("test root should be removable");
+}
+
+#[test]
 fn durable_store_roundtrip_rotates_current_and_previous_generations() {
     let root = temp_root();
     let store = DurableSaveStore::new(&root).expect("store should initialize");

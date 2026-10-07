@@ -62,6 +62,9 @@ fn validate_replay_fixture(fixture: &ReplayFixture) -> Result<(), ReplayFixtureE
     })
     .map_err(|error| match error {
         SaveError::InvalidPayload(message) => ReplayFixtureError::InvalidPayload(message),
+        SaveError::IncompatibleSimulationVersion => {
+            ReplayFixtureError::IncompatibleSimulationVersion
+        }
         other => ReplayFixtureError::InvalidPayload(format!("save validation failed: {other:?}")),
     })
 }
@@ -70,6 +73,7 @@ fn validate_replay_fixture(fixture: &ReplayFixture) -> Result<(), ReplayFixtureE
 pub enum SaveError {
     InvalidEncoding(String),
     UnsupportedVersion(u64),
+    IncompatibleSimulationVersion,
     MigrationFailed(String),
     PartialRestoreRequiresFullState,
     IntegrityFailure,
@@ -115,9 +119,7 @@ pub fn decode(bytes: &[u8]) -> Result<SavePayload, SaveError> {
         )));
     }
     if envelope.simulation_version != SIMULATION_VERSION {
-        return Err(SaveError::InvalidPayload(
-            "simulation version is incompatible".to_owned(),
-        ));
+        return Err(SaveError::IncompatibleSimulationVersion);
     }
     let payload_bytes = serde_json::to_vec(&envelope.payload)
         .map_err(|error| SaveError::InvalidEncoding(error.to_string()))?;

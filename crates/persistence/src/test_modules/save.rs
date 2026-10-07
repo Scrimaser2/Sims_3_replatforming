@@ -501,6 +501,27 @@ fn checksum_and_schema_rejections_happen_before_restore() {
 }
 
 #[test]
+fn decode_distinguishes_incompatible_simulation_version_from_invalid_payload() {
+    let (world, context) = fixture();
+    let encoded = encode(snapshot(&world, &context, None, None)).unwrap();
+
+    let mut incompatible: SaveEnvelope = serde_json::from_slice(&encoded).unwrap();
+    incompatible.simulation_version = "incompatible".to_owned();
+    assert!(matches!(
+        decode(&serde_json::to_vec(&incompatible).unwrap()),
+        Err(SaveError::IncompatibleSimulationVersion)
+    ));
+
+    let mut invalid: SaveEnvelope = serde_json::from_slice(&encoded).unwrap();
+    invalid.payload.context.version = "incompatible".to_owned();
+    invalid.checksum = checksum(&serde_json::to_vec(&invalid.payload).unwrap());
+    assert!(matches!(
+        decode(&serde_json::to_vec(&invalid).unwrap()),
+        Err(SaveError::InvalidPayload(message)) if message.contains("context version")
+    ));
+}
+
+#[test]
 fn legacy_save_without_autonomous_policy_fields_keeps_checksum_compatibility() {
     let (world, context) = fixture();
     let encoded = encode(snapshot(&world, &context, None, None)).unwrap();
