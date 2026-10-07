@@ -230,11 +230,51 @@ struct PresentationObject(ObjectId);
 #[derive(Component)]
 struct SimDetails;
 
+type SimDetailsTextQuery<'world, 'state> = Query<
+    'world,
+    'state,
+    &'static mut Text,
+    (
+        With<SimDetails>,
+        Without<ClockLabel>,
+        Without<NavigationLabel>,
+    ),
+>;
+
 #[derive(Component)]
 struct ClockLabel;
 
+type ClockLabelTextQuery<'world, 'state> = Query<
+    'world,
+    'state,
+    &'static mut Text,
+    (
+        With<ClockLabel>,
+        Without<SimDetails>,
+        Without<NavigationLabel>,
+    ),
+>;
+
 #[derive(Component)]
 struct NavigationLabel;
+
+type NavigationLabelTextQuery<'world, 'state> = Query<
+    'world,
+    'state,
+    &'static mut Text,
+    (
+        With<NavigationLabel>,
+        Without<SimDetails>,
+        Without<ClockLabel>,
+    ),
+>;
+
+type UiCommandButtonQuery<'world, 'state> = Query<
+    'world,
+    'state,
+    (&'static Interaction, &'static UiCommand),
+    (Changed<Interaction>, With<Button>),
+>;
 
 #[derive(Component)]
 struct ControlPanel;
@@ -473,7 +513,7 @@ fn handle_keyboard_controls(
 }
 
 fn handle_ui_commands(
-    mut buttons: Query<(&Interaction, &UiCommand), (Changed<Interaction>, With<Button>)>,
+    mut buttons: UiCommandButtonQuery<'_, '_>,
     mut pending: ResMut<PendingCommands>,
 ) {
     for (interaction, command) in &mut buttons {
@@ -557,30 +597,9 @@ fn refresh_hud(
     simulation: Res<PresentationSimulation>,
     selected: Res<SelectedSim>,
     clock: Res<PresentationClock>,
-    mut details: Query<
-        &mut Text,
-        (
-            With<SimDetails>,
-            Without<ClockLabel>,
-            Without<NavigationLabel>,
-        ),
-    >,
-    mut labels: Query<
-        &mut Text,
-        (
-            With<ClockLabel>,
-            Without<SimDetails>,
-            Without<NavigationLabel>,
-        ),
-    >,
-    mut navigation_labels: Query<
-        &mut Text,
-        (
-            With<NavigationLabel>,
-            Without<SimDetails>,
-            Without<ClockLabel>,
-        ),
-    >,
+    mut details: SimDetailsTextQuery<'_, '_>,
+    mut labels: ClockLabelTextQuery<'_, '_>,
+    mut navigation_labels: NavigationLabelTextQuery<'_, '_>,
 ) {
     let sim = current.sims.iter().find(|sim| Some(sim.id) == selected.0);
     let navigation =
