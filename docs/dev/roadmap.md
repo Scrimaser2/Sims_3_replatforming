@@ -1,6 +1,6 @@
 # Roadmap
 
-Current Focus: TASK-080 closed after the full `spec → impl → test → review → quality → docs → done` workflow on candidate `9eabc347e976cb1cbecfb711f9f6e75a1d6fd994`. The bounded opt-in aging and household continuation is verified; malformed-snapshot lifecycle stage/time coherence, durable cross-process report identity, GUI/player flow, production runtime and production-scale behavior remain unverified or residual. TASK-079 remains closed on commit `9b295f60c9ba589a7181442ff40885b4a3b39043`.
+Current Focus: TASK-081 closed on 2026-10-07 after the full `spec → impl → test → review → quality → docs → done` workflow for final candidate `1c923923fd5a7db6982b67e2d7e5ce153b6b4f80`. Implementation, tests, cross-critiqued review, quality evidence and residuals are recorded in TASK-081 and Project Map. GUI, production runtime/deployment and legacy v0 error specificity remain residual. TASK-082 remains pending its own explicit `spec` transition.
 
 TASK-001 завершил `spec`; TASK-002 закрыт; TASK-003 прошёл review и quality; TASK-005 закрыт; TASK-006 закрыт.
 
@@ -402,7 +402,7 @@ TASK-058 closed: full `spec -> impl -> test -> review -> quality -> docs -> done
 | [TASK-078](tasks/TASK-078.md) | Household and Multi-Lot Routine | in_progress | test / completed | TASK-075..077 |
 | [TASK-079](tasks/TASK-079.md) | Social Interaction and Event Chain | done | done / completed | TASK-076, TASK-078 |
 | [TASK-080](tasks/TASK-080.md) | Aging and Everyday Story Continuation | done | done / completed | TASK-079 |
-| [TASK-081](tasks/TASK-081.md) | Playable Save, Load and Replay Boundary | pending | spec / ready | TASK-078..080 |
+| [TASK-081](tasks/TASK-081.md) | Playable Save, Load and Replay Boundary | done | done / completed | TASK-078..080 |
 | [TASK-082](tasks/TASK-082.md) | Playable GUI Controls and Sim Inspection | pending | spec / ready | TASK-075..081 |
 | [TASK-083](tasks/TASK-083.md) | Integrated 10-Sim Alpha Day | pending | spec / ready | TASK-075..082 |
 | [TASK-084](tasks/TASK-084.md) | 100-Sim / 1-Year Engineering Gate | pending | spec / ready | TASK-083 |
