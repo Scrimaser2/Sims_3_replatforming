@@ -1,6 +1,6 @@
 # Roadmap
 
-Current Focus: TASK-083 completed on candidate 8b12fe2e through the full gated workflow; local fixture acceptance and workspace quality passed. GUI, deployment, production runtime/scale/performance remain unverified.
+Current Focus: TASK-084 `test` completed; focused tests 14/14, workspace tests/doc-tests passed, and opt-in 100-Sim/365-day semantic fast-forward `--assert` smoke passed. Awaiting explicit `review` approval.
 
 TASK-001 завершил `spec`; TASK-002 закрыт; TASK-003 прошёл review и quality; TASK-005 закрыт; TASK-006 закрыт.
 
@@ -405,7 +405,7 @@ TASK-058 closed: full `spec -> impl -> test -> review -> quality -> docs -> done
 | [TASK-081](tasks/TASK-081.md) | Playable Save, Load and Replay Boundary | done | done / completed | TASK-078..080 |
 | [TASK-082](tasks/TASK-082.md) | Playable GUI Controls and Sim Inspection | done | done / completed | TASK-075..081 |
 | [TASK-083](tasks/TASK-083.md) | Integrated 10-Sim Alpha Day | done | done / completed | TASK-075..082 |
-| [TASK-084](tasks/TASK-084.md) | 100-Sim / 1-Year Engineering Gate | pending | spec / ready | TASK-083 |
+| [TASK-084](tasks/TASK-084.md) | 100-Sim / 1-Year Engineering Gate | in_progress | test / completed | TASK-083 |
 | [TASK-085](tasks/TASK-085.md) | MVP Alpha Packaging and Release Gate | pending | spec / ready | TASK-082..084 |
 
 - TASK-078 repeat `test` round 2 завершён: navigation 26/26, persistence household 10/10, app integration 4/4 (transient retry, typed exhaustion, interruption cleanup), opt-in headless round trip and resource cleanup passed; fmt/diff checks pass. Workspace-wide, GUI and production behavior remain unverified. Awaiting explicit `review`.

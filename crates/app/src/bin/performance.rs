@@ -7,6 +7,9 @@ use replatform_simulation::{
 };
 use std::time::Instant;
 
+#[path = "performance/task_084_gate.rs"]
+mod task_084_gate;
+
 const SCENARIO_VERSION: u8 = 6;
 const DEFAULT_ACTIVE: u64 = 16;
 const DEFAULT_NEAR_BACKGROUND: u64 = 16;
@@ -324,6 +327,15 @@ fn scenario(
 }
 
 fn main() {
+    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    match task_084_gate::run_if_requested(&arguments) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => {
+            eprintln!("TASK-084 configuration or gate failed: {error}");
+            std::process::exit(1);
+        }
+    }
     let config = match parse_config() {
         Ok(config) => config,
         Err(error) => {
