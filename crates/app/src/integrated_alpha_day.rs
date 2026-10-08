@@ -851,7 +851,7 @@ fn run_to(state: &mut DayState, target_tick: u64) -> Result<RunCounts, Integrate
                 tick: transaction.tick,
                 kind: IntegratedAlphaDayEventKind::IncomeSettled,
                 subject: transaction.id.0,
-                value: transaction.amount.0 as u64,
+                value: transaction.amount.0,
             })
             .collect::<Vec<_>>();
         for event in settlement_events {

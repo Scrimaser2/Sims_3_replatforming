@@ -5,8 +5,10 @@ use crate::{
 
 #[test]
 fn integrated_alpha_day_rejects_unsupported_or_out_of_range_manifests() {
-    let mut manifest = IntegratedAlphaDayManifest::default();
-    manifest.schema_version = INTEGRATED_ALPHA_DAY_SCHEMA_VERSION + 1;
+    let manifest = IntegratedAlphaDayManifest {
+        schema_version: INTEGRATED_ALPHA_DAY_SCHEMA_VERSION + 1,
+        ..IntegratedAlphaDayManifest::default()
+    };
     assert_eq!(
         run_integrated_alpha_day(manifest),
         Err(IntegratedAlphaDayError::InvalidManifest)
