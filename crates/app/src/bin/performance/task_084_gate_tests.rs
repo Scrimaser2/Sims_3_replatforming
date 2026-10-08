@@ -2,13 +2,13 @@ use super::*;
 
 #[test]
 fn manifest_locks_population_horizon_workload_and_measurement_limits() {
-    assert_eq!(TASK_084_VERSION, 2);
+    assert_eq!(TASK_084_VERSION, 3);
     assert_eq!(TASK_084_ACTIVE + TASK_084_NEAR + TASK_084_BACKGROUND, 100);
     assert_eq!(TASK_084_DAYS, 365);
 
     let manifest = task_084_manifest_line(42);
     for field in [
-        "profile=100-sim-year-fast-forward-v2",
+        "profile=100-sim-year-fast-forward-v3",
         "seed=42",
         "sims=100",
         "active=16",
@@ -21,7 +21,10 @@ fn manifest_locks_population_horizon_workload_and_measurement_limits() {
         "peak_memory=unavailable",
         "full_fixed_tick_execution=unsupported",
         "runtime_production=unverified",
-        "active_work_growth=unsupported_no_runtime_historical_catalog",
+        "growth_boundary=compacted_persistence_v1",
+        "historical_summary_counts=0,1000000",
+        "min_activity_entity_lookups=32 unit=entity_lookups",
+        "min_trace_events_emitted=100 unit=events",
     ] {
         assert!(manifest.contains(field), "manifest missing {field}");
     }
@@ -51,17 +54,35 @@ fn task_084_cli_accepts_seed_and_assert_only_for_opt_in_profile() {
 
 #[test]
 fn task_084_assertion_gate_rejects_each_failed_acceptance_dimension() {
-    assert!(task_084_gate_passes(true, true, true, 0));
+    assert!(task_084_gate_passes(true, true, true, true, 0));
     for failed in [
-        (false, true, true, 0),
-        (true, false, true, 0),
-        (true, true, false, 0),
-        (true, true, true, 1),
+        (false, true, true, true, 0),
+        (true, false, true, true, 0),
+        (true, true, false, true, 0),
+        (true, true, true, false, 0),
+        (true, true, true, true, 1),
     ] {
         assert!(!task_084_gate_passes(
-            failed.0, failed.1, failed.2, failed.3
+            failed.0, failed.1, failed.2, failed.3, failed.4
         ));
     }
+}
+
+#[test]
+fn manifest_threshold_values_are_the_values_used_by_profile_predicate() {
+    assert_eq!(
+        TASK_084_MIN_ACTIVITY_LOOKUPS,
+        TASK_084_ACTIVE + TASK_084_NEAR
+    );
+    assert_eq!(TASK_084_MIN_TRACE_EVENTS, TASK_084_SIMS);
+    let mut counters = WorkCounters::default();
+    assert!(!task_084_resource_thresholds_met(&counters));
+    counters.activity_entity_lookups = TASK_084_MIN_ACTIVITY_LOOKUPS;
+    assert!(!task_084_resource_thresholds_met(&counters));
+    counters.trace_events_emitted = TASK_084_MIN_TRACE_EVENTS;
+    assert!(task_084_resource_thresholds_met(&counters));
+    counters.trace_events_emitted -= 1;
+    assert!(!task_084_resource_thresholds_met(&counters));
 }
 
 #[test]

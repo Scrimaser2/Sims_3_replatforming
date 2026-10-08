@@ -1,4 +1,7 @@
-use replatform_persistence::{decode, encode, restore, snapshot};
+use replatform_persistence::{
+    compact, decode, decode_compacted, encode, encode_compacted, materialize_compacted, restore,
+    snapshot, CompactionPolicy, HistoricalSummary, SavePayload,
+};
 use replatform_simulation::WorldState;
 use replatform_simulation::{
     advance_activity_system, advance_autonomous_career_system, advance_autonomous_policy_system,
@@ -10,7 +13,7 @@ use replatform_simulation::{
 };
 use std::time::Instant;
 
-const TASK_084_VERSION: u8 = 2;
+const TASK_084_VERSION: u8 = 3;
 const DEFAULT_SEED: u64 = 42;
 const TASK_084_SIMS: u64 = 100;
 const TASK_084_DAYS: u64 = 365;
@@ -18,7 +21,11 @@ const TASK_084_CHECKPOINT_DAY: u64 = TASK_084_DAYS / 2;
 const TASK_084_ACTIVE: u64 = 16;
 const TASK_084_NEAR: u64 = 16;
 const TASK_084_BACKGROUND: u64 = TASK_084_SIMS - TASK_084_ACTIVE - TASK_084_NEAR;
-const TASK_084_PROFILE: &str = "100-sim-year-fast-forward-v2";
+const TASK_084_PROFILE: &str = "100-sim-year-fast-forward-v3";
+const TASK_084_HISTORY_BASELINE: usize = 0;
+const TASK_084_HISTORY_EXPANDED: usize = 1_000_000;
+const TASK_084_MIN_ACTIVITY_LOOKUPS: u64 = TASK_084_ACTIVE + TASK_084_NEAR;
+const TASK_084_MIN_TRACE_EVENTS: u64 = TASK_084_SIMS;
 const TASK_084_SYSTEMS: &str = "autonomous_policy,autonomous_career,activity,work,population";
 const TASK_084_MEASUREMENT_MODE: &str = "host_wall_clock_semantic_daily_fast_forward";
 
@@ -40,6 +47,16 @@ struct Task084Result {
     work_terminal: usize,
     work_effects: usize,
     elapsed_micros: u128,
+}
+
+#[derive(Clone, Debug)]
+struct Task084GrowthResult {
+    retained_summaries: usize,
+    materialized_sim_ids: Vec<SimId>,
+    counters: WorkCounters,
+    compacted_bytes: usize,
+    elapsed_micros: u128,
+    invariant_violations: u64,
 }
 
 fn task_084_semantic_results_equal(first: &Task084Result, second: &Task084Result) -> bool {
@@ -209,9 +226,109 @@ fn task_084_continuation(seed: u64, started: Instant) -> Result<Task084Result, S
     task_084_finish(run, checkpoint_bytes.len(), started.elapsed().as_micros())
 }
 
+fn task_084_growth_branch(
+    source: &SavePayload,
+    expected_sim_ids: &[SimId],
+    summary_count: usize,
+) -> Result<Task084GrowthResult, String> {
+    let started = Instant::now();
+    let household = source
+        .world
+        .sims
+        .first()
+        .map(|sim| sim.household)
+        .ok_or_else(|| "growth source has no active Sims".to_owned())?;
+    let first_summary_id = expected_sim_ids
+        .last()
+        .map(|id| id.0.saturating_add(1))
+        .ok_or_else(|| "growth source has no expected Sim IDs".to_owned())?;
+    let historical = (0..summary_count)
+        .map(|index| HistoricalSummary {
+            sim_id: SimId(first_summary_id.saturating_add(index as u64)),
+            household,
+            activity: ActivityLevel::Historical,
+            last_tick: source.world.time.tick,
+        })
+        .collect();
+    let compacted = compact(source, historical, Vec::new(), CompactionPolicy::default())
+        .map_err(|error| format!("growth compaction failed: {error:?}"))?;
+    if compacted.historical.len() != summary_count {
+        return Err(format!(
+            "growth compaction retained {} summaries, expected {summary_count}",
+            compacted.historical.len()
+        ));
+    }
+    let compacted_bytes = encode_compacted(&compacted)
+        .map_err(|error| format!("growth compacted encoding failed: {error:?}"))?;
+    drop(compacted);
+    let decoded = decode_compacted(&compacted_bytes)
+        .map_err(|error| format!("growth compacted decoding failed: {error:?}"))?;
+    if decoded.historical.len() != summary_count {
+        return Err(format!(
+            "growth decode retained {} summaries, expected {summary_count}",
+            decoded.historical.len()
+        ));
+    }
+    let retained_summaries = decoded.historical.len();
+    let materialized = materialize_compacted(&decoded)
+        .map_err(|error| format!("growth materialization failed: {error:?}"))?;
+    drop(decoded);
+    let compacted_bytes_len = compacted_bytes.len();
+    drop(compacted_bytes);
+    let mut restored =
+        restore(materialized).map_err(|error| format!("growth restore failed: {error:?}"))?;
+    let materialized_sim_ids = restored
+        .world
+        .sims
+        .iter()
+        .map(|sim| sim.id)
+        .collect::<Vec<_>>();
+    if materialized_sim_ids != expected_sim_ids {
+        return Err("growth materialization changed the active Sim identity set".to_owned());
+    }
+
+    // Compaction intentionally omits transient activity queues; rebuild the same fixture queues.
+    let activities = restored
+        .context
+        .activities
+        .iter()
+        .map(|(id, activity)| (*id, activity.clone()))
+        .collect::<Vec<_>>();
+    for (id, activity) in activities {
+        if activity.level == ActivityLevel::Background {
+            if let Some(tick) = activity.next_due_tick {
+                schedule_background_event(&restored.world, &mut restored.context, id, tick);
+            }
+        } else if let Some(tick) = activity.next_due_tick {
+            restored
+                .context
+                .due_activities
+                .entry(tick)
+                .or_default()
+                .insert(id);
+        }
+    }
+    let mut run = Task084Run {
+        world: restored.world,
+        context: restored.context,
+        trace: SimulationTrace::default(),
+    };
+    task_084_advance_days(&mut run, 0, TASK_084_DAYS)?;
+    let counters = run.trace.work_counters().clone();
+    let invariant_violations = u64::from(validate_work_state(&run.world, &run.context).is_err());
+    Ok(Task084GrowthResult {
+        retained_summaries,
+        materialized_sim_ids,
+        counters,
+        compacted_bytes: compacted_bytes_len,
+        elapsed_micros: started.elapsed().as_micros(),
+        invariant_violations,
+    })
+}
+
 fn task_084_manifest_line(seed: u64) -> String {
     format!(
-        "scenario_version={} source_task=TASK-084 profile={} seed={} sims={} active={} near_background={} background={} days={} horizon_ticks={} checkpoint_day={} systems={} measurement_mode={} runtime_production=unverified elapsed_policy=observation_only active_work_growth=unsupported_no_runtime_historical_catalog save_bytes=measured queue_peak=unavailable peak_memory=unavailable full_fixed_tick_execution=unsupported",
+        "scenario_version={} source_task=TASK-084 profile={} seed={} sims={} active={} near_background={} background={} days={} horizon_ticks={} checkpoint_day={} systems={} measurement_mode={} growth_boundary=compacted_persistence_v1 historical_summary_counts={},{} min_activity_entity_lookups={} unit=entity_lookups min_trace_events_emitted={} unit=events runtime_production=unverified elapsed_policy=observation_only save_bytes=measured queue_peak=unavailable peak_memory=unavailable full_fixed_tick_execution=unsupported",
         TASK_084_VERSION,
         TASK_084_PROFILE,
         seed,
@@ -224,6 +341,10 @@ fn task_084_manifest_line(seed: u64) -> String {
         TASK_084_CHECKPOINT_DAY,
         TASK_084_SYSTEMS,
         TASK_084_MEASUREMENT_MODE,
+        TASK_084_HISTORY_BASELINE,
+        TASK_084_HISTORY_EXPANDED,
+        TASK_084_MIN_ACTIVITY_LOOKUPS,
+        TASK_084_MIN_TRACE_EVENTS,
     )
 }
 
@@ -231,9 +352,15 @@ fn task_084_gate_passes(
     profile_valid: bool,
     repeat_equal: bool,
     continuation_equal: bool,
+    growth_equal: bool,
     invariant_violations: u64,
 ) -> bool {
-    profile_valid && repeat_equal && continuation_equal && invariant_violations == 0
+    profile_valid && repeat_equal && continuation_equal && growth_equal && invariant_violations == 0
+}
+
+fn task_084_resource_thresholds_met(counters: &WorkCounters) -> bool {
+    counters.activity_entity_lookups >= TASK_084_MIN_ACTIVITY_LOOKUPS
+        && counters.trace_events_emitted >= TASK_084_MIN_TRACE_EVENTS
 }
 
 fn run_task_084(seed: u64, assert_gate: bool) -> Result<(), String> {
@@ -243,11 +370,36 @@ fn run_task_084(seed: u64, assert_gate: bool) -> Result<(), String> {
     let continued = task_084_continuation(seed, checkpoint_started)?;
     let repeat_started = Instant::now();
     let repeated = task_084_full(seed, repeat_started)?;
+    let source_run = task_084_build(seed)?;
+    let source_payload = snapshot(&source_run.world, &source_run.context, None, None);
+    let expected_sim_ids = source_run
+        .world
+        .sims
+        .iter()
+        .map(|sim| sim.id)
+        .collect::<Vec<_>>();
+    let growth_baseline = task_084_growth_branch(
+        &source_payload,
+        &expected_sim_ids,
+        TASK_084_HISTORY_BASELINE,
+    )?;
+    let growth_expanded = task_084_growth_branch(
+        &source_payload,
+        &expected_sim_ids,
+        TASK_084_HISTORY_EXPANDED,
+    )?;
     let continuation_equal = task_084_semantic_results_equal(&uninterrupted, &continued);
     let repeat_equal = task_084_semantic_results_equal(&uninterrupted, &repeated);
+    let growth_equal = growth_baseline.retained_summaries == TASK_084_HISTORY_BASELINE
+        && growth_expanded.retained_summaries == TASK_084_HISTORY_EXPANDED
+        && growth_baseline.materialized_sim_ids == expected_sim_ids
+        && growth_expanded.materialized_sim_ids == expected_sim_ids
+        && growth_baseline.counters == growth_expanded.counters;
     let invariants = uninterrupted.invariant_violations
         + continued.invariant_violations
-        + repeated.invariant_violations;
+        + repeated.invariant_violations
+        + growth_baseline.invariant_violations
+        + growth_expanded.invariant_violations;
     let expected_tick = TASK_084_DAYS.saturating_mul(TICKS_PER_DAY);
     let profile_valid = uninterrupted.final_sims == TASK_084_SIMS as usize
         && continued.final_sims == TASK_084_SIMS as usize
@@ -255,16 +407,22 @@ fn run_task_084(seed: u64, assert_gate: bool) -> Result<(), String> {
         && uninterrupted.final_tick == expected_tick
         && continued.final_tick == expected_tick
         && repeated.final_tick == expected_tick
-        && uninterrupted.counters.activity_entity_lookups >= TASK_084_ACTIVE + TASK_084_NEAR
-        && uninterrupted.counters.trace_events_emitted >= TASK_084_SIMS;
+        && task_084_resource_thresholds_met(&uninterrupted.counters);
     println!("{}", task_084_manifest_line(seed));
     println!(
-        "profile_valid={} equal_seed_repeat={} checkpoint_continuation_equal={} active_work_growth=unsupported invariant_violations={} uninterrupted_elapsed_micros={} continuation_elapsed_micros={} repeat_elapsed_micros={} checkpoint_save_bytes={} final_save_bytes={} activity_lookups={} trace_events={} action_active_visits={} action_near_visits={} action_background_visits={} historical_visits={} work_schedules={} work_terminal={} work_effects={}",
-        profile_valid, repeat_equal, continuation_equal, invariants,
+        "profile_valid={} equal_seed_repeat={} checkpoint_continuation_equal={} growth_equal={} growth_boundary=compacted_persistence_v1 history_baseline={} history_expanded={} materialized_active_sims_baseline={} materialized_active_sims_expanded={} growth_counters_equal={} growth_baseline_elapsed_micros={} growth_expanded_elapsed_micros={} compacted_bytes_baseline={} compacted_bytes_expanded={} invariant_violations={} uninterrupted_elapsed_micros={} continuation_elapsed_micros={} repeat_elapsed_micros={} checkpoint_save_bytes={} final_save_bytes={} activity_lookups={} activity_lookups_min={} trace_events={} trace_events_min={} action_active_visits={} action_near_visits={} action_background_visits={} historical_visits={} work_schedules={} work_terminal={} work_effects={}",
+        profile_valid, repeat_equal, continuation_equal, growth_equal,
+        growth_baseline.retained_summaries, growth_expanded.retained_summaries,
+        growth_baseline.materialized_sim_ids.len(), growth_expanded.materialized_sim_ids.len(),
+        growth_baseline.counters == growth_expanded.counters,
+        growth_baseline.elapsed_micros, growth_expanded.elapsed_micros,
+        growth_baseline.compacted_bytes, growth_expanded.compacted_bytes, invariants,
         uninterrupted.elapsed_micros, continued.elapsed_micros, repeated.elapsed_micros,
         continued.checkpoint_save_bytes, uninterrupted.final_save.len(),
         uninterrupted.counters.activity_entity_lookups,
+        TASK_084_MIN_ACTIVITY_LOOKUPS,
         uninterrupted.counters.trace_events_emitted,
+        TASK_084_MIN_TRACE_EVENTS,
         uninterrupted.counters.active_entities_visited,
         uninterrupted.counters.near_background_entities_visited,
         uninterrupted.counters.background_entities_visited,
@@ -274,9 +432,15 @@ fn run_task_084(seed: u64, assert_gate: bool) -> Result<(), String> {
         uninterrupted.work_effects,
     );
     if assert_gate
-        && !task_084_gate_passes(profile_valid, repeat_equal, continuation_equal, invariants)
+        && !task_084_gate_passes(
+            profile_valid,
+            repeat_equal,
+            continuation_equal,
+            growth_equal,
+            invariants,
+        )
     {
-        return Err("TASK-084 deterministic/invariant gate failed".to_owned());
+        return Err("TASK-084 profile/determinism/growth/invariant gate failed".to_owned());
     }
     Ok(())
 }
