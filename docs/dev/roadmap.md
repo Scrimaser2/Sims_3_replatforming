@@ -1,6 +1,6 @@
 # Roadmap
 
-Current Focus: TASK-083 test completed. Focused app acceptance passed 2/2 and opt-in headless full-day path is valid with all required owner events, restore/replay equality, and zero failures or transient leaks. Await explicit approval before independent review; prior review evidence is stale after corrective impl.
+Current Focus: TASK-083 completed on candidate 8b12fe2e through the full gated workflow; local fixture acceptance and workspace quality passed. GUI, deployment, production runtime/scale/performance remain unverified.
 
 TASK-001 завершил `spec`; TASK-002 закрыт; TASK-003 прошёл review и quality; TASK-005 закрыт; TASK-006 закрыт.
 
@@ -404,7 +404,7 @@ TASK-058 closed: full `spec -> impl -> test -> review -> quality -> docs -> done
 | [TASK-080](tasks/TASK-080.md) | Aging and Everyday Story Continuation | done | done / completed | TASK-079 |
 | [TASK-081](tasks/TASK-081.md) | Playable Save, Load and Replay Boundary | done | done / completed | TASK-078..080 |
 | [TASK-082](tasks/TASK-082.md) | Playable GUI Controls and Sim Inspection | done | done / completed | TASK-075..081 |
-| [TASK-083](tasks/TASK-083.md) | Integrated 10-Sim Alpha Day | in_progress | test / completed | TASK-075..082 |
+| [TASK-083](tasks/TASK-083.md) | Integrated 10-Sim Alpha Day | done | done / completed | TASK-075..082 |
 | [TASK-084](tasks/TASK-084.md) | 100-Sim / 1-Year Engineering Gate | pending | spec / ready | TASK-083 |
 | [TASK-085](tasks/TASK-085.md) | MVP Alpha Packaging and Release Gate | pending | spec / ready | TASK-082..084 |
 
