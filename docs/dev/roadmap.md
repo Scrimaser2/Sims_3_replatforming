@@ -1,6 +1,6 @@
 # Roadmap
 
-Current Focus: TASK-084 `test` completed; focused tests 14/14, workspace tests/doc-tests passed, and opt-in 100-Sim/365-day semantic fast-forward `--assert` smoke passed. Awaiting explicit `review` approval.
+Current Focus: TASK-084 corrective `test` completed for scenario v2: focused/workspace tests and opt-in `--assert` smoke passed; awaiting explicit `review` transition.
 
 TASK-001 завершил `spec`; TASK-002 закрыт; TASK-003 прошёл review и quality; TASK-005 закрыт; TASK-006 закрыт.
 

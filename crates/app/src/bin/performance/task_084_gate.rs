@@ -10,7 +10,7 @@ use replatform_simulation::{
 };
 use std::time::Instant;
 
-const TASK_084_VERSION: u8 = 1;
+const TASK_084_VERSION: u8 = 2;
 const DEFAULT_SEED: u64 = 42;
 const TASK_084_SIMS: u64 = 100;
 const TASK_084_DAYS: u64 = 365;
@@ -18,7 +18,7 @@ const TASK_084_CHECKPOINT_DAY: u64 = TASK_084_DAYS / 2;
 const TASK_084_ACTIVE: u64 = 16;
 const TASK_084_NEAR: u64 = 16;
 const TASK_084_BACKGROUND: u64 = TASK_084_SIMS - TASK_084_ACTIVE - TASK_084_NEAR;
-const TASK_084_PROFILE: &str = "100-sim-year-fast-forward-v1";
+const TASK_084_PROFILE: &str = "100-sim-year-fast-forward-v2";
 const TASK_084_SYSTEMS: &str = "autonomous_policy,autonomous_career,activity,work,population";
 const TASK_084_MEASUREMENT_MODE: &str = "host_wall_clock_semantic_daily_fast_forward";
 
@@ -40,6 +40,17 @@ struct Task084Result {
     work_terminal: usize,
     work_effects: usize,
     elapsed_micros: u128,
+}
+
+fn task_084_semantic_results_equal(first: &Task084Result, second: &Task084Result) -> bool {
+    first.final_save == second.final_save
+        && first.counters == second.counters
+        && first.invariant_violations == second.invariant_violations
+        && first.final_sims == second.final_sims
+        && first.final_tick == second.final_tick
+        && first.work_schedules == second.work_schedules
+        && first.work_terminal == second.work_terminal
+        && first.work_effects == second.work_effects
 }
 
 fn task_084_scheduler() -> Scheduler {
@@ -200,7 +211,7 @@ fn task_084_continuation(seed: u64, started: Instant) -> Result<Task084Result, S
 
 fn task_084_manifest_line(seed: u64) -> String {
     format!(
-        "scenario_version={} source_task=TASK-084 profile={} seed={} sims={} active={} near_background={} background={} days={} horizon_ticks={} checkpoint_day={} systems={} measurement_mode={} runtime_production=unverified elapsed_policy=observation_only active_work_growth_policy=unchanged_across_synthetic_historical_summary save_bytes=measured queue_peak=unavailable peak_memory=unavailable full_fixed_tick_execution=unsupported",
+        "scenario_version={} source_task=TASK-084 profile={} seed={} sims={} active={} near_background={} background={} days={} horizon_ticks={} checkpoint_day={} systems={} measurement_mode={} runtime_production=unverified elapsed_policy=observation_only active_work_growth=unsupported_no_runtime_historical_catalog save_bytes=measured queue_peak=unavailable peak_memory=unavailable full_fixed_tick_execution=unsupported",
         TASK_084_VERSION,
         TASK_084_PROFILE,
         seed,
@@ -220,10 +231,9 @@ fn task_084_gate_passes(
     profile_valid: bool,
     repeat_equal: bool,
     continuation_equal: bool,
-    growth_equal: bool,
     invariant_violations: u64,
 ) -> bool {
-    profile_valid && repeat_equal && continuation_equal && growth_equal && invariant_violations == 0
+    profile_valid && repeat_equal && continuation_equal && invariant_violations == 0
 }
 
 fn run_task_084(seed: u64, assert_gate: bool) -> Result<(), String> {
@@ -233,30 +243,8 @@ fn run_task_084(seed: u64, assert_gate: bool) -> Result<(), String> {
     let continued = task_084_continuation(seed, checkpoint_started)?;
     let repeat_started = Instant::now();
     let repeated = task_084_full(seed, repeat_started)?;
-    let growth_baseline = super::scenario(
-        TASK_084_ACTIVE,
-        TASK_084_NEAR,
-        TASK_084_BACKGROUND,
-        0,
-        1,
-        seed,
-        super::DEFAULT_SAMPLE_TICKS,
-    );
-    let growth_historical = super::scenario(
-        TASK_084_ACTIVE,
-        TASK_084_NEAR,
-        TASK_084_BACKGROUND,
-        1_000_000,
-        1,
-        seed,
-        super::DEFAULT_SAMPLE_TICKS,
-    );
-    let growth_equal = growth_baseline.counters == growth_historical.counters
-        && growth_baseline.active_entities_visited == growth_historical.active_entities_visited
-        && growth_baseline.invariant_violations == 0
-        && growth_historical.invariant_violations == 0;
-    let continuation_equal = uninterrupted.final_save == continued.final_save;
-    let repeat_equal = uninterrupted.final_save == repeated.final_save;
+    let continuation_equal = task_084_semantic_results_equal(&uninterrupted, &continued);
+    let repeat_equal = task_084_semantic_results_equal(&uninterrupted, &repeated);
     let invariants = uninterrupted.invariant_violations
         + continued.invariant_violations
         + repeated.invariant_violations;
@@ -271,8 +259,8 @@ fn run_task_084(seed: u64, assert_gate: bool) -> Result<(), String> {
         && uninterrupted.counters.trace_events_emitted >= TASK_084_SIMS;
     println!("{}", task_084_manifest_line(seed));
     println!(
-        "profile_valid={} equal_seed_repeat={} checkpoint_continuation_equal={} synthetic_historical_growth_equal={} invariant_violations={} uninterrupted_elapsed_micros={} continuation_elapsed_micros={} repeat_elapsed_micros={} checkpoint_save_bytes={} final_save_bytes={} activity_lookups={} trace_events={} action_active_visits={} action_near_visits={} action_background_visits={} historical_visits={} growth_baseline_action_active_visits={} growth_historical_action_active_visits={} work_schedules={} work_terminal={} work_effects={}",
-        profile_valid, repeat_equal, continuation_equal, growth_equal, invariants,
+        "profile_valid={} equal_seed_repeat={} checkpoint_continuation_equal={} active_work_growth=unsupported invariant_violations={} uninterrupted_elapsed_micros={} continuation_elapsed_micros={} repeat_elapsed_micros={} checkpoint_save_bytes={} final_save_bytes={} activity_lookups={} trace_events={} action_active_visits={} action_near_visits={} action_background_visits={} historical_visits={} work_schedules={} work_terminal={} work_effects={}",
+        profile_valid, repeat_equal, continuation_equal, invariants,
         uninterrupted.elapsed_micros, continued.elapsed_micros, repeated.elapsed_micros,
         continued.checkpoint_save_bytes, uninterrupted.final_save.len(),
         uninterrupted.counters.activity_entity_lookups,
@@ -281,20 +269,12 @@ fn run_task_084(seed: u64, assert_gate: bool) -> Result<(), String> {
         uninterrupted.counters.near_background_entities_visited,
         uninterrupted.counters.background_entities_visited,
         uninterrupted.counters.historical_entities_visited,
-        growth_baseline.active_entities_visited,
-        growth_historical.active_entities_visited,
         uninterrupted.work_schedules,
         uninterrupted.work_terminal,
         uninterrupted.work_effects,
     );
     if assert_gate
-        && !task_084_gate_passes(
-            profile_valid,
-            repeat_equal,
-            continuation_equal,
-            growth_equal,
-            invariants,
-        )
+        && !task_084_gate_passes(profile_valid, repeat_equal, continuation_equal, invariants)
     {
         return Err("TASK-084 deterministic/invariant gate failed".to_owned());
     }

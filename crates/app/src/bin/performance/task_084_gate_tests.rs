@@ -2,13 +2,13 @@ use super::*;
 
 #[test]
 fn manifest_locks_population_horizon_workload_and_measurement_limits() {
-    assert_eq!(TASK_084_VERSION, 1);
+    assert_eq!(TASK_084_VERSION, 2);
     assert_eq!(TASK_084_ACTIVE + TASK_084_NEAR + TASK_084_BACKGROUND, 100);
     assert_eq!(TASK_084_DAYS, 365);
 
     let manifest = task_084_manifest_line(42);
     for field in [
-        "profile=100-sim-year-fast-forward-v1",
+        "profile=100-sim-year-fast-forward-v2",
         "seed=42",
         "sims=100",
         "active=16",
@@ -21,6 +21,7 @@ fn manifest_locks_population_horizon_workload_and_measurement_limits() {
         "peak_memory=unavailable",
         "full_fixed_tick_execution=unsupported",
         "runtime_production=unverified",
+        "active_work_growth=unsupported_no_runtime_historical_catalog",
     ] {
         assert!(manifest.contains(field), "manifest missing {field}");
     }
@@ -50,50 +51,60 @@ fn task_084_cli_accepts_seed_and_assert_only_for_opt_in_profile() {
 
 #[test]
 fn task_084_assertion_gate_rejects_each_failed_acceptance_dimension() {
-    assert!(task_084_gate_passes(true, true, true, true, 0));
+    assert!(task_084_gate_passes(true, true, true, 0));
     for failed in [
-        (false, true, true, true, 0),
-        (true, false, true, true, 0),
-        (true, true, false, true, 0),
-        (true, true, true, false, 0),
-        (true, true, true, true, 1),
+        (false, true, true, 0),
+        (true, false, true, 0),
+        (true, true, false, 0),
+        (true, true, true, 1),
     ] {
         assert!(!task_084_gate_passes(
-            failed.0, failed.1, failed.2, failed.3, failed.4
+            failed.0, failed.1, failed.2, failed.3
         ));
     }
 }
 
 #[test]
-fn task_084_equal_seed_and_checkpoint_continuation_pass_assert_gate() {
-    run_task_084(42, true).expect("determinism, restore continuation and invariant gate");
+fn task_084_semantic_comparison_rejects_report_only_and_counter_only_changes() {
+    let baseline = Task084Result {
+        final_save: vec![1, 2, 3],
+        checkpoint_save_bytes: 10,
+        counters: WorkCounters::default(),
+        invariant_violations: 0,
+        final_sims: 100,
+        final_tick: 365 * TICKS_PER_DAY,
+        work_schedules: 100,
+        work_terminal: 100,
+        work_effects: 0,
+        elapsed_micros: 100,
+    };
+    let mut report_only_change = baseline.clone();
+    report_only_change.work_effects += 1;
+    assert_eq!(baseline.final_save, report_only_change.final_save);
+    assert!(!task_084_semantic_results_equal(
+        &baseline,
+        &report_only_change
+    ));
+
+    let mut counter_only_change = baseline.clone();
+    counter_only_change.counters.activity_entity_lookups += 1;
+    assert_eq!(baseline.final_save, counter_only_change.final_save);
+    assert!(!task_084_semantic_results_equal(
+        &baseline,
+        &counter_only_change
+    ));
+
+    // Nondeterministic and checkpoint-branch-only measurements are excluded.
+    let mut measurement_only_change = baseline.clone();
+    measurement_only_change.elapsed_micros += 1;
+    measurement_only_change.checkpoint_save_bytes += 1;
+    assert!(task_084_semantic_results_equal(
+        &baseline,
+        &measurement_only_change
+    ));
 }
 
 #[test]
-fn task_084_historical_summary_does_not_increase_active_work() {
-    let baseline = super::super::scenario(
-        TASK_084_ACTIVE,
-        TASK_084_NEAR,
-        TASK_084_BACKGROUND,
-        0,
-        1,
-        DEFAULT_SEED,
-        super::super::DEFAULT_SAMPLE_TICKS,
-    );
-    let expanded = super::super::scenario(
-        TASK_084_ACTIVE,
-        TASK_084_NEAR,
-        TASK_084_BACKGROUND,
-        1_000_000,
-        1,
-        DEFAULT_SEED,
-        super::super::DEFAULT_SAMPLE_TICKS,
-    );
-    assert_eq!(baseline.counters, expanded.counters);
-    assert_eq!(
-        baseline.active_entities_visited,
-        expanded.active_entities_visited
-    );
-    assert_eq!(baseline.invariant_violations, 0);
-    assert_eq!(expanded.invariant_violations, 0);
+fn task_084_equal_seed_and_checkpoint_continuation_pass_assert_gate() {
+    run_task_084(42, true).expect("determinism, restore continuation and invariant gate");
 }
