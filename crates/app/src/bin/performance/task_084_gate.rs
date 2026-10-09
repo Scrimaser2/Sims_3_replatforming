@@ -292,7 +292,7 @@ fn task_084_growth_branch(
         .context
         .activities
         .iter()
-        .map(|(id, activity)| (*id, activity.clone()))
+        .map(|(id, activity)| (*id, *activity))
         .collect::<Vec<_>>();
     for (id, activity) in activities {
         if activity.level == ActivityLevel::Background {
