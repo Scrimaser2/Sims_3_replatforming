@@ -1,6 +1,6 @@
 # Roadmap
 
-Current Focus: TASK-084 corrective `test` completed for scenario v2: focused/workspace tests and opt-in `--assert` smoke passed; awaiting explicit `review` transition.
+Current Focus: TASK-084 fresh `review` completed for candidate `67f78fe5cef23685ff1218b53c5524387c5a0798`: two independent blind `gpt-6-luna high` reviews plus reciprocal critique approved with no findings; targeted Clippy passed. Awaiting explicit transition to `quality` (full workspace verification is still required on this candidate).
 
 TASK-001 завершил `spec`; TASK-002 закрыт; TASK-003 прошёл review и quality; TASK-005 закрыт; TASK-006 закрыт.
 
@@ -405,7 +405,7 @@ TASK-058 closed: full `spec -> impl -> test -> review -> quality -> docs -> done
 | [TASK-081](tasks/TASK-081.md) | Playable Save, Load and Replay Boundary | done | done / completed | TASK-078..080 |
 | [TASK-082](tasks/TASK-082.md) | Playable GUI Controls and Sim Inspection | done | done / completed | TASK-075..081 |
 | [TASK-083](tasks/TASK-083.md) | Integrated 10-Sim Alpha Day | done | done / completed | TASK-075..082 |
-| [TASK-084](tasks/TASK-084.md) | 100-Sim / 1-Year Engineering Gate | in_progress | test / completed | TASK-083 |
+| [TASK-084](tasks/TASK-084.md) | 100-Sim / 1-Year Engineering Gate | in_progress | review / completed | TASK-083 |
 | [TASK-085](tasks/TASK-085.md) | MVP Alpha Packaging and Release Gate | pending | spec / ready | TASK-082..084 |
 
 - TASK-078 repeat `test` round 2 завершён: navigation 26/26, persistence household 10/10, app integration 4/4 (transient retry, typed exhaustion, interruption cleanup), opt-in headless round trip and resource cleanup passed; fmt/diff checks pass. Workspace-wide, GUI and production behavior remain unverified. Awaiting explicit `review`.

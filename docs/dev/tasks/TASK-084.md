@@ -2,7 +2,7 @@
 id: TASK-084
 title: "100-Sim / 1-Year Engineering Gate"
 status: in_progress
-current_step: test
+current_step: review
 step_status: completed
 updated: 2026-10-08
 ---
@@ -31,11 +31,13 @@ TASK-083 — интегрированный 10-Sim alpha-day orchestration и pe
 - Зафиксировать в manifest точный состав 100 Sims и включённые системы/события. Использовать существующие owners и зависимости: app owns orchestration; simulation owns scheduler/domain state; persistence owns snapshot encoding/restore. Не переносить orchestration в `simulation` и не добавлять production-default workload.
 - `--assert` должен проверять корректный профиль/horizon, ноль зарегистрированных invariant violations, equal-seed semantic equality, checkpoint continuation equality и только те resource thresholds, которые заданы в versioned profile и доступны с определённой единицей/методом измерения. Порог должен печататься вместе с измерением; неизвестный/неподдержанный ресурс не может молча проходить как нулевой.
 - Отчёт должен по каждой метрике различать: измерено локально; поддерживается кодом, но не измерено этим запуском; недоступно в среде; production-unverified. Wall-clock результаты — только host-local characterization. Не заявлять SLA, cloud/deployment, concurrency или 500/10k Sims.
-- Performance growth policy должна быть проверяемой: сравнить active-work counters при тех же активных Sims на baseline и при изменении только synthetic historical-summary cardinality; отдельно характеризовать общий годовой 100-Sim workload. Это не доказывает production historical catalog/no-tick boundary.
+- Performance growth policy проверяется через persistence owner boundary: зафиксировать один runtime payload с теми же 100 активными Sims; создать compacted snapshots с 0 и 1,000,000 валидных synthetic persistence `HistoricalSummary`; обе ветки провести через compact → encode/decode → materialize → restore, затем выполнить один и тот же scheduler workload. Подтвердить заявленную summary cardinality, сохранение тех же 100 runtime Sims и равенство полных `WorkCounters`. Это доказывает только local compacted-persistence-to-runtime characterization, не production catalog/no-tick boundary.
 
 # Scope
 
 - TASK-084 versioned 100-Sim/365-day local workload и immutable manifest.
+- Persistence-boundary cardinality experiment over valid historical-summary counts 0 and 1,000,000, replaying the same active workload after materialization.
+- Version 3 manifest and report lock the growth boundary/cardinalities and profile sanity thresholds with units.
 - Deterministic equal-seed repeat и mid-year persistence checkpoint/restore continuation.
 - Небольшой набор существующих subsystem invariant checks, реально применимых к выбранным системам, с typed/reportable failures.
 - Explicit tick-time/host-time policy и threshold metadata для `--assert`; очередь/сохранение/память включать только при наличии обоснованного измерителя и заданного порога.
@@ -45,7 +47,7 @@ TASK-083 — интегрированный 10-Sim alpha-day orchestration и pe
 # Не входит
 
 - Universal hardware SLA, production performance claim, cloud/deployment или concurrency proof.
-- Расширение population claims за ровно 100 Sims; 500/10k/исторические synthetic rows не являются этим acceptance.
+- Расширение runtime population claims за ровно 100 active Sims; 500/10k active Sims остаются вне scope. До 1,000,000 persistence-only historical summary rows разрешены отдельно и не materialize-ятся как active Sims.
 - Замена/миграция persistence schema, изменение production defaults или общий performance/telemetry framework.
 - Утверждения о bounded peak memory, очереди insert/remove, retries, navigation expansion, residency eviction либо save bytes без доступного валидированного измерителя.
 - GUI/устройство и визуальная проверка.
@@ -59,38 +61,41 @@ TASK-083 — интегрированный 10-Sim alpha-day orchestration и pe
 
 # Архитектурная рекомендация
 
-Переиспользовать существующий app-owned harness и persistence snapshot/restore APIs с конкретными типами. Не расширять текущий synthetic performance scenario так, чтобы он выглядел интегрированным gameplay. Если текущий runner не позволяет надёжно строить/сравнивать полный semantic snapshot, разместить узкий runner в `crates/app` и оставить subsystem state owners в их crates. Не добавлять trait/общий framework только для этого единственного сценария.
+Переиспользовать app-owned harness и existing persistence `compact`, `encode_compacted`, `decode_compacted`, `materialize_compacted`, `restore` APIs с конкретными типами. Источником cardinality являются domain persistence summaries в `CompactedSnapshot`, не local report-only struct. Existing materializer validates/retains the compacted artifact but creates active `WorldState.sims` only from `CompactedSim`; historical rows do not become active Sims. App fixture restores transient due/background queues identically after materialize. Оба cardinality branches исполняются последовательно, compacted artifacts освобождаются до следующей ветки; это не создаёт bounded-memory claim. Не передавать persistence summaries непосредственно в simulation и не менять persistence schema, simulation API, production defaults или scheduler phase order.
 
 # Решения и открытые вопросы
 
 - Зафиксировано для этой спецификации: один год означает 365 игровых дней, то есть `365 * TICKS_PER_DAY`, по текущей convention.
 - Зафиксировано: текущий 30-секундный порог для одного case в другом performance profile не наследуется TASK-084 без отдельной измерительной основы.
-- До `impl` требуется выбрать и записать точный workload mix (какие из существующих subsystem систем запускаются у каждого из 100 Sims); это engineering choice исполнителя, ограниченный существующими app orchestration и system owners.
-- TASK-084 v2 фиксирует elapsed как observation-only; `--assert` не содержит host-time cap, так как один локальный smoke не задаёт стабильного эксплуатационного бюджета. Active-work growth по историческому каталогу явно unavailable: существующий harness держит synthetic `HistoricalSummary` только в отчёте и не передаёт его simulation runtime.
+- Locked workload mix: 16 Active / 16 NearBackground / 68 Background; autonomous-policy, autonomous-career, activity, work and population systems.
+- Historical rows use valid distinct Sim IDs outside the 100 active Sim IDs, a household present in the source payload, historical activity, and a last_tick not later than source save time. The same canonical source payload, seed, simulation systems and scheduler targets are used for both cardinalities.
+- The report exposes cardinality endpoints, boundary name, retained row counts, materialized Sim count, paired WorkCounters, and both profile minimum thresholds with units.
+- User-approved scope expansion (2026-10-08): keep growth criterion and route synthetic history through existing persistence `compact`, `encode_compacted`, `decode_compacted`, `materialize_compacted`, and `restore` owner APIs before running the identical active workload. This remains local characterization, not a production catalog claim. Elapsed stays observation-only; no host-time cap is set from a single local smoke.
 - Queue peak, serialized save size и bounded memory остаются unsupported, если в текущей среде и owning APIs нет корректного способа измерить их без изменения production semantics. Отчёт должен перечислить причину.
 
 # Acceptance criteria
 
-1. Зафиксированные scenario version/manifest содержат ровно 100 Sims, 365 дней, seed, workload mix, checkpoint position, включённые системы и threshold policy.
+1. Зафиксированные scenario version/manifest содержат ровно 100 Sims, 365 дней, seed, workload mix, checkpoint position, включённые системы, compacted-persistence growth boundary/cardinality endpoints и все threshold values с единицами.
 2. Runner завершает horizon и checkpoint continuation; equal-seed repeat и uninterrupted-versus-restored final semantic state совпадают.
 3. Applicable invariant checks дают ноль нарушений; ошибка harness или инварианта делает `--assert` ненулевым.
-4. `--assert` проверяет только напечатанные и поддержанные thresholds, включая deterministic/resource criteria; изменение зафиксированного профиля без изменения scenario version отвергается.
-5. Отчёт не маскирует unavailable dimensions и отделяет local characterization от production-unverified claims.
-6. Тесты проверяют профиль/manifest, семантическое равенство, checkpoint continuation, `--assert` failure paths и статус недоступных измерений.
+4. Growth branch starts from the same canonical 100-Sim payload and varies only valid compacted historical-summary cardinality (0 vs 1,000,000); each branch traverses compact/encode/decode/materialize/restore and reports the actual retained row count.
+5. Both materialized runtimes retain the exact same 100 active Sim IDs; transient due/background queues are rebuilt by the same deterministic fixture helper. The same seeded scheduler workload produces equal full `WorkCounters`, otherwise `--assert` fails. This does not claim production catalog or no-tick behavior.
+6. Manifest/report print `growth_boundary=compacted_persistence_v1`, `historical_summary_counts=0,1000000`, `min_activity_entity_lookups=32 unit=entity_lookups`, and `min_trace_events_emitted=100 unit=events` next to measured values; predicate constants are bound to manifest tests. Any profile, boundary, or threshold change requires a scenario version bump.
+7. Report keeps unsupported dimensions explicit and separates local characterization from production-unverified claims. Tests cover the boundary roundtrip, summary cardinalities, runtime population/counter equality, manifest-threshold linkage, deterministic equality, checkpoint continuation, and negative gates.
 
 # Реализация
 
 - Добавлен opt-in запуск `replatform-performance --task-084-local [--seed N] [--assert]`; обычный performance CLI сохраняет прежний путь.
-- Versioned профиль v2 создаёт 100 Sims с mix 16 Active / 16 NearBackground / 68 Background и назначенными work schedules; за 365 дневных semantic fast-forward шагов включены autonomous-policy, autonomous-career, activity, work и population системы.
+- Candidate v2 creates 100 Sims with mix 16 Active / 16 NearBackground / 68 Background and assigned work schedules; 365 semantic daily fast-forward steps include autonomous-policy, autonomous-career, activity, work and population systems. It does not yet implement the persistence-boundary growth branch or manifest thresholds accepted by this reopened spec. The corrective implementation must bump the profile to v3.
 - Режим явно называется `semantic_daily_fast_forward`: каждый дневной шаг использует `Scheduler::advance_to`; это не 31.5M fixed-tick replay и не полноценная player/gameplay simulation. Fixed-tick workload остаётся unsupported для данного профиля.
 - Runner выполняет uninterrupted, equal-seed repeat и mid-year save/decode/restore continuation; проверяет canonical final save и все детерминированные поля report/counters (elapsed и checkpoint-only bytes исключены из cross-run equality).
-- `--assert` проверяет manifest count/horizon, work-state validation, отсутствие historical visits и semantic repeat/continuation equality. Active-work growth напечатан как `unsupported_no_runtime_historical_catalog` и не выдаёт синтетическую fixture-проверку за доказательство. Elapsed time — наблюдение без host-specific порога; save sizes измеряются, queue peak и peak memory отмечаются unavailable.
-- После review `CHANGES REQUESTED` исправлены оба finding: ложный synthetic growth gate удалён и dimension стал явно unsupported; deterministic equality теперь включает report/counters помимо save. Scenario version поднят до 2. Persistence schema, default runtime и tests не менялись на этапе `impl`.
+- Candidate v2 `--assert` checks manifest count/horizon, work-state validation, absence of historical visits and semantic repeat/continuation equality; growth is currently labeled unsupported. The expanded spec replaces that with a persistence-owned compact/materialize experiment and explicit threshold fields. Elapsed remains observation-only; queue peak and peak memory remain unavailable.
+- Corrective v2 fixed report equality but removed the accepted growth predicate without changing acceptance. After review, the user explicitly approved expanding scope to use existing persistence compaction/materialization APIs; v2 implementation/tests/review evidence are stale for this expanded contract. Persistence schema, default runtime, and simulation API remain unchanged in target scope.
 - Проверено на impl: scoped `rustfmt --edition 2021`, `cargo check -p replatform-app --bin replatform-performance` и scoped `git diff --check` прошли. Подробное test evidence зафиксировано ниже.
 
 # Verification plan
 
-- На `test`: focused tests для нового runner/report и полный установленный workspace test workflow согласно repository quality contract; выполнить opt-in сценарий с `--assert` и повторным запуском.
+- На `test`: focused tests for 0/1M summary compact→encode/decode→materialize→restore, exact 100 active Sim identity, transient queue rehydration and equal WorkCounters; manifest threshold-to-predicate linkage; full installed workspace workflow; opt-in v3 `--assert` smoke.
 - Сохранять фактические команды, seed, manifest, измерения, elapsed policy и итоговые counters.
 - На `review`: проверить candidate-bound код/manifest и все claims о детерминизме, checkpoint boundary, росте затрат и ресурсах.
 - На `quality`: использовать repository-defined fmt/check/Clippy/workspace tests и opt-in smoke. Не запускать фиксаторы на грязном дереве до проверки rewrite scope.
@@ -100,10 +105,13 @@ TASK-083 — интегрированный 10-Sim alpha-day orchestration и pe
 
 - В v1 было пять focused tests; в v2 прежняя synthetic historical-summary equality проверка удалена и заменена manifest unsupported-label assertion. Добавлен regression на report-only/counter-only divergence при одинаковом save, а также проверено исключение elapsed/checkpoint-only bytes из semantic equality.
 - Первый workspace test attempt выявил, что Cargo трактовал прямые `.rs`-файлы в `src/bin` как standalone binaries. Modules перемещены под `src/bin/performance/` и подключены через path attribute; повторный focused и workspace runs прошли.
-- v1 evidence above applies to the earlier scenario. Corrective v2 test: `cargo test -p replatform-app --bin replatform-performance` passed 14/14, 0 failed.
+- v1 evidence above applies to the earlier scenario. Corrective v2 test: `cargo test -p replatform-app --bin replatform-performance` passed 14/14, 0 failed; it is historical and stale for v3.
 - `cargo test --workspace`: completed without failures; app library 128/128 (518.43s), performance binary 14/14, simulation 131/131, world 4/4; remaining workspace targets and doc-tests also completed without failures.
 - `cargo run -p replatform-app --bin replatform-performance -- --task-084-local --assert`: exit 0. Manifest: version 2, seed 42, 100 Sims (16/16/68), 365 days / 630720000 ticks, checkpoint day 182, `active_work_growth=unsupported_no_runtime_historical_catalog`. Report: profile/repeat/continuation true, invariant violations 0, activity lookups 1168000, trace events 11848, 100 work schedules, 100 terminal schedules, 100 effects, checkpoint save 52551 bytes, final save 52552 bytes; elapsed 50–87 ms across branches on this host.
 - Reported elapsed values are this host's observation only. Queue peak and peak memory remain unavailable; full fixed-tick year, GUI, deployment and production runtime are not exercised.
+- v3 repeat test: `rustfmt --edition 2021 crates/app/src/bin/performance/task_084_gate.rs crates/app/src/bin/performance/task_084_gate_tests.rs` and `cargo test -p replatform-app --bin replatform-performance` passed; 15/15 tests, including the v3 full assert scenario and threshold predicate/manifest linkage.
+- v3 CLI smoke: `cargo run -p replatform-app --bin replatform-performance -- --task-084-local --assert` exited 0 (seed 42). Manifest: version 3, 100 Sims (16/16/68), 365 days / 630720000 ticks, checkpoint day 182, history counts 0/1000000, minima 32 entity lookups and 100 events. Report: profile/repeat/continuation/growth all true; both materialized branches retained 100 active Sims, counters equal, invariant violations 0; activity lookups 1168000 (min 32), trace events 11848 (min 100), compacted bytes 37853/69927256, elapsed 67012/26968198 µs for baseline/expanded growth branches on this host. These are local observations, not production or memory bounds.
+- First `cargo test --workspace` attempt was interrupted while app characterization tests were running and is not evidence. Rerun completed without failures: app library 128/128 (508.04s), performance binary 15/15, simulation 131/131, world 4/4; remaining workspace targets, integration tests and doc-tests also completed without failures.
 
 # Scope Ledger
 
@@ -112,7 +120,7 @@ TASK-083 — интегрированный 10-Sim alpha-day orchestration и pe
 | 100-Sim, 365-day local scheduler workload | Да | Versioned opt-in fixture; characterization only |
 | Equal-seed repeat | Да | Canonical semantic state/report; exclude elapsed |
 | Mid-year checkpoint continuation | Да | Existing persistence boundary; compare final state |
-| Active-work growth under historical catalog scale | Нет | Unsupported: no runtime historical-catalog owner boundary is wired in this harness |
+| Active-work counters across historical summary cardinality | Да | Existing compacted persistence boundary, 0 vs 1,000,000 records; local characterization only, production catalog/no-tick not claimed |
 | Host wall-clock | Да | Local observation only; no host-time threshold in v1 |
 | Queue peak / retries / A* / evictions | Условно | Report unavailable absent owner-backed counters |
 | Encoded save bytes | Да | Actual checkpoint/final JSON envelope byte lengths |
@@ -124,19 +132,51 @@ TASK-083 — интегрированный 10-Sim alpha-day orchestration и pe
 
 | Этап | Готово | Состояние | Дата | Результат / основание |
 |---|---|---|---|---|
-| spec | - [x] | completed | 2026-10-08 | Проверены TASK-083, performance runner и владельцы scheduler/persistence; зафиксирован 100-Sim/year contract, unsupported metrics и пороговые решения. Код и тесты не менялись. |
-| impl | - [x] | completed | 2026-10-08 | После review исправлены два finding: growth dimension обозначен unsupported вместо фиктивного сравнения; repeat/continuation сравнивают детерминированные report/counter fields и canonical save; scenario version 2. Scoped rustfmt и cargo check прошли; tests отложены до отдельного test stage. |
-| test | - [x] | completed | 2026-10-08 | v2 focused binary suite 14/14, workspace tests/doc-tests exit 0, opt-in CLI `--assert` smoke exit 0. Regression проверяет report-only и counter-only divergence при одинаковом save; exact evidence ниже. Ожидается явный переход к review. |
-| review | - [ ] | completed | 2026-10-08 | Два независимых blind review и reciprocal critique завершены; оба reviewers подтвердили оба важных finding. Итог `CHANGES REQUESTED` для candidate `5a370fe576d2971a9af59613f6a287b29976bd20`; требуется явный переход назад к impl. |
-| quality | - [ ] | pending | | Требует отдельного подтверждения. |
+| spec | - [x] | completed | 2026-10-08 | User approved scope expansion: use existing compacted persistence owner path for 0 vs 1,000,000 summaries, materialize/restore and compare identical runtime WorkCounters; lock profile sanity thresholds and units. No production catalog claim. |
+| impl | - [x] | completed | 2026-10-09 | Returned from quality after Clippy `clone_on_copy`: transient queue reconstruction now copies `ActivityState` instead of cloning. `rustfmt --edition 2021 crates/app/src/bin/performance/task_084_gate.rs`, `cargo check -p replatform-app --bin replatform-performance`, and `git diff --check` passed. Downstream test/review/quality evidence for pre-fix candidate `b2ebbb99` is stale. |
+| test | - [x] | completed | 2026-10-09 | After the `ActivityState: Copy` correction, `cargo test -p replatform-app --bin replatform-performance` passed 15/15 and `cargo run -p replatform-app --bin replatform-performance -- --task-084-local --assert` exited 0 with profile/repeat/continuation/growth true, both branches at 100 Sims, equal counters, and 0 invariants. `cargo test --workspace` passed on the immediately preceding candidate before this isolated clone→copy source edit (app 128/128, performance 15/15, simulation 131/131, persistence 78/78, presentation 17/17, world 4/4, other tests/doc-tests passed); it was not repeated after the copy-only correction. |
+| review | - [x] | completed | 2026-10-09 | Two independent blind `gpt-6-luna high` reviewers plus reciprocal critique approved candidate `67f78fe5cef23685ff1218b53c5524387c5a0798`, no findings. The debate confirmed `ActivityState` and its fields are `Copy`; `*activity` preserves the prior cloned value. Reviewer A ran targeted Clippy `-D warnings` successfully; Reviewer B ran candidate diff check. Workspace suite remains verified only on the immediately preceding candidate and must be covered in quality if required by the repository workflow. |
+| quality | - [ ] | pending | | Pre-correction Clippy failure was fixed; targeted Clippy passed during review. Full quality workflow, including workspace test evidence for the corrected candidate, remains to be rerun. |
 | docs | - [ ] | pending | | Требует отдельного подтверждения. |
 | done | - [ ] | pending | | Требует отдельного подтверждения. |
 
+## Spec clarification after corrective review
+
+### Verified owner boundaries
+
+- In `crates/app/src/bin/performance.rs`, the local `HistoricalSummary { entities }` at lines 57–60 is created from a scalar at lines 264–266 and copied to `CaseReport`; it is not passed to the scheduler or a runtime system.
+- Persistence owns a different domain `HistoricalSummary` type stored in `CompactedSnapshot.historical` (`crates/persistence/src/compacted.rs:62,77–84`) and accepted by `compact` (`:118–134`). `materialize_compacted` validates and materializes the artifact at `:284–346`; it creates runtime Sims only from `snapshot.sims`, not `snapshot.historical`. TASK-084 will explicitly exercise this existing path before its scheduler workload.
+- Simulation's `advance_action_queues` counts entities by their runtime `ActivityLevel` while iterating `WorldState.sims` (`crates/simulation/src/actions.rs:175–193`). TASK-084 v2 does not register this Actions phase, and those runtime Sims are not compacted historical summaries. Substituting them would change the requested workload boundary rather than validate the current summary contract.
+- TASK-084 v2's `profile_valid` additionally requires `activity_entity_lookups >= 32` (entity lookups) and `trace_events_emitted >= 100` (events), at `task_084_gate.rs:252–259`. These deterministic thresholds are currently absent from the manifest/report. The expanded spec locks those values and units and require manifest tests to bind them to the predicates.
+
+### Accepted scope expansion
+
+The user selected expansion on 2026-10-08. Preserve the original growth acceptance and implement it through the existing persistence owner boundary; do not use the report-only local struct or pass persistence summaries into simulation. The exact path and invariants are recorded above under target contract/acceptance.
+
+The profile minimums are locked: `activity_entity_lookups >= 32 entity_lookups` and `trace_events_emitted >= 100 events`; manifest/report print those values next to observations, and tests bind the constants to the predicates.
+
+### Implementation and evidence impact
+
+The change remains in `crates/app` orchestration plus existing public persistence APIs. No production default, persistence schema, scheduler phase order, or simulation API change is in scope. Candidate `353c7625c7fdbec6279eca4d80497a9c643e58cb` lacks the boundary and threshold fields; its prior test/review receipts remain historical but do not validate the expanded contract. Reopen `impl` after spec completion, then repeat affected tests and review.
+
 ## Review findings
+
+### Corrective review round — candidate `b2ebbb99de6ff66480d9fe140781241808ac0029`
+
+- Reviewer A and Reviewer B independently reviewed the exact commit with `gpt-6-luna high`; both initially approved with no findings.
+- In reciprocal critique, Reviewer B raised a provisional P2: `profile_valid` does not dynamically count the 16/16/68 activity mix. Reviewer A agreed this could allow a future fixture drift to pass under the declared manifest.
+- After exchanging the counterargument, both reviewers withdrew the finding. `task_084_build` constructs each activity entry by iterating `TASK_084_ACTIVE`, `TASK_084_NEAR`, and `TASK_084_BACKGROUND`, while the manifest prints those same constants; no override or independent source currently permits a mismatch. A dynamic assertion is optional future hardening, not a candidate defect.
+- Both reviewers also discussed work schedules becoming `Missed` when daily fast-forward jumps from tick 0 to 86400. They agreed successful work/income is not a v3 acceptance criterion; this remains a non-blocking characterization limitation.
+- Final reciprocal verdict: `APPROVED`, no actionable findings. Reviewer B additionally ran candidate diff check; Reviewer A independently reran focused 15/15 and the v3 `--assert` CLI. Neither reviewer reran the full workspace suite.
 
 Candidate: `5a370fe576d2971a9af59613f6a287b29976bd20` (`TASK-084 add 100-Sim yearly engineering gate`). Два независимых reviewers провели blind review, затем прочитали выводы друг друга и обменялись критикой. Оба независимо подтвердили оба finding; verdict: `CHANGES REQUESTED`.
 
 1. **Important — historical-summary growth gate не измеряет влияние historical summary.** В [`task_084_gate.rs`](../../crates/app/src/bin/performance/task_084_gate.rs) runner вызывает `scenario` с `historical=0` и `historical=1_000_000` (строки 236–257), но `performance.rs` лишь сохраняет это число в локальный `HistoricalSummary` (строки 264–266); оно не передаётся scheduler/system runtime. Поэтому равенство counters построено по fixture и не подтверждает acceptance claim о неизменности active-work costs при росте исторического каталога. Убрать claim либо подключить реальную owner boundary и измерить её.
 2. **Important — deterministic gate сравнивает только encoded saves, не report/counters.** В [`task_084_gate.rs`](../../crates/app/src/bin/performance/task_084_gate.rs#L258) repeat и checkpoint continuation сводятся к `final_save` equality. Trace/counter/report fields из `Task084Result` отдельно не сравниваются и не gate-ятся, хотя acceptance требует равенства семантического результата. Сравнивать детерминированную часть report и добавить regression для расхождения только в report/counters.
 
-Оба reviewers в reciprocal critique согласились с валидностью findings друг друга и оставили итог `CHANGES REQUESTED`. В corrective impl growth claim удалён, так как current runtime не предоставляет подключённый historical-catalog boundary; manifest/report маркируют dimension unsupported. Deterministic report equality добавлена в runner. Regression coverage и rerun завершены на v2; вывод подтверждает report/counter equality и unsupported маркировку. Следующий этап `review` ожидает отдельного подтверждения.
+Предыдущий candidate `5a370fe576d2971a9af59613f6a287b29976bd20` получил `CHANGES REQUESTED`; corrective changes committed as `353c7625c7fdbec6279eca4d80497a9c643e58cb`. Два независимых `gpt-6-luna high` blind review и reciprocal critique дали итог `CHANGES REQUESTED`:
+
+1. **Important — v2 не выполняет принятое historical-summary growth требование.** Целевой контракт выше требует сравнить active-work counters при неизменном числе активных Sims и изменении synthetic historical-summary cardinality. V2 помечает это dimension unsupported, но целевой контракт/acceptance не изменён и отдельное решение пользователя об уменьшении scope не зафиксировано. Исходная v1 проверка была vacuous, поскольку значение не поступало в runtime; честная маркировка limitation не закрывает критерий. Требуется либо подключить валидную owner boundary, либо вернуться к `spec` и согласовать изменение acceptance.
+2. **Important — `profile_valid` thresholds отсутствуют в manifest/report.** Runner требует `activity_entity_lookups >= active + near` и `trace_events_emitted >= sims` (task_084_gate.rs:258–259), но `task_084_manifest_line` и report не сериализуют значения и единицы этих порогов. Их можно изменить без изменения scenario version/manifest, что нарушает locked threshold policy. Добавить пороги в manifest/report и regression, связывающий их с predicate.
+
+Reviewer A сначала оценил оба замечания как minor после reciprocal critique; reviewer B подтвердил growth conflict как important и повысил threshold gap с minor до important по acceptance criteria 1/4. Оба подтвердили фактические gaps; итоговый verdict `CHANGES REQUESTED`. Отдельный residual, не поднятый до finding: schedules имеют окно tick 0–1, а первый fast-forward достигает tick 86400, поэтому workload проверяет missed terminal transitions, но не successful work/income. Runtime, GUI и production surfaces не проверялись в review.
