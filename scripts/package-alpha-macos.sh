@@ -15,7 +15,7 @@ case "$output_dir" in
 esac
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-repo_root=$(CDPATH= cd -- "$script_dir/.." && pwd)
+repo_root=$(CDPATH= cd -- "$script_dir/.." && pwd -P)
 cd "$repo_root"
 
 if [ "$(uname -s)" != "Darwin" ] || [ "$(uname -m)" != "arm64" ]; then
@@ -30,6 +30,10 @@ fi
 
 source_revision=$(git rev-parse HEAD)
 input_paths="Cargo.toml Cargo.lock crates scripts"
+if [ -L "$repo_root/.cargo" ]; then
+    echo "alpha packaging does not permit a symlinked project .cargo directory" >&2
+    exit 1
+fi
 if [ -d .cargo ]; then
     input_paths="$input_paths .cargo"
 fi
@@ -56,7 +60,8 @@ case "$cargo_version" in
     "cargo 1.94.0 "*) ;;
     *) echo "alpha packaging requires cargo 1.94.0 (found: $cargo_version)" >&2; exit 1 ;;
 esac
-for variable in RUSTC CFLAGS CC CC_aarch64_apple_darwin SDKROOT MACOSX_DEPLOYMENT_TARGET \
+for variable in RUSTC RUSTUP_TOOLCHAIN CFLAGS CXXFLAGS CC CXX AR ARFLAGS RANLIB \
+    CC_aarch64_apple_darwin CXX_aarch64_apple_darwin SDKROOT MACOSX_DEPLOYMENT_TARGET \
     RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
     RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC \
     CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET \
@@ -67,6 +72,38 @@ for variable in RUSTC CFLAGS CC CC_aarch64_apple_darwin SDKROOT MACOSX_DEPLOYMEN
         exit 1
     fi
 done
+
+profile_overrides=$(env | sed -n 's/^\(CARGO_PROFILE_[A-Za-z0-9_]*\)=.*/\1/p')
+if [ -n "$profile_overrides" ]; then
+    echo "alpha packaging does not permit Cargo profile overrides: $profile_overrides" >&2
+    exit 1
+fi
+
+check_external_cargo_config() {
+    config_path=$1
+    if [ -f "$config_path" ]; then
+        case "$config_path" in
+            "$repo_root/.cargo/config"|"$repo_root/.cargo/config.toml")
+                if [ -L "$config_path" ]; then
+                    echo "alpha packaging does not permit symlinked project Cargo config: $config_path" >&2
+                    exit 1
+                fi
+                ;;
+            *) echo "alpha packaging does not permit external Cargo config: $config_path" >&2; exit 1 ;;
+        esac
+    fi
+}
+
+config_dir=$repo_root
+while :; do
+    check_external_cargo_config "$config_dir/.cargo/config"
+    check_external_cargo_config "$config_dir/.cargo/config.toml"
+    [ "$config_dir" = / ] && break
+    config_dir=$(dirname "$config_dir")
+done
+cargo_home_config=${CARGO_HOME:-$HOME/.cargo}
+check_external_cargo_config "$cargo_home_config/config"
+check_external_cargo_config "$cargo_home_config/config.toml"
 
 sdk_version=$(xcrun --sdk macosx --show-sdk-version)
 if [ "$sdk_version" != "26.5" ]; then
@@ -166,7 +203,9 @@ cat > "$stage_dir/manifest.json" <<EOF
     "macos_sdk": "$sdk_version",
     "developer_directory": "$developer_dir",
     "clang": "$clang_version",
-    "build_flag_overrides": "rejected"
+    "build_flag_overrides": "rejected",
+    "cargo_profile_environment_overrides": "rejected",
+    "cargo_config_policy": "revision_bound_project_config_only"
   },
   "alpha_fixture": {
     "schema_version": $fixture_version,
