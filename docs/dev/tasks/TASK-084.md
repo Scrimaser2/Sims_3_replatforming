@@ -1,10 +1,10 @@
 ---
 id: TASK-084
 title: "100-Sim / 1-Year Engineering Gate"
-status: in_progress
-current_step: review
+status: done
+current_step: done
 step_status: completed
-updated: 2026-10-08
+updated: 2026-10-09
 ---
 
 # Цель
@@ -86,12 +86,18 @@ TASK-083 — интегрированный 10-Sim alpha-day orchestration и pe
 # Реализация
 
 - Добавлен opt-in запуск `replatform-performance --task-084-local [--seed N] [--assert]`; обычный performance CLI сохраняет прежний путь.
-- Candidate v2 creates 100 Sims with mix 16 Active / 16 NearBackground / 68 Background and assigned work schedules; 365 semantic daily fast-forward steps include autonomous-policy, autonomous-career, activity, work and population systems. It does not yet implement the persistence-boundary growth branch or manifest thresholds accepted by this reopened spec. The corrective implementation must bump the profile to v3.
-- Режим явно называется `semantic_daily_fast_forward`: каждый дневной шаг использует `Scheduler::advance_to`; это не 31.5M fixed-tick replay и не полноценная player/gameplay simulation. Fixed-tick workload остаётся unsupported для данного профиля.
-- Runner выполняет uninterrupted, equal-seed repeat и mid-year save/decode/restore continuation; проверяет canonical final save и все детерминированные поля report/counters (elapsed и checkpoint-only bytes исключены из cross-run equality).
-- Candidate v2 `--assert` checks manifest count/horizon, work-state validation, absence of historical visits and semantic repeat/continuation equality; growth is currently labeled unsupported. The expanded spec replaces that with a persistence-owned compact/materialize experiment and explicit threshold fields. Elapsed remains observation-only; queue peak and peak memory remain unavailable.
-- Corrective v2 fixed report equality but removed the accepted growth predicate without changing acceptance. After review, the user explicitly approved expanding scope to use existing persistence compaction/materialization APIs; v2 implementation/tests/review evidence are stale for this expanded contract. Persistence schema, default runtime, and simulation API remain unchanged in target scope.
-- Проверено на impl: scoped `rustfmt --edition 2021`, `cargo check -p replatform-app --bin replatform-performance` и scoped `git diff --check` прошли. Подробное test evidence зафиксировано ниже.
+- Профиль v3 создаёт ровно 100 Sims (16 Active / 16 NearBackground / 68 Background), выполняет 365 semantic daily fast-forward шагов через `Scheduler::advance_to` с autonomous-policy, autonomous-career, activity, work и population systems. Это characterization workload, не fixed-tick replay на 31.5M тиков и не полноценная player/gameplay simulation.
+- Для growth gate один и тот же canonical runtime payload проходит persistence owner path с 0 и 1,000,000 валидных historical summaries: compact → encode/decode → materialize → restore. Обе ветки сохраняют те же 100 active Sim IDs; transient queues восстанавливаются одним fixture helper; идентичный scheduler workload даёт равные полные `WorkCounters`.
+- Runner выполняет equal-seed repeat и mid-year save/decode/restore continuation. `--assert` проверяет профиль, horizon, применимые invariants, semantic equality, checkpoint continuation, growth boundary/cardinality и пороги `32 entity_lookups` и `100 events`, связанные с manifest tests. Elapsed остаётся наблюдением, без host-time порога.
+- Не изменены persistence schema, default runtime, simulation API и scheduler phase order. Queue peak, peak memory, полный fixed-tick год, GUI, production runtime/catalog, deployment и другие hosts/scales не проверялись.
+
+# Итог
+
+TASK-084 реализована в `crates/app/src/bin/performance/` как versioned opt-in v3 characterization gate. Кодовый scope — runner и его тесты; публичные serialized/persistence contracts и production defaults не менялись. Основное проверенное поведение: 100 Sims на 365 игровых дней, equal-seed повтор, checkpoint continuation и сравнение одинаковой активной нагрузки после компактизации/восстановления с 0 и 1,000,000 исторических записей.
+
+Исправленный код-кандидат `67f78fe5cef23685ff1218b53c5524387c5a0798` получил два независимых blind review с взаимной критикой (`gpt-6-luna high`), итог `APPROVED`, без оставшихся findings. Repository quality на этом код-кандидате прошёл: `cargo fmt --check`, `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, v3 `--assert` smoke и `git diff --check`. Полные результаты и seed-42 локальные показатели приведены в Test evidence ниже. Документационный commit `03ecc3be` содержит review approval record поверх проверенного code commit.
+
+Evidence подтверждает только локальный characterization на текущем host. Production catalog/no-tick behavior, runtime/deployment, GUI/device, peak memory/queue, полный fixed-tick год и масштабирование за пределы заявленной persistence cardinality остаются unverified. Work schedules в daily fast-forward могут завершаться как missed; успешное выполнение/доход не является acceptance этого gate.
 
 # Verification plan
 
@@ -136,28 +142,28 @@ TASK-083 — интегрированный 10-Sim alpha-day orchestration и pe
 | impl | - [x] | completed | 2026-10-09 | Returned from quality after Clippy `clone_on_copy`: transient queue reconstruction now copies `ActivityState` instead of cloning. `rustfmt --edition 2021 crates/app/src/bin/performance/task_084_gate.rs`, `cargo check -p replatform-app --bin replatform-performance`, and `git diff --check` passed. Downstream test/review/quality evidence for pre-fix candidate `b2ebbb99` is stale. |
 | test | - [x] | completed | 2026-10-09 | After the `ActivityState: Copy` correction, `cargo test -p replatform-app --bin replatform-performance` passed 15/15 and `cargo run -p replatform-app --bin replatform-performance -- --task-084-local --assert` exited 0 with profile/repeat/continuation/growth true, both branches at 100 Sims, equal counters, and 0 invariants. `cargo test --workspace` passed on the immediately preceding candidate before this isolated clone→copy source edit (app 128/128, performance 15/15, simulation 131/131, persistence 78/78, presentation 17/17, world 4/4, other tests/doc-tests passed); it was not repeated after the copy-only correction. |
 | review | - [x] | completed | 2026-10-09 | Two independent blind `gpt-6-luna high` reviewers plus reciprocal critique approved candidate `67f78fe5cef23685ff1218b53c5524387c5a0798`, no findings. The debate confirmed `ActivityState` and its fields are `Copy`; `*activity` preserves the prior cloned value. Reviewer A ran targeted Clippy `-D warnings` successfully; Reviewer B ran candidate diff check. Workspace suite remains verified only on the immediately preceding candidate and must be covered in quality if required by the repository workflow. |
-| quality | - [ ] | pending | | Pre-correction Clippy failure was fixed; targeted Clippy passed during review. Full quality workflow, including workspace test evidence for the corrected candidate, remains to be rerun. |
-| docs | - [ ] | pending | | Требует отдельного подтверждения. |
-| done | - [ ] | pending | | Требует отдельного подтверждения. |
+| quality | - [x] | completed | 2026-10-09 | On corrected code commit `67f78fe5cef23685ff1218b53c5524387c5a0798` (HEAD `03ecc3be` adds review documentation only), `cargo fmt --check`, `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo run -p replatform-app --bin replatform-performance -- --task-084-local --assert`, and `git diff --check` passed. Workspace: app library 128/128 (619.33s), performance 15/15, simulation 131/131, persistence 78/78, presentation 17/17, world 4/4; remaining workspace targets/integration/doc-tests passed. Smoke seed 42: profile/repeat/continuation/growth true, 100 materialized Sims each branch, equal counters, invariants 0; activity lookups 1,168,000 (min 32), trace events 11,848 (min 100). Queue peak, peak memory, full fixed-tick, GUI and production runtime/catalog behavior remain unverified. Docs completed; awaiting explicit transition to done. |
+| docs | - [x] | completed | 2026-10-09 | Зафиксированы итоговое поведение v3, изменённый контур, review/quality evidence и residuals; roadmap синхронизирован. Awaiting explicit transition to done. |
+| done | - [x] | completed | 2026-10-09 | Пользователь подтвердил закрытие после completed docs; принятый scope, evidence и residuals зафиксированы. |
 
 ## Spec clarification after corrective review
 
 ### Verified owner boundaries
 
 - In `crates/app/src/bin/performance.rs`, the local `HistoricalSummary { entities }` at lines 57–60 is created from a scalar at lines 264–266 and copied to `CaseReport`; it is not passed to the scheduler or a runtime system.
-- Persistence owns a different domain `HistoricalSummary` type stored in `CompactedSnapshot.historical` (`crates/persistence/src/compacted.rs:62,77–84`) and accepted by `compact` (`:118–134`). `materialize_compacted` validates and materializes the artifact at `:284–346`; it creates runtime Sims only from `snapshot.sims`, not `snapshot.historical`. TASK-084 will explicitly exercise this existing path before its scheduler workload.
+- Persistence owns a different domain `HistoricalSummary` type stored in `CompactedSnapshot.historical` (`crates/persistence/src/compacted.rs:62,77–84`) and accepted by `compact` (`:118–134`). `materialize_compacted` validates and materializes the artifact at `:284–346`; it creates runtime Sims only from `snapshot.sims`, not `snapshot.historical`. TASK-084 v3 exercises this existing path before its scheduler workload; the v3 implementation and evidence are recorded above.
 - Simulation's `advance_action_queues` counts entities by their runtime `ActivityLevel` while iterating `WorldState.sims` (`crates/simulation/src/actions.rs:175–193`). TASK-084 v2 does not register this Actions phase, and those runtime Sims are not compacted historical summaries. Substituting them would change the requested workload boundary rather than validate the current summary contract.
 - TASK-084 v2's `profile_valid` additionally requires `activity_entity_lookups >= 32` (entity lookups) and `trace_events_emitted >= 100` (events), at `task_084_gate.rs:252–259`. These deterministic thresholds are currently absent from the manifest/report. The expanded spec locks those values and units and require manifest tests to bind them to the predicates.
 
 ### Accepted scope expansion
 
-The user selected expansion on 2026-10-08. Preserve the original growth acceptance and implement it through the existing persistence owner boundary; do not use the report-only local struct or pass persistence summaries into simulation. The exact path and invariants are recorded above under target contract/acceptance.
+The user selected expansion on 2026-10-08. The accepted growth criterion is implemented through the existing persistence owner boundary; the runner does not use the report-only local struct or pass persistence summaries into simulation. The exact path and invariants are recorded above under target contract/acceptance and implementation.
 
 The profile minimums are locked: `activity_entity_lookups >= 32 entity_lookups` and `trace_events_emitted >= 100 events`; manifest/report print those values next to observations, and tests bind the constants to the predicates.
 
 ### Implementation and evidence impact
 
-The change remains in `crates/app` orchestration plus existing public persistence APIs. No production default, persistence schema, scheduler phase order, or simulation API change is in scope. Candidate `353c7625c7fdbec6279eca4d80497a9c643e58cb` lacks the boundary and threshold fields; its prior test/review receipts remain historical but do not validate the expanded contract. Reopen `impl` after spec completion, then repeat affected tests and review.
+The final change is app-owned orchestration/tests in `crates/app` using existing public persistence APIs. No production default, persistence schema, scheduler phase order, or simulation API changed. Candidate `353c7625c7fdbec6279eca4d80497a9c643e58cb` lacked the boundary and threshold fields; its test/review receipts remain historical and were superseded by v3 implementation, testing, review, and quality evidence recorded above.
 
 ## Review findings
 
