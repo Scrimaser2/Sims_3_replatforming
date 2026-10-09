@@ -1,48 +1,119 @@
 ---
 id: TASK-085
 title: "MVP Alpha Packaging and Release Gate"
-status: pending
-current_step: spec
-step_status: ready
-updated: 2026-10-01
+status: done
+current_step: done
+step_status: completed
+updated: 2026-10-09
 ---
 
 # Цель
 
 Подготовить воспроизводимую alpha-сборку, которую можно запустить и проверить как игру, а не только как workspace.
 
-# Зависимости
+## Зафиксированный контракт (spec, 2026-10-09)
+
+### Проверенное текущее поведение
+
+- `crates/app/Cargo.toml` задаёт GUI binary `replatform` из `src/bin/presentation.rs`, а также отдельные headless/performance/crash-harness binaries. `presentation.rs` строит `AlphaNeighborhoodManifest::default()` и передаёт fixture в presentation; seed по умолчанию равен `42` (`crates/app/src/alpha_neighborhood.rs`). Package version сейчас `0.1.0`; workspace edition/MSRV — Rust 2021 / 1.94.
+- GUI стартует через `replatform_presentation::run_with_startup`; `crates/presentation/src/lib.rs` включает Bevy `DefaultPlugins` и создаёт presentation schedule. GUI runtime на clean macOS/Apple Silicon в рамках spec не запускался.
+- В source tree не обнаружен игровой `assets/`/`content/` каталог или растровые/аудио/font-файлы. Значит, текущая alpha fixture строится без внешнего asset pack; полный clean-environment launch и реальные Bevy runtime prerequisites пока неизвестны.
+- `crates/asset-adapter` безопасно инспектирует ограниченный glTF JSON metadata; его API не загружает пути и не извлекает assets. Он не является runtime asset loader и не даёт основания включать сторонний контент в пакет.
+- `PROJECT_PLAN.md` требует оригинальные либо лицензированные assets и исключает распространение ассетов EA, кода и закрытых технологий EA. Локальный установленный контент, если когда-либо допустим, требует отдельной правовой проверки; он не входит в этот alpha scope.
+- TASK-082 фиксирует GUI controls/Sim inspection, но сообщает, что полноценная визуальная проверка не состоялась: CUA не получил окно. TASK-083 предоставляет bounded acceptance evidence для 10-Sim/одного игрового дня; TASK-084 — для 100 Sims/365 дней через opt-in headless engineering scenario. Эти локальные fixture/engineering evidence не доказывают корректность упакованного GUI на чистой системе.
+
+### Целевое поведение
+
+Подготовить ограниченный alpha release candidate для native macOS/Apple Silicon: документированная команда сборки и запуска, фиксированный manifest (app version, target/profile, alpha scenario/fixture version, seed и параметры), проверенный комплект собственных/лицензированных runtime assets (либо явно установленный процедурный content baseline), smoke на чистой среде и короткий acceptance report со ссылками на TASK-082..084 evidence и фактические release checks.
+
+«Воспроизводимая сборка» в минимальном контракте означает повторяемую сборку по зафиксированному source revision и toolchain/dependency lock; побайтово идентичный artifact не предполагается без отдельного доказательства и решения.
+
+### Сохраняемые контракты и границы
+
+- Не менять gameplay/simulation rules, save/replay serialized contracts, default scheduler/runtime semantics или TASK-082..084 acceptance semantics ради упаковки.
+- Пакет не должен требовать локальных fixtures, ручного редактирования конфигурации или секретов. Seed/config должны быть видимы и зафиксированы; если текущий GUI не имеет пользовательского config override, это описывается как ограничение, не подменяется обещанием переключаемого seed.
+- В пакет и репозиторий не добавлять чужие проприетарные игровые assets. Любой новый asset должен иметь зафиксированное происхождение и допустимую лицензию.
+- Это локальный alpha release gate для macOS/Apple Silicon; installer для всех платформ, store distribution, multiplayer deployment и production operations остаются вне scope.
+
+### Scope
+
+- Установить конкретный release artifact/формат и native build/run procedure для macOS/Apple Silicon.
+- Зафиксировать manifest и соответствие artifact конкретному source revision, app version, alpha fixture/version, seed и конфигурации.
+- Проверить runtime asset/content provenance и комплектность пакета.
+- Выполнить чистый запуск на явно описанной clean macOS/Apple Silicon среде без checkout-relative fixtures и ручных правок; зафиксировать фактические шаги/результат.
+- Связать acceptance report с evidence TASK-082 (GUI boundary), TASK-083 (10-Sim gameplay) и TASK-084 (100-Sim/year engineering), не выдавая headless tests за доказательство packaged GUI.
+- Перечислить известные ограничения и deferred capabilities.
+
+### Вне scope
+
+- Windows/Linux builds, универсальный installer/updater, code signing/notarization policy, store submission/distribution, auto-update, multiplayer/server deployment и production operations.
+- Включение EA/The Sims или иных непроверенных/проприетарных assets.
+- Новые gameplay mechanics, изменение simulation/persistence contracts и расширение TASK-082..084 критериев.
+
+### Acceptance criteria
+
+1. Задокументированные команды создают alpha artifact на macOS/Apple Silicon из зафиксированного source revision, lockfile и заявленного Rust/native toolchain; повторный запуск процедуры не требует незаписанных локальных действий.
+2. Artifact стартует на согласованной clean среде без исходного checkout, локальных fixtures и ручной правки файлов; GUI достигает наблюдаемого playable alpha neighborhood и штатно завершает стартовую инициализацию.
+3. Release manifest содержит app version, source revision, target (`aarch64-apple-darwin`), build profile/toolchain identity, fixture/scenario version, seed/config и asset inventory/license/provenance.
+4. Acceptance report ссылается на конкретное evidence TASK-082, TASK-083, TASK-084 и на новый clean-environment smoke receipt; явно различает GUI/runtime и headless/engineering доказательства.
+5. Отсутствующие возможности (включая неподдерживаемые платформы и storage/deployment cases) и все неуспешные/непроверенные проверки перечислены без заявления о production readiness.
+
+### План проверки
+
+- До реализации определить фактический repository quality/build workflow и доступность чистой совместимой macOS/Apple Silicon среды; не считать текущий workspace clean-room.
+- На `impl` реализовать только согласованный packaging/manifest/run scope; на отдельном `test` выполнить native build и запуск на отдельной чистой среде либо зафиксировать конкретный blocker, если такая среда недоступна.
+- Сверить пакетный состав и asset provenance, выполнить запуск без checkout-relative data и собрать наблюдаемое GUI evidence. Сборка/тесты не заменяют GUI observation.
+- На `quality` запустить repository-defined проверки, подходящие изменённым crate/artifact; приложить точные команды, окружение, outputs/receipts и artifact/source binding.
+- На `docs` записать фактические ограничения среды, неподдерживаемые platform/storage cases, все unverified surfaces и ссылки на prior task evidence.
+
+### Решения и открытые вопросы
+
+- Зафиксировано постановкой: supported profile — macOS/Apple Silicon; 10-Sim gameplay и 100-Sim/year engineering gates должны быть приложены; непроверенные platform/storage cases должны быть названы.
+- Предложено для `impl`: выпускать native executable/package, а не универсальный installer. Формат упаковки выбрать после проверки Bevy asset/runtime needs; существующий source tree не содержит внешних game assets.
+- Требует решения до implementation contract: означает ли «reproducible» повторяемую процедуру для одного source/toolchain или требуется побайтово идентичный build artifact.
+- Требует фиксации на test setup: clean environment — отдельный macOS user на той же машине или отдельная свежая macOS/Apple Silicon машина. Это ограничивает силу вывода о clean launch.
+- Не подтверждено: доступность такого чистого устройства/профиля и возможность получить GUI screenshot/runtime observability в текущем окружении.
+
+## Зависимости
 
 TASK-082..084.
 
-# Scope
+## Итог
 
-- supported platform profile: macOS/Apple Silicon;
-- reproducible build/run command;
-- собственные или лицензированные assets/content;
-- clean-environment smoke test;
-- known limitations и deferred capabilities;
-- alpha acceptance report со ссылками на evidence.
+В committed candidate `b093e394917d02a62b7cb09a952ff6c4fe0be5e4` packaging guard связывает Cargo build с одним разрешённым target directory, отклоняет `CARGO_BUILD_TARGET_DIR` alias и блокирует внешние Cargo config includes, в том числе basic quoted TOML key escapes. В `scripts/tests/package-alpha-macos-guards.sh` есть регрессии для stale artifact/alias, обычного external include и escaped include key. В commit вошли только `scripts/package-alpha-macos.sh` и `scripts/tests/package-alpha-macos-guards.sh`.
 
-# Acceptance
+### Проверенные receipts
 
-- чистый запуск проходит без локальных fixtures и ручных правок;
-- alpha manifest, version и seed/config фиксированы;
-- 10-Sim gameplay и 100-Sim/year engineering gates приложены;
-- unsupported GUI/platform/storage cases явно описаны.
+- `./scripts/tests/package-alpha-macos-guards.sh` завершился exit 0: все три guard cases прошли и package output при отклонении не создавался.
+- `sh -n scripts/package-alpha-macos.sh scripts/tests/package-alpha-macos-guards.sh` прошёл.
+- На Darwin arm64 с rustc/cargo 1.94.0 команда `CARGO_TARGET_DIR=/private/tmp/task085-quality.pajrdt/target ./scripts/package-alpha-macos.sh /private/tmp/task085-quality.pajrdt/package` завершилась exit 0 за 30m57s. Manifest указывает ровно source revision `b093e394917d02a62b7cb09a952ff6c4fe0be5e4`, target `aarch64-apple-darwin`, release profile и config policy `revision_bound_project_config_without_include`; package inputs clean at build. Executable — Mach-O 64-bit arm64, его SHA-256 `59f4516f8eafa4f3d2dab1ca0768c98ab9865da595a97935986a6c4a311a152a` совпала с manifest. Полный workspace test suite/Clippy в corrective quality не повторялись, поскольку commit меняет только packaging shell and harness.
+- Два независимых `gpt-6-luna high` ревьюера с reciprocal critique проверили commit `b093e394`; adjudicated outcome — `APPROVED WITH MINOR FINDING`. Guard может избыточно отклонить допустимый nested `include` key или строку multiline value, содержащую `include = ...`; это false rejection перед сборкой, не обход include-защиты и не риск подмены артефакта.
 
-# Out of scope
+### Непроверенное и ограничения
 
-Installer для всех платформ, store distribution, multiplayer deployment и production operations.
+- Clean playable GUI acceptance не подтверждён. Ранее packaged launcher завершился с Bevy `Unable to find a GPU`; на этой среде GUI startup/clean-device behavior остаются неизвестными.
+- Остаются вне подтверждения production/deployment behavior, другие платформы, отдельная clean-user/device установка и лицензированный внешний asset pack. Manifest фиксирует текущую procedural fixture без внешних asset files.
+- Minor review finding о false rejection для некоторых TOML-контекстов записан как residual; если такой project config понадобится, потребуется отдельный corrective change с TOML-aware root-key detection и регрессиями.
 
-## Workflow
+## Журнал этапов
 
-| Этап | Состояние |
-|---|---|
-| spec | ready |
-| impl | pending |
-| test | pending |
-| review | pending |
-| quality | pending |
-| docs | pending |
-| done | pending |
+| Этап | Готово | Состояние | Дата | Результат / основание |
+|---|---|---|---|---|
+| spec | - [x] | completed | 2026-10-09 | По запросу `task-085 spec` сверены app targets/version, GUI composition root и Bevy plugins, alpha seed, asset-adapter boundary, project legal model и TASK-082..084 evidence. Зафиксированы packaging contract, clean-run acceptance, preserved contracts, scope и open decisions. Product code/tests/runtime не менялись и не запускались. Чистая macOS/Apple Silicon среда, asset/runtime needs и GUI observation остаются непроверенными. |
+| impl | - [x] | completed | 2026-10-09 | Corrective impl 3 закрывает re-review finding: отвергаются любые `CARGO_PROFILE_*` env overrides, relevant Rust/C/native overrides расширены, external/ancestor и custom `CARGO_HOME` Cargo config files отклоняются; только revision-bound project `.cargo/config[.toml]` разрешён, и symlinked `.cargo`/config запрещены. Manifest теперь явно фиксирует policy `revision_bound_project_config_only` и rejected Cargo profile env. Иначе release profile и фиксированные toolchain checks не изменены. `git diff --check` прошёл; syntax/build/tests не запускались на impl; test scripts/не менялись. Следующий этап — только после явного `test`; проверить `CARGO_PROFILE_RELEASE_OPT_LEVEL`, внешнюю config file, разрешённую repo `.cargo`, существующие positive packaging и прежние source guards. |
+| impl history (corrective 2) | - [x] | completed | 2026-10-09 | Corrective impl 2 закрывает 3 review findings: source revision фиксируется до build; tracked и ignored/unignored untracked build/package inputs под Cargo/crates/scripts/.cargo проверяются до и после сборки; manifest больше не утверждает только Rust-cleanliness. Зафиксированы и проверяются rustc/cargo 1.94.0, macOS SDK 26.5, `/Library/Developer/CommandLineTools`, Apple clang 21.0.0; потенциально меняющие артефакт Rust/Cargo/C/SDK environment overrides отклоняются. Manifest содержит toolchain, input roots, пустой external asset inventory, N/A license для отсутствующих bundled asset files и procedural source/schema/seed provenance. Обновлена PROJECT_MAP. `git diff --check` прошёл; syntax/build/tests не запускались на impl, tests не менялись. Gameplay/persistence/public serialized contracts не менялись. Следующий этап — только после явного `test`; там предложены `sh -n` обоих scripts, packaging build+manifest проверки и negative guard cases. GUI clean-machine smoke остаётся отдельно непроверенным после GPU failure в прежней попытке.
+| impl (corrective 1) | - [x] | completed | 2026-10-09 | Resolver теперь использует абсолютный или repo-relative `CARGO_TARGET_DIR` при поиске Cargo artifact. Untracked Finder `.DS_Store` исключён из Rust/Cargo input guard, остальные untracked inputs по-прежнему отклоняются. `git diff --check` прошёл; тесты/сборка на impl повторно не запускались. Gameplay/persistence/contracts и test sources не менялись. Предыдущие build/manifest evidence не затронуты бинарным path/guard изменением; packaging verification нужно повторить. Ожидается явное подтверждение возврата к `test`. |
+| test (attempt 1) | - [ ] | blocked | 2026-10-09 | Проверки и outputs сохранены выше. Этап остановлен по возврату к corrective `impl` для CARGO_TARGET_DIR path defect; после исправления и отдельного подтверждения потребуется повторить package build/manifest/launcher проверки. Pre-existing `crates/app/.DS_Store` не перемещать/удалять; его false-positive effect устранён в corrective `impl`. GUI smoke exit 101 из-за недоступного GPU. |
+| test (attempt 2) | - [x] | completed | 2026-10-09 | `sh -n scripts/package-alpha-macos.sh scripts/run-alpha-macos.sh` прошёл. В основном checkout с сохранённым `crates/app/.DS_Store`: `CARGO_TARGET_DIR=/private/tmp/task085-alpha-target ./scripts/package-alpha-macos.sh /private/tmp/task085-alpha-package-attempt2` — exit 0; относительный `CARGO_TARGET_DIR=../task085-alpha-target` — exit 0 в clean clone. Host release build прошёл (16:01, x86_64); native target release build прошёл (14:02, aarch64) после установки отсутствовавшего rust-std target. Manifest прошёл `python3 -m json.tool`; artifact подтверждён как Mach-O arm64; SHA-256 `59f4516f8eafa4f3d2dab1ca0768c98ab9865da595a97935986a6c4a311a152a` совпал с manifest и между повторными package builds. Launcher запустил packaged binary, но startup остановился exit 101 с Bevy `Unable to find a GPU`; это environment failure, не clean playable acceptance. Clean separate-user/device launch и GUI observation остаются непроверенными. TASK-082..084 evidence привязано на уровне task, не повторялось. Tester skill ссылка `references/test-patterns.md` отсутствует. |
+| test (corrective 3) | - [x] | completed | 2026-10-09 | `sh -n scripts/package-alpha-macos.sh scripts/run-alpha-macos.sh` и `git diff --check` прошли. Временный clone от candidate base `686fa613`, с изменённым packaging script зафиксированным только внутри clone на `32296dbedeba33ca3ce21f1fc8f59cea11454a83`: `CARGO_TARGET_DIR=/private/tmp/task085-alpha-target ./scripts/package-alpha-macos.sh /private/tmp/task085-corrective-package` завершился exit 0; release build прошёл за 48.75s. `manifest.json` прошёл JSON parse и field assertions: source revision точно совпадает с clone HEAD, inputs clean, rustc/cargo 1.94.0, SDK 26.5, Apple clang 21.0.0, empty asset inventory/provenance; packaged executable — Mach-O arm64, SHA-256 `59f4516f8eafa4f3d2dab1ca0768c98ab9865da595a97935986a6c4a311a152a`, совпадает с manifest. Negative guards: dirty main checkout, untracked script input, `RUSTFLAGS`, и tracked `Cargo.toml` mutation simulated during build — все отказали exit 1 по ожидаемой причине; clone восстановлен clean. Packaged launcher запускает binary, но exit 101 из-за Bevy `Unable to find a GPU`; clean playable GUI acceptance остаётся непроверенным на этой host environment. Основной checkout и pre-existing dirty files сохранены. Tests/test files не менялись (покрыт shell packaging boundary). Следующий этап — только после явного подтверждения `review`. |
+| review | - [x] | completed | 2026-10-09 | Candidate `f7558c6aa8a9ccc4c81d10cbd8f041fad0e46a64`, base `6b47383cff83aa5eb7440c5d9a47ff192f3f22af`, diff SHA-256 `abcd6c3bad8f3b4c5b96f48bb1b92ade9a4f30724139d38902bdfc46e136b1c3`; changed file is `scripts/package-alpha-macos.sh`. Two independent `gpt-6-luna high` blind reviews exchanged reports and completed reciprocal critique. Final verdict `CHANGES REQUESTED`, both agree on two important findings: (1) `CARGO_BUILD_TARGET_DIR` is not rejected, but Cargo honors it while resolver only checks `CARGO_TARGET_DIR`/repo `target`, so an existing stale executable can be packaged and attributed to current HEAD (`scripts/package-alpha-macos.sh:63-68,154-169`; official Cargo Book documents target-dir env aliases). (2) Allowed tracked project `.cargo/config[.toml]` can recursively include absolute/escaping external TOML, bypassing direct-path config scan and revision-binding claim (`:82-103,208`; Cargo 1.94 supports recursive config include). Required fix: reject or accurately resolve both target-dir aliases and prove artifact produced by this invocation; reject `include` or resolve and bind every included file. Add regression tests for stale-target-dir artifact and external recursive include. Reviewer initially approved, then agreed with critic these are independent contract violations; critic maintained both after challenge. No code edits during review. Prior GUI smoke still exits `Unable to find a GPU`; clean playable GUI/device runtime remains unverified. Next stage only after explicit `impl`. |
+| test (corrective 4) | - [x] | completed | 2026-10-09 | `sh -n scripts/package-alpha-macos.sh scripts/run-alpha-macos.sh` и `git diff --check` прошли. В isolated clone от HEAD `6b47383c` corrective script и revision-bound `.cargo/config.toml` были закоммичены только для теста в candidate `ff3827a2edbd0a78d726cee28dabd593320751ea`. `CARGO_TARGET_DIR=/private/tmp/task085-alpha-target ./scripts/package-alpha-macos.sh /private/tmp/task085-corrective3-package` завершился exit 0; release build прошёл за 49.69s. Manifest JSON assertions прошли: source revision совпадает с test candidate, cargo config policy=`revision_bound_project_config_only`, профиль env overrides=`rejected`, Cargo.lock SHA и executable SHA совпадают, inventory empty. Artifact — успешно сформированный native package; GUI launch не повторялся, предыдущий launcher smoke по-прежнему завершался `Unable to find a GPU`. Negative checks: `CARGO_PROFILE_RELEASE_OPT_LEVEL=0`, custom `CARGO_HOME/config.toml` и ancestor `/private/tmp/.cargo/config.toml` каждый блокируются exit 1 с ожидаемой причиной до сборки. Основной checkout и исходные dirty files сохранены; временный clone clean после теста. Rust test files не менялись: проверялся shell packaging boundary. Следующий этап — после явного `review`. |
+| impl (corrective 5) | - [x] | completed | 2026-10-09 | `CARGO_BUILD_TARGET_DIR` теперь отклоняется; resolved `CARGO_TARGET_DIR`/default path передаётся Cargo через `--target-dir` и используется тем же resolver для package copy. Revision-bound project config с `include` отклоняется, manifest policy уточнена до `revision_bound_project_config_without_include`. Обновлён PROJECT_MAP. `sh -n scripts/package-alpha-macos.sh` и `git diff --check` прошли; тесты/build не запускались по impl contract и должны покрыть stale artifact/target-dir alias, include guard/recursion и обычный конфиг без include. Gameplay/persistence/contracts не менялись; GUI startup residual прежний. Требуется явный переход к `test`. |
+| test (corrective 5) | - [x] | completed | 2026-10-09 | Добавлен и запущен `scripts/tests/package-alpha-macos-guards.sh`: изолированный minimal Git fixture с fake toolchain preflight создаёт stale executable в default `target/` и проверяет отказ с `build override CARGO_BUILD_TARGET_DIR` до package output; project `.cargo/config.toml` с внешним `include = ["../../outside.toml"]` отклоняется с `does not permit Cargo config includes`, output отсутствует. Оба regression case дали PASS. Дополнительный positive native package build в isolated clone `/private/tmp/task085-test.MzFpzR/repo` с revision-bound `[build] jobs = 2` config без include и absolute `CARGO_TARGET_DIR` завершился успешно после включения guard test source в candidate inputs: test clone HEAD `97566a8fd939e0e99cfc92421d4bdc55393ca152`; manifest revision совпал с HEAD, policy=`revision_bound_project_config_without_include`, binary SHA совпал с manifest `59f4516f8eafa4f3d2dab1ca0768c98ab9865da595a97935986a6c4a311a152a`, `file` подтвердил Mach-O 64-bit arm64. `sh -n scripts/package-alpha-macos.sh scripts/run-alpha-macos.sh scripts/tests/package-alpha-macos-guards.sh`, harness и `git diff --check` прошли. Основной checkout и pre-existing dirty files сохранены. Launcher/GUI не запускался; прежнее GPU-limited runtime evidence без изменений. Ожидается явное подтверждение `review`. |
+| review (post-commit 1) | - [x] | completed | 2026-10-09 | Candidate `45e2efa2cc3981a64b43eeb01f3e4d8b6cfe4f89`, base `f7558c6aa8a9ccc4c81d10cbd8f041fad0e46a64`, diff SHA-256 `0d69b6ac0e86ebcc903ce3a523370da804269d67026e52f948e1c8d03b4294f1`; два независимых `gpt-6-luna high` blind reports одобрили, но после reciprocal adversarial critique оба отозвали approval и согласились на P2 finding: regex в `scripts/package-alpha-macos.sh:93` проверяет только буквальный include spelling и пропускает валидный TOML key `"inclu\u0064e"`, который Cargo 1.94 нормализует в `include`; Cargo затем рекурсивно загружает external config, включая build rustflags, хотя manifest policy обещает `revision_bound_project_config_without_include` (`:215`). Permanent harness покрывает bare include только (`scripts/tests/package-alpha-macos-guards.sh:100-120`), escaped key не проверяет. Critic подтвердил реальный Cargo 1.94 load external config и rustflags в rustc invocation; reviewer подтвердил на основании TOML/Cargo semantics. Verdict `CHANGES REQUESTED`; required: semantic TOML parsing or robust escaped-key rejection plus escaped-key regression. Reviewer disclosed accidental prior-log exposure before report; critic did not report such exposure. Нет иных actionable findings; target-dir implementation/regression accepted. Код не исправлялся в review. Следующий этап только после явного `impl`. |
+| impl (corrective 6) | - [x] | completed | 2026-10-09 | Устранён review finding: packaging guard декодирует quoted TOML keys (`\u`/`\U` и стандартные escapes) и отклоняет semantic key `include`, включая `"inclu\u0064e"`; guard harness получил постоянный escaped-key regression case и проверку отсутствия package output. Обновлены PROJECT_MAP и roadmap. `sh -n scripts/package-alpha-macos.sh scripts/tests/package-alpha-macos-guards.sh` и `git diff --check` прошли. Тесты/build не запускались по impl contract; прежний test evidence для изменённого guard устарел. Следующий этап — только после явного `test`. |
+| test (corrective 6) | - [x] | completed | 2026-10-09 | Запущен `./scripts/tests/package-alpha-macos-guards.sh` — exit 0. Все три assertions прошли: `CARGO_BUILD_TARGET_DIR` отклоняется при заранее созданном stale default-target executable без package output; bare external Cargo `include` отклоняется без package output; escaped semantic key `"inclu\u0064e"` также отклоняется без package output. `sh -n scripts/package-alpha-macos.sh scripts/tests/package-alpha-macos-guards.sh` и `git diff --check` прошли. Проверен shell packaging guard на isolated fixture с fake preflight; native release build, packaged artifact identity и GUI/runtime acceptance в этом corrective test stage не повторялись. Изменённые source/harness уже покрыты этими checks; следующий этап — только после явного `review`. |
+| review (post-commit 2) | - [x] | completed | 2026-10-09 | Candidate `b093e394917d02a62b7cb09a952ff6c4fe0be5e4`, base `45e2efa2cc3981a64b43eeb01f3e4d8b6cfe4f89`, product diff SHA-256 `6446a8509fee9d4b34e26c1fd0882293950f2f54deb1e3e3442ed1813d45312b`. Два независимых `gpt-6-luna high` blind reviews проверили обе изменённые области и обменялись результатами, затем провели severity round. Общий actionable finding: `scripts/package-alpha-macos.sh:157-188` разбирает физические строки без TOML table/multiline-string state и поэтому может ошибочно отклонить валидный revision-bound config, например `[env]` с переменной `include` или multiline string с content line `include = ...`; это false rejection до создания package output, не include bypass и не artifact integrity defect. Оба согласились на severity minor/P3; reviewer A сохранил `CHANGES REQUESTED`, reviewer B завершил `APPROVED`. По репозиторной шкале critical/important требуют блокирующий вердикт, а локализованный false rejection с явным preflight отказом и обходом относится к minor; adjudicated outcome — `APPROVED WITH MINOR FINDING`, без требования corrective impl в этом workflow. Рекомендован TOML-aware root-key detection и регрессии для table-scoped key/multiline string, если будет отдельный corrective change. Reviewer B выполнил временную `cargo metadata` проверку, подтвердившую допустимость table-scoped/multiline формы; project test suite/build/runtime не запускались в review. GUI startup remains unverified due to unavailable GPU. Кандидат и код не изменялись. |
+| quality | - [x] | completed | 2026-10-09 | На candidate `b093e394917d02a62b7cb09a952ff6c4fe0be5e4` выполнены `sh -n scripts/package-alpha-macos.sh scripts/tests/package-alpha-macos-guards.sh` — PASS; native package command `CARGO_TARGET_DIR=/private/tmp/task085-quality.pajrdt/target ./scripts/package-alpha-macos.sh /private/tmp/task085-quality.pajrdt/package` завершился exit 0, release build 30m57s. Изолированный target/output находятся в `/private/tmp/task085-quality.pajrdt`. `manifest.json` распарсен и assertions прошли: source revision ровно совпадает с HEAD, target `aarch64-apple-darwin`, profile `release`, policy `revision_bound_project_config_without_include`, package inputs clean at build; executable SHA-256 `59f4516f8eafa4f3d2dab1ca0768c98ab9865da595a97935986a6c4a311a152a` совпадает с manifest, `file` подтвердил Mach-O 64-bit arm64. Workspace Rust tests/Clippy не повторялись, поскольку candidate меняет только packaging shell и его harness; corrective-6 guard harness PASS зафиксирован на test stage. GUI запуск/playable acceptance не выполнялись: доступность GPU и clean GUI environment остаются непроверенными. Review minor finding про возможный ложный отказ для nested/multiline TOML `include` остаётся явно зафиксированным; quality изменений не вносил. `git status --short` подтверждает сохранность прежних dirty files, артефакты собраны вне checkout. Следующий этап — только после явного `docs`. |
+| docs | - [x] | completed | 2026-10-09 | TASK-085 получил итог implementation/evidence summary, фактические test/quality receipts, review verdict, GUI/GPU limitation, unsupported surfaces и minor TOML false-rejection residual. PROJECT_MAP отражает native package evidence и остаточные ограничения. `git diff --check` прошёл. Product code не менялся. |
+| done | - [x] | completed | 2026-10-09 | Пользователь подтвердил `done` после completed docs. TASK-085 закрыта на bounded candidate `b093e394`: native package build/manifest/artifact binding и guard tests зафиксированы; AC 1, 3 и 5 имеют локальное evidence, а clean playable GUI acceptance (AC 2) и clean-environment smoke receipt (часть AC 4) остаются unverified из-за GPU/clean-device ограничений. Это owner-directed closure с явными residuals, не утверждение полного GUI acceptance или production readiness. Minor TOML false-rejection review finding и unsupported platform/deployment surfaces остаются в итоговом документе. |

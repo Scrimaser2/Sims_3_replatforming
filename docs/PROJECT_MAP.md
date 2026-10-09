@@ -3,6 +3,7 @@
 ## Current snapshot
 
 - `PROJECT_PLAN.md` — целевая архитектура, этапы и критерии MVP.
+- `scripts/package-alpha-macos.sh` и `scripts/run-alpha-macos.sh` — native macOS/Apple Silicon alpha package builder and launcher. TASK-085 is closed on candidate `b093e394`: shell syntax and guard harness passed, native release package/manifest/artifact SHA binding passed. Builder binds output to the resolved target directory and blocks Cargo target-dir aliases and semantic Cargo config include spellings. Review retained one minor false-rejection risk for nested/multiline TOML text; clean playable GUI acceptance remains unverified because the host reports no GPU.
 - `crates/simulation/src/` — renderer-independent domain/runtime spine, fixed tick, deterministic context, scheduler, motives, action lifecycle, bounded trace, activity due/background scheduling и Sim→Lot locations; world types приходят из `crates/world`.
 - `crates/world/src/` — world-owned object types, typed district/region topology, region snapshots и deterministic streaming residency; crate не зависит от simulation.
 - `crates/autonomy/src/` — deterministic Utility/GOAP planner, bounded search, action plans и decision diagnostics.
