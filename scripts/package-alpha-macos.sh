@@ -28,17 +28,62 @@ if ! git rev-parse --show-toplevel >/dev/null 2>&1; then
     exit 1
 fi
 
-if ! git diff --quiet HEAD -- Cargo.toml Cargo.lock crates; then
-    echo "Rust sources or Cargo inputs differ from HEAD; commit them before packaging" >&2
+source_revision=$(git rev-parse HEAD)
+input_paths="Cargo.toml Cargo.lock crates scripts"
+if [ -d .cargo ]; then
+    input_paths="$input_paths .cargo"
+fi
+
+if ! git diff --quiet "$source_revision" -- $input_paths; then
+    echo "build or package inputs differ from HEAD; commit them before packaging" >&2
     exit 1
 fi
 
-untracked_inputs=$(git ls-files --others --exclude-standard -- Cargo.toml Cargo.lock crates \
+untracked_inputs=$(git ls-files --others -- $input_paths \
     | awk '$0 !~ /(^|\/)\.DS_Store$/')
 if [ -n "$untracked_inputs" ]; then
-    echo "untracked Rust sources or Cargo inputs are present; commit them before packaging" >&2
+    echo "untracked build or package inputs are present; commit them before packaging" >&2
     exit 1
 fi
+
+rustc_version=$(rustc --version)
+cargo_version=$(cargo --version)
+case "$rustc_version" in
+    "rustc 1.94.0 "*) ;;
+    *) echo "alpha packaging requires rustc 1.94.0 (found: $rustc_version)" >&2; exit 1 ;;
+esac
+case "$cargo_version" in
+    "cargo 1.94.0 "*) ;;
+    *) echo "alpha packaging requires cargo 1.94.0 (found: $cargo_version)" >&2; exit 1 ;;
+esac
+for variable in RUSTC CFLAGS CC CC_aarch64_apple_darwin SDKROOT MACOSX_DEPLOYMENT_TARGET \
+    RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
+    RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC \
+    CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET \
+    CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS; do
+    eval "value=\${$variable:-}"
+    if [ -n "$value" ]; then
+        echo "alpha packaging does not permit build override $variable" >&2
+        exit 1
+    fi
+done
+
+sdk_version=$(xcrun --sdk macosx --show-sdk-version)
+if [ "$sdk_version" != "26.5" ]; then
+    echo "alpha packaging requires macOS SDK 26.5 (found: $sdk_version)" >&2
+    exit 1
+fi
+developer_dir=$(xcode-select -p)
+if [ "$developer_dir" != "/Library/Developer/CommandLineTools" ]; then
+    echo "alpha packaging requires /Library/Developer/CommandLineTools (found: $developer_dir)" >&2
+    exit 1
+fi
+clang_path=$(xcrun --find clang)
+clang_version=$("$clang_path" --version | sed -n '1p')
+case "$clang_version" in
+    "Apple clang version 21.0.0 "*) ;;
+    *) echo "alpha packaging requires Apple clang 21.0.0 (found: $clang_version)" >&2; exit 1 ;;
+esac
 
 output_parent=$(dirname -- "$output_dir")
 mkdir -p "$output_parent"
@@ -57,6 +102,17 @@ trap cleanup EXIT HUP INT TERM
 
 target=aarch64-apple-darwin
 cargo build --locked --release --target "$target" -p replatform-app --bin replatform
+
+if [ "$(git rev-parse HEAD)" != "$source_revision" ] || ! git diff --quiet "$source_revision" -- $input_paths; then
+    echo "source revision or build/package inputs changed during build" >&2
+    exit 1
+fi
+untracked_inputs=$(git ls-files --others -- $input_paths \
+    | awk '$0 !~ /(^|\/)\.DS_Store$/')
+if [ -n "$untracked_inputs" ]; then
+    echo "untracked build or package inputs appeared during build" >&2
+    exit 1
+fi
 
 if [ -n "${CARGO_TARGET_DIR:-}" ]; then
     case "$CARGO_TARGET_DIR" in
@@ -77,11 +133,8 @@ cp "$binary_path" "$stage_dir/replatform"
 cp "$script_dir/run-alpha-macos.sh" "$stage_dir/run-alpha-macos.sh"
 chmod +x "$stage_dir/run-alpha-macos.sh"
 
-source_revision=$(git rev-parse HEAD)
 lock_sha256=$(shasum -a 256 Cargo.lock | awk '{print $1}')
 binary_sha256=$(shasum -a 256 "$stage_dir/replatform" | awk '{print $1}')
-rustc_version=$(rustc --version)
-cargo_version=$(cargo --version)
 app_version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' crates/app/Cargo.toml | head -n 1)
 fixture_version=$(sed -n 's/^pub const ALPHA_NEIGHBORHOOD_SCHEMA_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' crates/app/src/alpha_neighborhood.rs | head -n 1)
 
@@ -101,14 +154,19 @@ cat > "$stage_dir/manifest.json" <<EOF
   },
   "source": {
     "git_revision": "$source_revision",
-    "rust_inputs_clean_at_build": true,
+    "build_package_inputs_clean_at_build": true,
+    "verified_input_roots": ["Cargo.toml", "Cargo.lock", "crates/", "scripts/", ".cargo/ when present"],
     "cargo_lock_sha256": "$lock_sha256"
   },
   "build": {
     "target": "$target",
     "profile": "release",
     "rustc": "$rustc_version",
-    "cargo": "$cargo_version"
+    "cargo": "$cargo_version",
+    "macos_sdk": "$sdk_version",
+    "developer_directory": "$developer_dir",
+    "clang": "$clang_version",
+    "build_flag_overrides": "rejected"
   },
   "alpha_fixture": {
     "schema_version": $fixture_version,
@@ -118,8 +176,15 @@ cat > "$stage_dir/manifest.json" <<EOF
   },
   "content": {
     "mode": "procedural_alpha_fixture",
-    "external_assets_bundled": false,
-    "proprietary_assets_bundled": false
+    "asset_inventory": [],
+    "asset_inventory_status": "no_external_asset_files",
+    "license": "not_applicable_no_distributed_asset_files",
+    "provenance": {
+      "type": "generated_by_project_code",
+      "source": "crates/app/src/alpha_neighborhood.rs",
+      "fixture_schema_version": $fixture_version,
+      "seed": 42
+    }
   }
 }
 EOF
