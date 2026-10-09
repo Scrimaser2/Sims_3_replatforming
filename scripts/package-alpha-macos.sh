@@ -80,6 +80,123 @@ if [ -n "$profile_overrides" ]; then
     exit 1
 fi
 
+has_top_level_cargo_include() {
+    # Decode quoted TOML keys before comparing with Cargo's semantic key name.
+    awk '
+        function trim(value) {
+            sub(/^[[:space:]]+/, "", value)
+            sub(/[[:space:]]+$/, "", value)
+            return value
+        }
+
+        function decoded_basic_key(value, result, i, character, escape, width, digits, j, digit, codepoint) {
+            result = ""
+            for (i = 1; i <= length(value); i++) {
+                character = substr(value, i, 1)
+                if (character != "\\") {
+                    result = result character
+                    continue
+                }
+
+                escape = substr(value, ++i, 1)
+                if (escape == "u" || escape == "U") {
+                    width = escape == "u" ? 4 : 8
+                    digits = substr(value, i + 1, width)
+                    if (length(digits) != width || digits !~ /^[[:xdigit:]]+$/) {
+                        return ""
+                    }
+                    codepoint = 0
+                    for (j = 1; j <= width; j++) {
+                        digit = index("0123456789abcdef", tolower(substr(digits, j, 1))) - 1
+                        codepoint = codepoint * 16 + digit
+                    }
+                    if (codepoint > 127) {
+                        return "non-ascii-key"
+                    }
+                    result = result sprintf("%c", codepoint)
+                    i += width
+                } else if (escape == "b") {
+                    result = result sprintf("%c", 8)
+                } else if (escape == "t") {
+                    result = result sprintf("%c", 9)
+                } else if (escape == "n") {
+                    result = result sprintf("%c", 10)
+                } else if (escape == "f") {
+                    result = result sprintf("%c", 12)
+                } else if (escape == "r") {
+                    result = result sprintf("%c", 13)
+                } else if (escape == "\\" || escape == "\"") {
+                    result = result escape
+                } else {
+                    return ""
+                }
+            }
+            return result
+        }
+
+        function key_is_cargo_include(raw_key, key, quote, body) {
+            key = trim(raw_key)
+            if (key == "include") {
+                return 1
+            }
+
+            quote = substr(key, 1, 1)
+            if (length(key) < 2 || substr(key, length(key), 1) != quote) {
+                return 0
+            }
+            body = substr(key, 2, length(key) - 2)
+            if (quote == "\"") {
+                return decoded_basic_key(body) == "include"
+            }
+            if (quote == sprintf("%c", 39)) {
+                return body == "include"
+            }
+            return 0
+        }
+
+        {
+            line = $0
+            sub(/^[[:space:]]+/, "", line)
+            if (line == "" || substr(line, 1, 1) == "#") {
+                next
+            }
+            quote = ""
+            escaped = 0
+            equals = 0
+            single_quote = sprintf("%c", 39)
+            for (i = 1; i <= length(line); i++) {
+                character = substr(line, i, 1)
+                if (quote == "\"") {
+                    if (escaped) {
+                        escaped = 0
+                    } else if (character == "\\") {
+                        escaped = 1
+                    } else if (character == quote) {
+                        quote = ""
+                    }
+                } else if (quote == single_quote) {
+                    if (character == quote) {
+                        quote = ""
+                    }
+                } else if (character == "\"" || character == single_quote) {
+                    quote = character
+                } else if (character == "=") {
+                    equals = i
+                    break
+                }
+            }
+            if (equals && key_is_cargo_include(substr(line, 1, equals - 1))) {
+                found = 1
+                exit
+            }
+        }
+
+        END {
+            exit !found
+        }
+    ' "$1"
+}
+
 check_external_cargo_config() {
     config_path=$1
     if [ -f "$config_path" ]; then
@@ -90,7 +207,7 @@ check_external_cargo_config() {
                     exit 1
                 fi
                 # Cargo includes are not part of the revision-bound config input set.
-                if grep -Eq "^[[:space:]]*([\"']include[\"']|include)[[:space:]]*=" "$config_path"; then
+                if has_top_level_cargo_include "$config_path"; then
                     echo "alpha packaging does not permit Cargo config includes: $config_path" >&2
                     exit 1
                 fi

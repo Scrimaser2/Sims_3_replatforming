@@ -124,5 +124,33 @@ if [ -e "$test_root/include-package" ]; then
     exit 1
 fi
 
+cat > "$fixture_repo/.cargo/config.toml" <<'EOF'
+"inclu\u0064e" = ["../../outside.toml"]
+EOF
+git -C "$fixture_repo" add .cargo/config.toml
+git -C "$fixture_repo" commit -qm 'fixture with escaped external Cargo config include key'
+
+if (
+    cd "$fixture_repo"
+    PATH="$fake_bin:$PATH" \
+    HOME="$test_root/home" \
+    CARGO_HOME="$test_root/cargo-home" \
+    ALPHA_TEST_CLANG="$fake_bin/clang" \
+        ./scripts/package-alpha-macos.sh "$test_root/escaped-include-package"
+) > "$test_root/escaped-include.log" 2>&1; then
+    echo 'FAIL: escaped external Cargo config include was accepted' >&2
+    exit 1
+fi
+if ! grep -Fq 'does not permit Cargo config includes' "$test_root/escaped-include.log"; then
+    cat "$test_root/escaped-include.log" >&2
+    echo 'FAIL: escaped config include did not fail at the expected guard' >&2
+    exit 1
+fi
+if [ -e "$test_root/escaped-include-package" ]; then
+    echo 'FAIL: package output was created after rejecting escaped config include' >&2
+    exit 1
+fi
+
 echo 'PASS: target-dir alias cannot package a stale default artifact'
 echo 'PASS: project Cargo config cannot include external settings'
+echo 'PASS: escaped TOML include key is rejected'
