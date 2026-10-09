@@ -65,6 +65,7 @@ for variable in RUSTC RUSTUP_TOOLCHAIN CFLAGS CXXFLAGS CC CXX AR ARFLAGS RANLIB 
     RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
     RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC \
     CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET \
+    CARGO_BUILD_TARGET_DIR \
     CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS; do
     eval "value=\${$variable:-}"
     if [ -n "$value" ]; then
@@ -86,6 +87,11 @@ check_external_cargo_config() {
             "$repo_root/.cargo/config"|"$repo_root/.cargo/config.toml")
                 if [ -L "$config_path" ]; then
                     echo "alpha packaging does not permit symlinked project Cargo config: $config_path" >&2
+                    exit 1
+                fi
+                # Cargo includes are not part of the revision-bound config input set.
+                if grep -Eq "^[[:space:]]*([\"']include[\"']|include)[[:space:]]*=" "$config_path"; then
+                    echo "alpha packaging does not permit Cargo config includes: $config_path" >&2
                     exit 1
                 fi
                 ;;
@@ -138,7 +144,17 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 
 target=aarch64-apple-darwin
-cargo build --locked --release --target "$target" -p replatform-app --bin replatform
+if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+    case "$CARGO_TARGET_DIR" in
+        /*) target_dir=$CARGO_TARGET_DIR ;;
+        *) target_dir="$repo_root/$CARGO_TARGET_DIR" ;;
+    esac
+else
+    target_dir="$repo_root/target"
+fi
+
+cargo build --locked --release --target "$target" --target-dir "$target_dir" \
+    -p replatform-app --bin replatform
 
 if [ "$(git rev-parse HEAD)" != "$source_revision" ] || ! git diff --quiet "$source_revision" -- $input_paths; then
     echo "source revision or build/package inputs changed during build" >&2
@@ -149,15 +165,6 @@ untracked_inputs=$(git ls-files --others -- $input_paths \
 if [ -n "$untracked_inputs" ]; then
     echo "untracked build or package inputs appeared during build" >&2
     exit 1
-fi
-
-if [ -n "${CARGO_TARGET_DIR:-}" ]; then
-    case "$CARGO_TARGET_DIR" in
-        /*) target_dir=$CARGO_TARGET_DIR ;;
-        *) target_dir="$repo_root/$CARGO_TARGET_DIR" ;;
-    esac
-else
-    target_dir="$repo_root/target"
 fi
 
 binary_path="$target_dir/$target/release/replatform"
@@ -205,7 +212,7 @@ cat > "$stage_dir/manifest.json" <<EOF
     "clang": "$clang_version",
     "build_flag_overrides": "rejected",
     "cargo_profile_environment_overrides": "rejected",
-    "cargo_config_policy": "revision_bound_project_config_only"
+    "cargo_config_policy": "revision_bound_project_config_without_include"
   },
   "alpha_fixture": {
     "schema_version": $fixture_version,
