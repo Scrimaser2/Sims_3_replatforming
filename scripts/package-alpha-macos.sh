@@ -33,7 +33,9 @@ if ! git diff --quiet HEAD -- Cargo.toml Cargo.lock crates; then
     exit 1
 fi
 
-if [ -n "$(git ls-files --others --exclude-standard -- Cargo.toml Cargo.lock crates)" ]; then
+untracked_inputs=$(git ls-files --others --exclude-standard -- Cargo.toml Cargo.lock crates \
+    | awk '$0 !~ /(^|\/)\.DS_Store$/')
+if [ -n "$untracked_inputs" ]; then
     echo "untracked Rust sources or Cargo inputs are present; commit them before packaging" >&2
     exit 1
 fi
@@ -56,7 +58,16 @@ trap cleanup EXIT HUP INT TERM
 target=aarch64-apple-darwin
 cargo build --locked --release --target "$target" -p replatform-app --bin replatform
 
-binary_path="$repo_root/target/$target/release/replatform"
+if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+    case "$CARGO_TARGET_DIR" in
+        /*) target_dir=$CARGO_TARGET_DIR ;;
+        *) target_dir="$repo_root/$CARGO_TARGET_DIR" ;;
+    esac
+else
+    target_dir="$repo_root/target"
+fi
+
+binary_path="$target_dir/$target/release/replatform"
 if [ ! -x "$binary_path" ]; then
     echo "Cargo completed without the expected executable: $binary_path" >&2
     exit 1
