@@ -1,6 +1,6 @@
 # Roadmap
 
-Current Focus: TASK-086 test completed — GUI observation receipt записан; следующим требуется явный `review`. Save/load отсутствует в GUI, а визуальное различение 10 Sims не подтверждено при 3 видимых marker positions. TASK-087..088 specs записаны; последующие задачи остаются в очереди согласно зависимостям.
+Current Focus: TASK-086 done: GUI smoke receipt and review/quality/docs records are complete with explicit residual limits. Package binary is no longer available for fresh digest replay; GUI save/load and distinct visual presentation of all 10 Sims remain unverified. TASK-087..088 specs записаны; последующие задачи остаются в очереди согласно зависимостям.
 
 TASK-001 завершил `spec`; TASK-002 закрыт; TASK-003 прошёл review и quality; TASK-005 закрыт; TASK-006 закрыт.
 
@@ -407,7 +407,7 @@ TASK-058 closed: full `spec -> impl -> test -> review -> quality -> docs -> done
 | [TASK-083](tasks/TASK-083.md) | Integrated 10-Sim Alpha Day | done | done / completed | TASK-075..082 |
 | [TASK-084](tasks/TASK-084.md) | 100-Sim / 1-Year Engineering Gate | done | done / completed | TASK-083 |
 | [TASK-085](tasks/TASK-085.md) | MVP Alpha Packaging and Release Gate | done | done / completed | TASK-082..084 |
-| [TASK-086](tasks/TASK-086.md) | Packaged Alpha GUI Acceptance on Target Mac | in_progress | test / completed | TASK-085; GUI receipt recorded; visual distinct-Sim and save/load limits remain |
+| [TASK-086](tasks/TASK-086.md) | Packaged Alpha GUI Acceptance on Target Mac | done | done / completed | bounded GUI receipt recorded; residual limits documented in task |
 
 - TASK-078 repeat `test` round 2 завершён: navigation 26/26, persistence household 10/10, app integration 4/4 (transient retry, typed exhaustion, interruption cleanup), opt-in headless round trip and resource cleanup passed; fmt/diff checks pass. Workspace-wide, GUI and production behavior remain unverified. Awaiting explicit `review`.
 

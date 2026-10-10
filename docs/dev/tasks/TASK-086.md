@@ -1,10 +1,10 @@
 ---
 id: TASK-086
 title: "Packaged Alpha GUI Acceptance on Target Mac"
-status: in_progress
-current_step: test
+status: done
+current_step: done
 step_status: completed
-updated: 2026-10-09
+updated: 2026-10-10
 ---
 
 # Цель
@@ -50,10 +50,10 @@ updated: 2026-10-09
 | spec | - [x] | completed | 2026-10-09 | Зафиксированы граница TASK-082/085, чистый GUI smoke-контракт и GPU/device dependency; runtime не запускался. Ожидается отдельное подтверждение `impl` либо уточнение acceptance, если GUI-путь save/load отсутствует. |
 | impl | - [x] | completed | 2026-10-09 | Запусковой блокер локализован: shell execution context не видит Metal device (`MTLCreateSystemDefaultDevice() == nil`), а macOS GUI-session видит Apple M1 Pro (registry ID `4294969667`). Пакетный runner через временный GUI app wrapper запускает тот же SHA-bound package. Product code/tests не менялись. |
 | test | - [x] | completed | 2026-10-09 | GUI acceptance smoke и structured observation receipt выполнены на Apple M1 Pro / macOS 26.3.1 arm64; подробности ниже. Полный visual distinct-Sim presentation не подтверждён: GUI перечисляет 10 Sims, но в world view наблюдаются 3 различимые marker positions. Save/load UI не найдено; это отмечено как unavailable. Shell-context GPU panic объяснён отдельно и не подменяет GUI result. |
-| review | - [ ] | pending | | |
-| quality | - [ ] | pending | | |
-| docs | - [ ] | pending | | |
-| done | - [ ] | pending | | |
+| review | - [x] | completed | 2026-10-09 | Два независимых blind review на commit `da9432bf633a35b5ab45679b9aa0fbb5ed789b52`, затем два reciprocal-critique раунда. Первые отчёты: оба APPROVED; в споре один reviewer счёл 3 marker positions acceptance gap, critic счёл их явно раскрытым residual. После challenge reviewer оставил CHANGES REQUESTED, critic завершил APPROVED. Adjudication: APPROVED для точности/полноты test receipt — acceptance criteria требуют GUI smoke и отдельного статуса save/load, но не требуют отдельного маркера для каждого Sim. Это не доказывает индивидуальную визуальную различимость 10 Sims и не является утверждением release readiness; residual оставлен в receipt. Код/тесты не менялись. |
+| quality | - [x] | completed | 2026-10-10 | `git diff --check` и проверки согласованности TASK-086/roadmap прошли; receipt SHA/source/target сопоставлены с committed TASK-085 quality receipt. Временный package `/private/tmp/task085-quality.pajrdt/package` уже удалён, поэтому текущая повторная проверка manifest JSON, `file` и actual binary SHA невозможна; эти результаты остаются историческим evidence из TASK-085, не повторной проверкой TASK-086. Rust tests/build не запускались: код и тесты не менялись. Следующий этап — только после явного `docs`. |
+| docs | - [x] | completed | 2026-10-10 | Итоговый документ фиксирует bounded GUI smoke, commit-bound review, quality checks, недоступность временного package для свежего digest replay и все оставшиеся непроверенные поверхности. Gameplay acceptance остаётся ограниченной: GUI save/load отсутствует, 10 Sims перечислены при 3 видимых marker positions, а отдельный screenshot/video artifact не сохранён. |
+| done | - [x] | completed | 2026-10-10 | Пользователь подтвердил `done` после завершения `docs`. TASK-086 закрыта с ограниченным GUI receipt; закрытие не означает отдельную визуальную различимость 10 Sims, GUI save/load, чистый first-run/separate-user launch или release readiness. |
 
 ## GUI observation receipt (2026-10-09)
 
