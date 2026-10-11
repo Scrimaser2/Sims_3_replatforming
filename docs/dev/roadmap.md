@@ -1,6 +1,6 @@
 # Roadmap
 
-Current Focus: TASK-087 test completed; awaiting explicit transition to `review`. Static contract/dependency check passed 8/8; evidence is document-only. Runtime, GUI, save/load and beta workload behavior remain for TASK-088/093/094 acceptance runs.
+Current Focus: TASK-087 test completed on the corrective document candidate: 10 static contract/dependency assertions passed, covering eight exit/evidence criteria, GUI save/load flow, all-Sim visual identity, issue-report/privacy gate, and deferred performance fail-closed behavior. Awaiting explicit transition to `review`; runtime/GUI/save-load evidence remains unverified.
 
 TASK-001 завершил `spec`; TASK-002 закрыт; TASK-003 прошёл review и quality; TASK-005 закрыт; TASK-006 закрыт.
 
@@ -408,7 +408,7 @@ TASK-058 closed: full `spec -> impl -> test -> review -> quality -> docs -> done
 | [TASK-084](tasks/TASK-084.md) | 100-Sim / 1-Year Engineering Gate | done | done / completed | TASK-083 |
 | [TASK-085](tasks/TASK-085.md) | MVP Alpha Packaging and Release Gate | done | done / completed | TASK-082..084 |
 | [TASK-086](tasks/TASK-086.md) | Packaged Alpha GUI Acceptance on Target Mac | done | done / completed | bounded GUI receipt recorded; residual limits documented in task |
-| [TASK-087](tasks/TASK-087.md) | Beta Product Contract and Exit Criteria | in_progress | test / completed | TASK-086; 8/8 static contract/dependency checks passed; runtime evidence deferred to TASK-088/093/094 |
+| [TASK-087](tasks/TASK-087.md) | Beta Product Contract and Exit Criteria | in_progress | test / completed | Corrective candidate static contract/dependency check passed 10 assertions; runtime/GUI/save-load evidence remains deferred; awaiting explicit review |
 
 - TASK-078 repeat `test` round 2 завершён: navigation 26/26, persistence household 10/10, app integration 4/4 (transient retry, typed exhaustion, interruption cleanup), opt-in headless round trip and resource cleanup passed; fmt/diff checks pass. Workspace-wide, GUI and production behavior remain unverified. Awaiting explicit `review`.
 
