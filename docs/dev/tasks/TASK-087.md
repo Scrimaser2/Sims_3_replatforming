@@ -4,7 +4,7 @@ title: "Beta Product Contract and Exit Criteria"
 status: in_progress
 current_step: test
 step_status: completed
-updated: 2026-10-11
+updated: 2026-10-12
 ---
 
 # Цель
@@ -58,7 +58,7 @@ updated: 2026-10-11
 5. **Save/load:** player-visible GUI flow на release build сохраняет прогресс на дне 7, полностью завершает приложение, после повторного запуска загружает сохранение через GUI и показывает восстановленное состояние. Пошаговая видеозапись подтверждает путь игрока. Для каждого из 5 seeds checkpoint дня 7 загружается, stable state совпадает с сохранённым, а исходная и загруженная ветви дают эквивалентный результат после одинаковых 23 игровых дней. Любые исключённые transient fields задокументированы до прогона. TASK-093 владеет GUI acceptance, TASK-088 — seed continuation/state comparison.
 6. **Дефекты:** перед beta нет открытых P0/P1. P2/P3 перечислены с owner и workaround либо явным принятием риска владельцем продукта.
 7. **Performance:** перед performance acceptance зафиксировать численные p95 frame-time и peak-memory бюджеты на минимальной целевой конфигурации; затем каждый бюджет должен пройти на том же release build и workload B. Пока цифры и минимальная конфигурация не установлены, release performance gate остаётся deferred и TASK-094 не может закрыть beta acceptance.
-8. **Issue report/privacy:** на release candidate выполнить обязательный локальный collector; до создания bundle он показывает полный состав файлов/метаданных и позволяет исключить save и logs; save включается только после отдельного явного действия. Проверить обязательные metadata-поля (build version/digest, Mac model, macOS, seed/day, repro steps); относящиеся logs входят по умолчанию, но могут быть исключены. Итоговый manifest подтверждает включение логов, opt-in включение save и выбранные исключения. TASK-094 обязана включить этот check в свой release acceptance/evidence plan и собрать evidence; отсутствие collector receipt блокирует итоговый beta PASS.
+8. **Issue report/privacy:** на release candidate выполнить обязательный локальный collector; до создания bundle он показывает полный состав файлов/метаданных и позволяет исключить save и logs; save включается только после отдельного явного действия. Проверить обязательные metadata-поля (build version/digest, Mac model, macOS, seed/day, repro steps); относящиеся logs входят по умолчанию, но могут быть исключены. Итоговый manifest подтверждает включение логов, opt-in включение save и выбранные исключения. После генерации открыть фактический bundle и сверить все его entries/payload с preview и выбором пользователя: исключённые save/logs отсутствуют в архиве, без отдельного opt-in save payload отсутствует, при opt-in save присутствует, а manifest совпадает с реальным содержимым. TASK-094 обязана включить эти проверки в свой release acceptance/evidence plan и собрать evidence; отсутствие payload-verification receipt блокирует итоговый beta PASS.
 
 Точный minimum macOS/RAM и численные performance бюджеты отложены до profile/build matrix на Mac M1 (первый целевой Apple Silicon профиль согласно `PROJECT_PLAN.md`). Причина: TASK-086 проверяла GUI на M1 Pro/macOS 26.3.1, но не измеряла frame-time/память и не устанавливала нижнюю границу ОС/памяти. TASK-092 должна определить budgets до финального pass/fail прогона, TASK-094 — зафиксировать минимальную конфигурацию и подтвердить release-сценарий на ней. Профилирование даёт basis для бюджета; численные лимиты утверждаются до финального acceptance прогона и не подгоняются после его результата.
 
@@ -93,14 +93,14 @@ updated: 2026-10-11
 | Автономность/стабильность | 5 seed reports с causal chain per Sim, counts completed actions/applied effects, crashes и invariant violations; повторяемость отчётов | TASK-088 |
 | Save/load | GUI-видеозапись: сохранить day-7 state, завершить и заново запустить release app, загрузить state через UI; для каждого seed — snapshot, stable-state comparison и равное 23-дневное продолжение; transient exclusions зафиксированы заранее | TASK-093 (GUI), TASK-088 (continuation) |
 | Defects | Beta known-issues report с severity/owner/workaround; P0/P1 open count = 0 | TASK-094 |
-| Issue report/privacy | Выполненный release collector, предпросмотр состава, bundle manifest с обязательными полями и подтверждёнными opt-in save / исключениями save/logs | TASK-094 |
+| Issue report/privacy | Выполненный release collector; preview и manifest сверены с инвентарём/фактическими payload entries bundle; исключённые save/logs отсутствуют, save включён только после opt-in | TASK-094 |
 | Performance | На минимальной конфигурации release build/workload B: измеренные p95 frame-time и peak memory против утверждённых до финального прогона budgets | TASK-092 (budget/evidence), TASK-094 (release gate) |
 
 ### Pre-run lock и deferred evidence
 
 - TASK-088 обязан закрепить пять seed IDs, canonicalization rules, save/load stable-field set и autonomy activity threshold до первого workload B запуска; запрещено выбирать/менять пороги после просмотра результатов.
 - TASK-093 обязан зафиксировать полный action/content manifest до GUI acceptance. Пока он не готов, criterion 2 не имеет закрытого test set.
-- TASK-094 обязан установить minimum macOS/RAM и перед beta acceptance зафиксировать release artifact, first-run и GUI save/load. Его acceptance/evidence plan обязан включить issue-report/privacy criterion; release run сверяет collector bundle manifest с обязательными полями, opt-in save и выбором исключить save/logs. Без этого evidence итоговый beta PASS запрещён. TASK-086 не доказывает minimum OS/RAM или frame-time/memory budgets: он охватывал M1 Pro/macOS 26.3.1 без таких измерений.
+- TASK-094 обязан установить minimum macOS/RAM и перед beta acceptance зафиксировать release artifact, first-run и GUI save/load. Его acceptance/evidence plan обязан включить issue-report/privacy criterion; release run сверяет обязательные поля и выбор пользователя с реальным inventory/payload созданного bundle, включая отсутствие исключённых save/logs и отсутствие save без opt-in. Без этого evidence итоговый beta PASS запрещён. TASK-086 не доказывает minimum OS/RAM или frame-time/memory budgets: он охватывал M1 Pro/macOS 26.3.1 без таких измерений.
 - Эти deferred inputs не блокируют подготовительные characterization/design tasks, но блокируют фактический workload B pass и итоговый beta PASS до фиксации.
 
 ## Previous test evidence (candidate before corrective impl)
@@ -115,9 +115,9 @@ python3 -c 'from pathlib import Path; r=Path("docs/dev"); a=(r/"tasks/TASK-087.m
 
 Result: `PASS: 8 contract/dependency checks`. This is contract/document validation only; it does not exercise game runtime, GUI, save/load, or beta workload behavior. Those require the owned TASK-088/093/094 acceptance runs.
 
-## Corrective test evidence
+## Previous corrective test evidence (workspace dependencies; not candidate-bound)
 
-2026-10-11: static document contract/dependency check — 10 assertions passed against the corrective contract. It verifies stage/roadmap agreement, dependency task links, selected workload, all eight exit criteria/evidence rows, GUI save/load, per-Sim visual identity, issue-report/privacy handling and ownership, deferred performance fail-closed behavior, and separation of historical evidence from the current candidate. This does not exercise game runtime, GUI, persistence, save/load behavior, or workload B.
+2026-10-11: static document contract/dependency check — 10 assertions passed in the shared worktree. The recorded command read TASK-088/093/094 files that were present there as untracked files but are absent from candidate `7dbbfad91f3a2a528eb4d11f95890fb92be14762`; therefore this receipt cannot be reproduced from a clean checkout of that candidate and is not accepted as its candidate-bound test evidence. It did not exercise game runtime, GUI, persistence, save/load behavior, or workload B.
 
 Exact command (run from repository root):
 
@@ -145,6 +145,36 @@ PY
 ```
 
 Result: `PASS: 10 corrective contract/dependency assertions`.
+
+## Corrective test evidence (self-contained)
+
+2026-10-12: candidate-local static contract check. The command reads only TASK-087 and roadmap, so it does not depend on untracked TASK-088/093/094 files. It checks the selected workload, all eight acceptance/evidence rows, GUI save/load, per-Sim identity, issue-report payload privacy, release-gate ownership, and deferred performance fail-closed rule. This is document-contract evidence only; it does not exercise runtime, GUI, collector implementation, save/load behavior, or workload B.
+
+Exact command (run from repository root):
+
+```sh
+python3 - <<'PY'
+from pathlib import Path
+root = Path('docs/dev')
+task = (root / 'tasks/TASK-087.md').read_text()
+roadmap = (root / 'roadmap.md').read_text()
+assert 'current_step: test' in task
+assert any(f'step_status: {state}' in task for state in ('in_progress', 'completed'))
+assert '10 Sims, 30 игровых дней, обычная скорость' in task and '5 фиксированных seed' in task and 'одинаковых 23 игровых дней' in task
+assert all(key in task for key in ('| First run |', '| Core gameplay loop |', '| Читаемость Sims |', '| Автономность/стабильность |', '| Save/load |', '| Defects |', '| Issue report/privacy |', '| Performance |'))
+assert 'полностью завершает приложение' in task and 'загружает сохранение через GUI' in task and 'TASK-093 (GUI), TASK-088 (continuation)' in task
+assert 'для каждого stable ID' in task and 'однозначно отличающего выбранного Sim' in task and 'различим в world view' in task
+assert 'позволяет исключить save и logs' in task and 'save включается только после отдельного явного действия' in task
+assert 'После генерации открыть фактический bundle' in task and 'сверить все его entries/payload' in task and 'исключённые save/logs отсутствуют в архиве' in task and 'без отдельного opt-in save payload отсутствует' in task and 'manifest совпадает с реальным содержимым' in task
+assert 'TASK-094 обязана включить эти проверки' in task and 'отсутствие payload-verification receipt блокирует итоговый beta PASS' in task
+assert 'release performance gate остаётся deferred и TASK-094 не может закрыть beta acceptance' in task
+assert 'Previous corrective test evidence (workspace dependencies; not candidate-bound)' in task and 'Exact command (run from repository root)' in task
+assert '| [TASK-087](tasks/TASK-087.md) | Beta Product Contract and Exit Criteria | in_progress | test / in_progress |' in roadmap
+print('PASS: 11 self-contained TASK-087 contract assertions')
+PY
+```
+
+Result: `PASS: 11 self-contained TASK-087 contract assertions`.
 ## Scope / ограничения
 
 Эта задача утверждает контракт и границы, не реализует игру и не выбирает механику молча. При отсутствии ответа на продуктовые решения фиксируются открытые вопросы, а переход к зависимым implementation tasks не начинается.
@@ -163,14 +193,29 @@ Candidate: `9bda2a476dec4add019a0f49a6b73c10acc8a808` (`docs(task): define beta 
 
 По явному переходу владельца `review -> impl` от 2026-10-11 beta acceptance/evidence исправлены в рамках исходного document-only scope: GUI save/load привязан к player-visible save, cold relaunch и UI load; каждый Sim обязан иметь различимый in-world cue для своего stable ID; обязательная проверка local issue collector/privacy добавлена в exit criteria и evidence matrix с владельцем TASK-094. Сохранены исходные findings как review evidence. Product code/tests не менялись. Предыдущий static contract check и review относятся к прежнему кандидату и не подтверждают эти corrective edits; следующая требуемая стадия — `test` после отдельного подтверждения.
 
+## Review results (candidate `7dbbfad91f3a2a528eb4d11f95890fb92be14762`)
+
+Два независимых слепых review на `gpt-6-luna high` выполнены на commit tree кандидата; затем оба рецензента сверили и оспорили выводы друг друга. Незакоммиченные изменения worktree и untracked TASK-088/093/094 не считались частью кандидата.
+
+1. **P1 — Privacy gate доверяет manifest, но не проверяет payload bundle.** В candidate `:61`, `:96` и `:103` требуют preview, выбора исключений и manifest, но не требуют проверить фактические файлы итогового архива. Collector может оставить save/logs в bundle, пометить их исключёнными в manifest и пройти acceptance; при последующей передаче архива это может раскрыть данные, которые пользователь исключил. Требуемое исправление: сверить состав созданного bundle с выбором пользователя, проверить фактическое отсутствие исключённых save/log entries и проверить включение save только после opt-in. Оба reviewers подтвердили finding при перекрёстной критике.
+2. **P2 — Записанный 10-assertion test receipt не воспроизводим из commit.** Команда candidate `:130-142` открывает TASK-088, TASK-093 и TASK-094; `git ls-tree -r --name-only 7dbbfad91f3a2a528eb4d11f95890fb92be14762 docs/dev/tasks/` показывает, что эти файлы в commit отсутствуют. Чистый checkout падает при чтении dependency docs до assertions; ранее успешный запуск зависел от untracked файлов текущего worktree и не доказывает candidate-bound test result. Требуемое исправление: сделать проверку самодостаточной относительно committed files либо отдельно зафиксировать/привязать зависимости к кандидату и повторить test. Оба reviewers подтвердили finding после обсуждения.
+
+**Отклонённый при критике пункт:** reviewer B предположил, что generic selected highlight не доказывает visual identity. Оба рецензента не подтвердили этот finding: критерий `:56` явно допускает selected state/highlight как читаемый cue и требует per-ID UI-to-world mapping; постоянный уникальный облик каждого Sim не был явно принят как контракт. Это остаётся вопросом интерпретации, не текущим finding.
+
+**Вердикт: CHANGES REQUESTED.** Privacy payload gap — blocker; candidate-bound test receipt требует corrective action. Review остаётся документным. GUI, release save/load, collector implementation/payload, workload B и runtime не проверялись; тесты в review не запускались. Во время review проверены commit diff, candidate task/roadmap/map, `git ls-tree` dependency presence, и `git diff --check`; последний прошёл.
+
+## Corrective impl round 2
+
+По явному переходу владельца `review -> impl` от 2026-10-11 release privacy acceptance усилен сверкой реального payload/inventory bundle с preview, user choices и manifest; excluded save/logs обязаны отсутствовать, save разрешён в payload только после opt-in. Предыдущий 10-assertion запуск сохранён как историческое evidence shared worktree, но не candidate-bound: его зависимости TASK-088/093/094 отсутствуют в commit tree. Ни одна test-команда или тестовый artifact на этом этапе не меняется. Следующий явно разрешённый `test` должен быть самодостаточным на committed candidate (или проверять внешние files только при их наличии в candidate tree) и записать новый receipt. Runtime/GUI/collector не проверялись; product code/tests не менялись.
+
 ## Журнал этапов
 
 | Этап | Готово | Состояние | Дата | Результат / основание |
 | --- | --- | --- | --- | --- |
 | spec | - [x] | completed | 2026-10-09 | Подготовлены области обязательных beta-решений и критерий измеримости; конкретные продуктовые значения требуют подтверждения владельца до `impl`. |
-| impl | - [x] | completed | 2026-10-11 | В corrective document-only impl исправлены три contract/evidence gap: player-visible GUI save/quit/relaunch/load; различимый world-view cue для каждого из 10 stable IDs; обязательный локальный issue collector/privacy check, который TASK-094 должен включить в release plan, иначе beta PASS запрещён. Предыдущий test/review evidence привязан к старому кандидату и не переносится. Gameplay code/tests не менялись. Следующий этап — `test` только после явного подтверждения. |
-| test | - [x] | completed | 2026-10-11 | Static contract/dependency check выполнен для corrective candidate: 10 assertions passed. Он покрывает stage/roadmap sync, workload, 8 exit/evidence rows, GUI save/load, визуальную идентификацию 10 Sims, issue-report/privacy ownership и fail-closed performance. Только документное evidence; GUI/runtime/save-load/workload не запускались. Точная команда и вывод записаны в `Corrective test evidence`. |
-| review | - [ ] | pending | | Предыдущий candidate `9bda2a476dec4add019a0f49a6b73c10acc8a808` получил CHANGES REQUESTED после двух независимых `gpt-6-luna high` review и взаимной критики; findings сохранены выше. Новый corrective candidate требует свежего review после завершённого test и явного перехода. |
+| impl | - [x] | completed | 2026-10-11 | Privacy acceptance теперь требует сверять реальный bundle inventory/payload с preview, user choices и manifest, проверяя отсутствие исключённых save/logs и отсутствие save без opt-in. Предыдущий 10-assertion receipt признан историческим/non-candidate-bound, поскольку команда читала untracked dependency docs; тест-команда и артефакт не менялись на impl. Self-contained candidate-bound rerun подготовлен как требование следующего явного `test` перехода. Runtime/GUI/collector не проверялись. |
+| test | - [x] | completed | 2026-10-12 | Самодостаточная static contract проверка прошла: 11 assertions; команда читала только TASK-087 и roadmap и подтвердила contract/evidence rows, включая bundle payload privacy gate. Runtime, GUI, collector implementation, save/load behavior и workload B не запускались. Новый candidate требует свежего review. |
+| review | - [ ] | pending | | Предыдущий candidate `7dbbfad91f3a2a528eb4d11f95890fb92be14762` получил CHANGES REQUESTED после двух независимых review и reciprocal critique: P1 privacy payload verification и P2 test receipt вне clean candidate tree; visual identity finding отозван. Детали в `Review results`. После текущего corrective test потребуется свежий review по явному переходу. |
 | quality | - [ ] | pending | | |
 | docs | - [ ] | pending | | |
 | done | - [ ] | pending | | |
