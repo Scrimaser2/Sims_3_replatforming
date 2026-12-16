@@ -1,0 +1,15 @@
+# Cargo build output
+/target/
+
+# macOS metadata
+.DS_Store
+
+# Editors and IDEs
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+*~
+__pycache__/
+*.pyc

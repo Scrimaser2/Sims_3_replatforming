@@ -153,6 +153,111 @@ fn dispatch_diagnostics_keep_pending_separate_from_legacy_failed_counter() {
     assert!(context.relationships.is_empty());
 }
 
+fn pending_dispatch_fixture(
+    traversal_ticks: u32,
+) -> (
+    replatform_simulation::WorldState,
+    replatform_simulation::SimulationContext,
+) {
+    let (mut world, mut context) = fresh_dispatch_fixture(42);
+    let template = world.sims[0].clone();
+    for id in [3, 4] {
+        world.sims.push(replatform_simulation::Sim {
+            id: replatform_simulation::SimId(id),
+            ..template.clone()
+        });
+        world.sim_positions.insert(
+            replatform_simulation::SimId(id),
+            replatform_simulation::CellId(2),
+        );
+        context.sim_lots.insert(
+            replatform_simulation::SimId(id),
+            replatform_simulation::LotId(1),
+        );
+    }
+    for sim in &mut world.sims {
+        sim.social_need = replatform_simulation::Motive::new(0.2, 0.0, world.time);
+    }
+    world.sim_positions.insert(
+        replatform_simulation::SimId(1),
+        replatform_simulation::CellId(1),
+    );
+    world.sim_positions.insert(
+        replatform_simulation::SimId(2),
+        replatform_simulation::CellId(2),
+    );
+    world.layout = replatform_world::HouseLayout {
+        portals: vec![replatform_world::Portal {
+            id: replatform_world::PortalId(1),
+            from: replatform_simulation::CellId(1),
+            to: replatform_simulation::CellId(2),
+            traversal_ticks,
+            open: true,
+            bidirectional: true,
+        }],
+        ..replatform_world::HouseLayout::default()
+    };
+    (world, context)
+}
+
+#[test]
+fn pending_interaction_stops_the_pass_without_inflating_failed_count() {
+    // M-APP-04: with a slow first approach the interaction stays pending;
+    // the policy must stop instead of counting a busy refusal per later pair.
+    let (mut world, mut context) = pending_dispatch_fixture(5);
+    let mut coordinator = InteractionCoordinator::new();
+    let mut reservations = replatform_navigation::ReservationTable::default();
+    let mut trace = replatform_simulation::SimulationTrace::default();
+
+    let (report, _, dispatch) = advance_autonomous_relationship_policy_with_dispatch_diagnostics(
+        &mut world,
+        &mut context,
+        &mut coordinator,
+        &mut reservations,
+        &mut trace,
+        &AutonomousRelationshipConfig {
+            enabled: true,
+            ..AutonomousRelationshipConfig::default()
+        },
+    );
+
+    assert_eq!(report.started, 1);
+    assert_eq!(report.completed, 0);
+    assert_eq!(report.failed, 1, "only the single pending pair counts once");
+    assert_eq!(report.pairs_considered, 1);
+    assert_eq!(dispatch.attempted, 1);
+    assert_eq!(dispatch.pending, 1);
+    assert_eq!(dispatch.start_rejected, 0);
+    assert_eq!(dispatch.terminal_failed, 0);
+    assert!(dispatch.start_failures.is_empty());
+    assert!(coordinator.is_active());
+
+    // Negative control: with a one-tick approach the first interaction
+    // completes immediately and the pass proceeds to further pairs.
+    let (mut world, mut context) = pending_dispatch_fixture(1);
+    let mut coordinator = InteractionCoordinator::new();
+    let mut reservations = replatform_navigation::ReservationTable::default();
+    let mut trace = replatform_simulation::SimulationTrace::default();
+    let (report, _, dispatch) = advance_autonomous_relationship_policy_with_dispatch_diagnostics(
+        &mut world,
+        &mut context,
+        &mut coordinator,
+        &mut reservations,
+        &mut trace,
+        &AutonomousRelationshipConfig {
+            enabled: true,
+            ..AutonomousRelationshipConfig::default()
+        },
+    );
+    assert_eq!(dispatch.pending, 0);
+    assert_eq!(report.failed, 0);
+    assert!(report.completed >= 1);
+    assert!(
+        dispatch.attempted > 1,
+        "completed pass must reach later pairs"
+    );
+}
+
 #[test]
 fn relationship_policy_resumes_pending_greet_and_receives_dyadic_insult_response() {
     let (mut world, mut context) = fresh_dispatch_fixture(42);

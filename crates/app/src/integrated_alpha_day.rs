@@ -23,7 +23,6 @@ use replatform_world::{
 use serde::{Deserialize, Serialize};
 
 pub const INTEGRATED_ALPHA_DAY_SCHEMA_VERSION: u16 = 1;
-const CHECKPOINT_TICK: u64 = TICKS_PER_DAY / 2;
 const WORK_CAREER: CareerId = CareerId(1);
 const WORK_UNIT: WorkUnitId = WorkUnitId(1);
 const WORK_INCOME: Money = Money(250);
@@ -31,11 +30,24 @@ const STORY_SIM: SimId = SimId(10);
 const MAX_OWNER_EVENTS: usize = 64;
 const MAX_OWNER_EVENT_SAMPLES_PER_KIND: usize = 8;
 
+/// Split-checkpoint tick: TASK-087 day-7 for long horizons, half-target for
+/// short ones, so the classic one-day golden (half day) is preserved.
+fn checkpoint_tick_for(target_ticks: u64) -> u64 {
+    (7 * TICKS_PER_DAY).min(target_ticks / 2)
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct IntegratedAlphaDayManifest {
     pub schema_version: u16,
     pub seed: u64,
     pub household_count: u8,
+    /// Number of in-game days to run (1 = classic one-day fixture).
+    #[serde(default = "default_alpha_days")]
+    pub days: u64,
+}
+
+const fn default_alpha_days() -> u64 {
+    1
 }
 
 impl Default for IntegratedAlphaDayManifest {
@@ -44,6 +56,7 @@ impl Default for IntegratedAlphaDayManifest {
             schema_version: INTEGRATED_ALPHA_DAY_SCHEMA_VERSION,
             seed: 42,
             household_count: 3,
+            days: 1,
         }
     }
 }
@@ -111,6 +124,8 @@ pub struct IntegratedAlphaDayReport {
     pub trace_failures: u64,
     pub replay_digest: u64,
     pub invariant_violations: usize,
+    /// Completed hunger-restoration effects per Sim (continuous branch).
+    pub action_effects_by_sim: std::collections::BTreeMap<SimId, u64>,
     /// Run order: restored continuation, uninterrupted, repeated.
     pub branch_diagnostics: [IntegratedAlphaDayBranchDiagnostics; 3],
 }
@@ -143,9 +158,15 @@ pub fn run_integrated_alpha_day(
 ) -> Result<IntegratedAlphaDayReport, IntegratedAlphaDayError> {
     if manifest.schema_version != INTEGRATED_ALPHA_DAY_SCHEMA_VERSION
         || !(2..=4).contains(&manifest.household_count)
+        || !(1..=366).contains(&manifest.days)
     {
         return Err(IntegratedAlphaDayError::InvalidManifest);
     }
+    let target_ticks = manifest
+        .days
+        .checked_mul(TICKS_PER_DAY)
+        .ok_or(IntegratedAlphaDayError::InvalidManifest)?;
+    let checkpoint_tick_value = checkpoint_tick_for(target_ticks);
     let mut fixture = build_alpha_neighborhood(AlphaNeighborhoodManifest {
         seed: manifest.seed,
         household_count: manifest.household_count,
@@ -154,13 +175,29 @@ pub fn run_integrated_alpha_day(
     .map_err(|_| IntegratedAlphaDayError::Setup("alpha fixture invalid"))?;
     let initial_count = fixture.world.sims.len();
     install_work(&mut fixture.world, &mut fixture.context)?;
-    install_story_sim(&mut fixture.world, &mut fixture.context)?;
+    install_story_sim(
+        &mut fixture.world,
+        &mut fixture.context,
+        checkpoint_tick_value,
+    )?;
     constrain_fixture_social_need(&mut fixture.world);
     install_public_route(&mut fixture.district, &fixture.context)?;
 
     let mut continuous = into_day_state(fixture)?;
     let mut restored = clone_fixture(&continuous)?;
-    let checkpoint_counts = run_to(&mut restored, CHECKPOINT_TICK)?;
+    let checkpoint_counts = run_to(&mut restored, checkpoint_tick_value)?;
+    ensure_checkpoint_quiescent(&restored)?;
+    // Summarize the pre-checkpoint evidence window before discarding the
+    // in-memory branch. The same deterministic prefix is later cut from the
+    // continuous branch so only post-checkpoint events are compared.
+    let checkpoint_owner_count = restored.owner_event_count;
+    let checkpoint_owner_counts = restored.owner_event_counts.clone();
+    let checkpoint_trip_done = restored
+        .owner_event_counts
+        .get(&IntegratedAlphaDayEventKind::MultiLotTravelCompleted)
+        .copied()
+        .unwrap_or_default()
+        > 0;
     let checkpoint_bytes = encode(snapshot(
         &restored.world,
         &restored.context,
@@ -177,30 +214,75 @@ pub fn run_integrated_alpha_day(
         && checkpoint_restore.context.snapshot() == restored.context.snapshot()
         && checkpoint_restore.district.as_ref() == Some(&restored.district)
         && checkpoint_restore.streaming.as_ref() == Some(&restored.streaming);
-    restored.world = checkpoint_restore.world;
-    restored.context = checkpoint_restore.context;
-    restored.district = checkpoint_restore
-        .district
-        .ok_or(IntegratedAlphaDayError::Setup(
-            "district missing on restore",
-        ))?;
-    restored.streaming = checkpoint_restore
-        .streaming
-        .ok_or(IntegratedAlphaDayError::Setup(
-            "streaming missing on restore",
-        ))?;
-    let resumed_counts = run_to(&mut restored, TICKS_PER_DAY)?;
-    let continuous_counts = run_to(&mut continuous, TICKS_PER_DAY)?;
+    let public_lot = restored.public_lot;
+    // Leases are runtime-only and are normalized to zero on restore (I-12),
+    // so the resumed branch cannot inherit the pre-checkpoint lease baseline.
+    let expected_streaming_lease_counts = std::collections::BTreeMap::new();
+    // The resumed branch is rebuilt exclusively from the checkpoint. Runtime
+    // owners (coordinator, reservations, route, diagnostics, owner evidence)
+    // are not part of SavePayload and therefore start fresh.
+    restored = DayState {
+        world: checkpoint_restore.world,
+        context: checkpoint_restore.context,
+        district: checkpoint_restore
+            .district
+            .ok_or(IntegratedAlphaDayError::Setup(
+                "district missing on restore",
+            ))?,
+        streaming: checkpoint_restore
+            .streaming
+            .ok_or(IntegratedAlphaDayError::Setup(
+                "streaming missing on restore",
+            ))?,
+        expected_streaming_lease_counts,
+        trace: SimulationTrace::default(),
+        reservations: ReservationTable::default(),
+        macro_reservations: MacroLinkReservations::default(),
+        interactions: crate::InteractionCoordinator::new(),
+        public_lot,
+        route: None,
+        trip_done: checkpoint_trip_done,
+        owner_events: Vec::new(),
+        owner_event_count: 0,
+        owner_event_counts: std::collections::BTreeMap::new(),
+        owner_event_digest: 14_695_981_039_346_656_037,
+        owner_tail_digest: None,
+        action_progress: std::collections::BTreeMap::new(),
+        stalled_actions: std::collections::BTreeSet::new(),
+        action_effects_by_sim: std::collections::BTreeMap::new(),
+    };
+    let resumed_counts = run_to(&mut restored, target_ticks)?;
+    let continuous_checkpoint_run = run_to(&mut continuous, checkpoint_tick_value)?;
+    ensure_checkpoint_quiescent(&continuous)?;
+    continuous.owner_tail_digest = Some(14_695_981_039_346_656_037);
+    let continuous_tail_run = run_to(&mut continuous, target_ticks)?;
+    let continuous_counts = merge_run_counts(&continuous_checkpoint_run, &continuous_tail_run);
     let (repeated, repeated_counts) = run_full(manifest)?;
 
     let continuous_state = canonical_state(&continuous)?;
     let restored_state = canonical_state(&restored)?;
     let repeated_state = canonical_state(&repeated)?;
     let continuous_events = owner_evidence_bytes(&continuous);
-    let restored_events = owner_evidence_bytes(&restored);
     let repeated_events = owner_evidence_bytes(&repeated);
     let digest = stable_digest(&continuous_state);
-    let event_equal = continuous_events == restored_events;
+    let continuous_tail_count = continuous
+        .owner_event_count
+        .saturating_sub(checkpoint_owner_count);
+    let mut continuous_tail_counts = std::collections::BTreeMap::new();
+    for (kind, count) in &continuous.owner_event_counts {
+        let delta = count.saturating_sub(
+            checkpoint_owner_counts
+                .get(kind)
+                .copied()
+                .unwrap_or_default(),
+        );
+        if delta > 0 {
+            continuous_tail_counts.insert(*kind, delta);
+        }
+    }
+    let event_equal = restored.owner_event_count == continuous_tail_count
+        && restored.owner_event_counts == continuous_tail_counts
+        && continuous.owner_tail_digest == Some(restored.owner_event_digest);
     let final_equal = continuous_state == restored_state && event_equal;
     let replay_digest = stable_digest(&replay_bytes(&continuous_state, &continuous_events));
     let branch_diagnostics = [
@@ -327,7 +409,7 @@ pub fn run_integrated_alpha_day(
         completed_trips: usize::from(continuous.trip_done),
         social_events: continuous.context.applied_interactions.len(),
         aging_events: usize::from(adult_story),
-        checkpoint_tick: Tick(CHECKPOINT_TICK),
+        checkpoint_tick: Tick(checkpoint_tick_value),
         restore_equal: restored_equal,
         replay_equal: final_equal,
         repeated_equal: continuous_state == repeated_state && continuous_events == repeated_events,
@@ -351,19 +433,20 @@ pub fn run_integrated_alpha_day(
         trace_failures,
         replay_digest,
         invariant_violations,
+        action_effects_by_sim: continuous.action_effects_by_sim.clone(),
         branch_diagnostics,
     };
     if report.autonomy_decisions == 0 {
         return Err(IntegratedAlphaDayError::EventMissing("autonomy decision"));
     }
     if !report.valid
-        || report.ticks != TICKS_PER_DAY
+        || report.ticks != target_ticks
         || report
             .branch_diagnostics
             .iter()
-            .any(|branch| branch.ticks != TICKS_PER_DAY)
-        || checkpoint_counts.ticks + resumed_counts.ticks != TICKS_PER_DAY
-        || continuous_counts.ticks != TICKS_PER_DAY
+            .any(|branch| branch.ticks != target_ticks)
+        || checkpoint_counts.ticks + resumed_counts.ticks != target_ticks
+        || continuous_counts.ticks != target_ticks
         || checkpoint_counts.daily_failures + resumed_counts.daily_failures
             != continuous_counts.daily_failures
         || continuous_events != repeated_events
@@ -400,8 +483,10 @@ struct DayState {
     owner_event_count: u64,
     owner_event_counts: std::collections::BTreeMap<IntegratedAlphaDayEventKind, u64>,
     owner_event_digest: u64,
+    owner_tail_digest: Option<u64>,
     action_progress: std::collections::BTreeMap<SimId, ActionProgress>,
     stalled_actions: std::collections::BTreeSet<SimId>,
+    action_effects_by_sim: std::collections::BTreeMap<SimId, u64>,
 }
 
 struct RunCounts {
@@ -421,6 +506,18 @@ fn merge_failure_kinds(
         *total = total.saturating_add(*count);
     }
     merged
+}
+
+fn merge_run_counts(first: &RunCounts, second: &RunCounts) -> RunCounts {
+    RunCounts {
+        ticks: first.ticks.saturating_add(second.ticks),
+        decisions: first.decisions.saturating_add(second.decisions),
+        daily_failures: first.daily_failures.saturating_add(second.daily_failures),
+        daily_failure_kinds: merge_failure_kinds(
+            &first.daily_failure_kinds,
+            &second.daily_failure_kinds,
+        ),
+    }
 }
 
 fn clone_fixture(source: &DayState) -> Result<DayState, IntegratedAlphaDayError> {
@@ -457,8 +554,10 @@ fn clone_fixture(source: &DayState) -> Result<DayState, IntegratedAlphaDayError>
         owner_event_count: source.owner_event_count,
         owner_event_counts: source.owner_event_counts.clone(),
         owner_event_digest: source.owner_event_digest,
+        owner_tail_digest: None,
         action_progress: source.action_progress.clone(),
         stalled_actions: source.stalled_actions.clone(),
+        action_effects_by_sim: source.action_effects_by_sim.clone(),
     })
 }
 
@@ -513,8 +612,10 @@ fn into_day_state(
         owner_event_count: 0,
         owner_event_counts: std::collections::BTreeMap::new(),
         owner_event_digest: 14_695_981_039_346_656_037,
+        owner_tail_digest: None,
         action_progress: std::collections::BTreeMap::new(),
         stalled_actions: std::collections::BTreeSet::new(),
+        action_effects_by_sim: std::collections::BTreeMap::new(),
     })
 }
 
@@ -555,6 +656,7 @@ fn install_work(
 fn install_story_sim(
     world: &mut WorldState,
     context: &mut SimulationContext,
+    checkpoint_tick: u64,
 ) -> Result<(), IntegratedAlphaDayError> {
     let mut child = world
         .sims
@@ -565,7 +667,7 @@ fn install_story_sim(
     child.hunger = Motive::default();
     child.social_need = Motive::default();
     child.actions.clear();
-    context.lifecycle.policy.newborn_ticks = CHECKPOINT_TICK;
+    context.lifecycle.policy.newborn_ticks = checkpoint_tick;
     world.sims.retain(|sim| sim.id != STORY_SIM);
     register_birth(world, context, child, Tick(0))
         .map_err(|_| IntegratedAlphaDayError::Setup("story lifecycle registration rejected"))?;
@@ -664,6 +766,61 @@ fn install_public_route(
     Ok(())
 }
 
+fn ensure_checkpoint_quiescent(state: &DayState) -> Result<(), IntegratedAlphaDayError> {
+    let quiescent = state.route.is_none()
+        && state.macro_reservations.is_empty()
+        && state.reservations.reservations().is_empty()
+        && !state.interactions.is_active()
+        && state.world.movements.is_empty();
+    if quiescent {
+        Ok(())
+    } else {
+        Err(IntegratedAlphaDayError::Setup(
+            "integrated checkpoint is not quiescent",
+        ))
+    }
+}
+
+/// Advances the integrated trip route by one tick.
+///
+/// `advance_macro_route_progress` returns `Some(lot)` after every edge, but
+/// region leases and macro-link reservations are released only when the
+/// route finishes (I-9). The route is therefore dropped and the completion
+/// event recorded solely on `is_complete()`, never on the first edge.
+fn advance_trip_route(state: &mut DayState, tick: u64) -> Result<bool, IntegratedAlphaDayError> {
+    let completed = {
+        let Some(progress) = state.route.as_mut() else {
+            return Ok(false);
+        };
+        advance_macro_route_progress(
+            &state.district,
+            &mut state.streaming,
+            &mut state.macro_reservations,
+            &mut state.world,
+            &mut state.context,
+            progress,
+            tick,
+        )
+        .map_err(IntegratedAlphaDayError::Route)?;
+        progress.is_complete()
+    };
+    if !completed {
+        return Ok(false);
+    }
+    state.trip_done = true;
+    state.route = None;
+    push_owner_event(
+        state,
+        IntegratedAlphaDayEvent {
+            tick: Tick(tick),
+            kind: IntegratedAlphaDayEventKind::MultiLotTravelCompleted,
+            subject: SimId(1).0,
+            value: state.public_lot.0.into(),
+        },
+    )?;
+    Ok(true)
+}
+
 fn run_to(state: &mut DayState, target_tick: u64) -> Result<RunCounts, IntegratedAlphaDayError> {
     let scheduler = Scheduler::default()
         .with_phase_system(SimulationPhase::Autonomy, advance_autonomous_career_system)
@@ -748,31 +905,7 @@ fn run_to(state: &mut DayState, target_tick: u64) -> Result<RunCounts, Integrate
                 },
             )?;
         }
-        if let Some(progress) = state.route.as_mut() {
-            let arrived = advance_macro_route_progress(
-                &state.district,
-                &mut state.streaming,
-                &mut state.macro_reservations,
-                &mut state.world,
-                &mut state.context,
-                progress,
-                tick,
-            )
-            .map_err(IntegratedAlphaDayError::Route)?;
-            if arrived.is_some() {
-                state.trip_done = true;
-                state.route = None;
-                push_owner_event(
-                    state,
-                    IntegratedAlphaDayEvent {
-                        tick: Tick(tick),
-                        kind: IntegratedAlphaDayEventKind::MultiLotTravelCompleted,
-                        subject: SimId(1).0,
-                        value: state.public_lot.0.into(),
-                    },
-                )?;
-            }
-        }
+        advance_trip_route(state, tick)?;
         let lots_before_daily_step = state.context.sim_lots.clone();
         let report = crate::advance_daily_step_with_scheduler(
             &scheduler,
@@ -833,6 +966,13 @@ fn run_to(state: &mut DayState, target_tick: u64) -> Result<RunCounts, Integrate
             })
             .collect::<Vec<_>>();
         for event in trace_events {
+            if event.kind == IntegratedAlphaDayEventKind::ActionEffectApplied {
+                let total = state
+                    .action_effects_by_sim
+                    .entry(SimId(event.subject))
+                    .or_default();
+                *total = total.saturating_add(1);
+            }
             push_owner_event(state, event)?;
         }
         let settlement_events = state
@@ -873,19 +1013,35 @@ fn run_full(
     .map_err(|_| IntegratedAlphaDayError::Setup("alpha fixture invalid"))?;
     let mut state = into_day_state(fixture)?;
     install_work(&mut state.world, &mut state.context)?;
-    install_story_sim(&mut state.world, &mut state.context)?;
+    let target_ticks = manifest
+        .days
+        .checked_mul(TICKS_PER_DAY)
+        .ok_or(IntegratedAlphaDayError::InvalidManifest)?;
+    install_story_sim(
+        &mut state.world,
+        &mut state.context,
+        checkpoint_tick_for(target_ticks),
+    )?;
     constrain_fixture_social_need(&mut state.world);
     install_public_route(&mut state.district, &state.context)?;
-    let counts = run_to(&mut state, TICKS_PER_DAY)?;
+    let counts = run_to(&mut state, target_ticks)?;
     Ok((state, counts))
 }
 
 fn canonical_state(state: &DayState) -> Result<Vec<u8>, IntegratedAlphaDayError> {
+    // Streaming lease counts are runtime-only (I-12 policy A): restore
+    // normalizes them to zero, so branch comparison must use the same
+    // normalization to avoid masking a real canonical divergence behind a
+    // runtime-only field.
+    let mut streaming = state.streaming.clone();
+    for lease in streaming.regions.values_mut() {
+        lease.lease_count = 0;
+    }
     encode(snapshot(
         &state.world,
         &state.context,
         Some(state.district.clone()),
-        Some(state.streaming.clone()),
+        Some(streaming),
     ))
     .map_err(|error| IntegratedAlphaDayError::Persistence(format!("{error:?}")))
 }
@@ -981,6 +1137,9 @@ fn push_owner_event(
     for byte in owner_events_bytes(std::slice::from_ref(&event)) {
         state.owner_event_digest =
             (state.owner_event_digest ^ u64::from(byte)).wrapping_mul(1_099_511_628_211);
+        if let Some(tail) = state.owner_tail_digest.as_mut() {
+            *tail = (*tail ^ u64::from(byte)).wrapping_mul(1_099_511_628_211);
+        }
     }
     let category_samples = state
         .owner_events

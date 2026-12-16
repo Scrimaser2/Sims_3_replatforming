@@ -145,3 +145,85 @@ fn household_split_rejects_stale_topology_without_mutation() {
     assert_eq!(world, before_world);
     assert_eq!(context.snapshot(), before_context);
 }
+
+fn two_household_setup() -> (WorldState, SimulationContext) {
+    let mut world = demo_world();
+    world.households.push(Household { id: HouseholdId(2) });
+    world.sims.push(Sim {
+        id: SimId(2),
+        household: HouseholdId(2),
+        hunger: Motive::default(),
+        social_need: Motive::default(),
+        actions: ActionQueue::new(),
+        next_action_id: 1,
+    });
+    let mut context = SimulationContext::new(SimulationSeed(9));
+    context.population.policy.topology_epoch = Some(4);
+    context.household_homes.insert(HouseholdId(1), LotId(1));
+    context.household_homes.insert(HouseholdId(2), LotId(2));
+    (world, context)
+}
+
+#[test]
+fn move_household_home_rejects_occupied_lot_without_mutation() {
+    let (world, mut context) = two_household_setup();
+    let before_world = world.clone();
+    let before_context = context.snapshot();
+    let known_lots = BTreeSet::from([LotId(1), LotId(2), LotId(3)]);
+
+    assert_eq!(
+        move_household_home(
+            &world,
+            &mut context,
+            HouseholdId(1),
+            LotId(2),
+            Some(4),
+            Some(&known_lots),
+        ),
+        Err(HouseholdTransitionError::OccupiedHomeLot(LotId(2)))
+    );
+    assert_eq!(world, before_world);
+    assert_eq!(context.snapshot(), before_context);
+
+    // Positive controls: a free lot succeeds, and moving to the household's
+    // own current lot is not treated as occupied by another household.
+    move_household_home(
+        &world,
+        &mut context,
+        HouseholdId(1),
+        LotId(3),
+        Some(4),
+        Some(&known_lots),
+    )
+    .unwrap();
+    assert_eq!(household_home(&context, HouseholdId(1)), Some(LotId(3)));
+    assert_eq!(household_home(&context, HouseholdId(2)), Some(LotId(2)));
+    move_household_home(
+        &world,
+        &mut context,
+        HouseholdId(1),
+        LotId(3),
+        Some(4),
+        Some(&known_lots),
+    )
+    .unwrap();
+    assert_eq!(household_home(&context, HouseholdId(1)), Some(LotId(3)));
+    assert!(validate_households(&world, &context.household_homes, Some(&known_lots)).is_ok());
+}
+
+#[test]
+fn household_validation_rejects_duplicate_home_lots() {
+    let (world, mut context) = two_household_setup();
+    let known_lots = BTreeSet::from([LotId(1), LotId(2)]);
+    assert!(validate_households(&world, &context.household_homes, Some(&known_lots)).is_ok());
+
+    context.household_homes.insert(HouseholdId(2), LotId(1));
+    assert_eq!(
+        validate_households(&world, &context.household_homes, Some(&known_lots)),
+        Err(HouseholdValidationError::DuplicateHomeLot(LotId(1)))
+    );
+    assert_eq!(
+        validate_households(&world, &context.household_homes, None),
+        Err(HouseholdValidationError::DuplicateHomeLot(LotId(1)))
+    );
+}

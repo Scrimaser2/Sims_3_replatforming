@@ -201,3 +201,83 @@ fn simulation_tick_is_independent_from_semantic_game_time() {
     assert_eq!(scheduler.simulation_tick(), SimulationTick(3));
     assert_eq!(world.time, GameTime::new(Tick(100)));
 }
+
+#[test]
+fn same_cell_begin_movement_does_not_strand_a_movement_state() {
+    let mut world = demo_world();
+
+    assert!(begin_movement(&mut world, SimId(1), vec![CellId(7)]));
+    assert_eq!(world.sim_positions.get(&SimId(1)), Some(&CellId(7)));
+    assert!(!world.movements.contains_key(&SimId(1)));
+
+    // Positive control: a two-cell route still creates a movement that
+    // advances and completes normally.
+    assert!(begin_movement(
+        &mut world,
+        SimId(1),
+        vec![CellId(7), CellId(8)]
+    ));
+    assert!(world.movements.contains_key(&SimId(1)));
+    let mut trace = SimulationTrace::default();
+    assert_eq!(
+        advance_movement(&mut world, SimId(1), &mut trace),
+        Some(true)
+    );
+    assert!(!world.movements.contains_key(&SimId(1)));
+    assert_eq!(world.sim_positions.get(&SimId(1)), Some(&CellId(8)));
+    assert!(trace
+        .events()
+        .any(|event| event.name == "movement_completed"));
+}
+
+#[test]
+fn advance_movement_treats_finished_states_as_completion() {
+    let mut world = demo_world();
+    let mut trace = SimulationTrace::default();
+
+    // Single-cell state stranded at `next_step == route.len()`.
+    world.movements.insert(
+        SimId(1),
+        MovementState {
+            route: vec![CellId(3)],
+            next_step: 1,
+        },
+    );
+    assert_eq!(
+        advance_movement(&mut world, SimId(1), &mut trace),
+        Some(true)
+    );
+    assert!(!world.movements.contains_key(&SimId(1)));
+    assert_eq!(world.sim_positions.get(&SimId(1)), Some(&CellId(3)));
+
+    // Restored state with `next_step` beyond the route.
+    world.movements.insert(
+        SimId(1),
+        MovementState {
+            route: vec![CellId(3), CellId(4)],
+            next_step: 9,
+        },
+    );
+    assert_eq!(
+        advance_movement(&mut world, SimId(1), &mut trace),
+        Some(true)
+    );
+    assert!(!world.movements.contains_key(&SimId(1)));
+    assert_eq!(world.sim_positions.get(&SimId(1)), Some(&CellId(4)));
+
+    // Malformed empty route is cleaned up instead of stranding forever,
+    // and a Sim with no movement at all still returns `None`.
+    world.movements.insert(
+        SimId(1),
+        MovementState {
+            route: Vec::new(),
+            next_step: 0,
+        },
+    );
+    assert_eq!(
+        advance_movement(&mut world, SimId(1), &mut trace),
+        Some(true)
+    );
+    assert!(!world.movements.contains_key(&SimId(1)));
+    assert_eq!(advance_movement(&mut world, SimId(1), &mut trace), None);
+}

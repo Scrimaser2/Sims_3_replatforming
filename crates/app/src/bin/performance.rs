@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use replatform_simulation::{
     advance_action_queues, advance_activity_system, advance_work_system, assign_career, demo_world,
     register_work_definition, schedule_background_event, schedule_work, validate_work_state,

@@ -84,22 +84,23 @@ fn joined_semantic_equal(
     right_world: &WorldState,
     right_context: &SimulationContext,
 ) -> bool {
+    // Normalized full-snapshot comparison. Archival compaction intentionally
+    // drops transient runtime queues and the applied-interaction window
+    // (CompactedSnapshot carries no such fields; materialization rebuilds
+    // them empty), so exactly those four fields are normalized away with a
+    // documented reason. Every other canonical field is compared directly.
+    fn normalize(
+        snapshot: replatform_simulation::SimulationContextSnapshot,
+    ) -> replatform_simulation::SimulationContextSnapshot {
+        let mut snapshot = snapshot;
+        snapshot.due_activities.clear();
+        snapshot.background_events.clear();
+        snapshot.applied_interactions.clear();
+        snapshot.applied_interaction_order.clear();
+        snapshot
+    }
     left_world == right_world
-        && left_context.lifecycle == right_context.lifecycle
-        && left_context.genealogy == right_context.genealogy
-        && left_context.population == right_context.population
-        && left_context.relationships == right_context.relationships
-        && left_context.household_homes == right_context.household_homes
-        && left_context.economy == right_context.economy
-        && left_context.work_definitions == right_context.work_definitions
-        && left_context.work_assignments == right_context.work_assignments
-        && left_context.work_schedules == right_context.work_schedules
-        && left_context.due_work == right_context.due_work
-        && left_context.applied_work_transitions == right_context.applied_work_transitions
-        && left_context.work_effects == right_context.work_effects
-        && left_context.autonomous_birth_last == right_context.autonomous_birth_last
-        && left_context.sim_lots == right_context.sim_lots
-        && left_context.traits == right_context.traits
+        && normalize(left_context.snapshot()) == normalize(right_context.snapshot())
 }
 
 fn continue_joined_child_to_adult_and_social(
@@ -179,6 +180,25 @@ fn continue_joined_child_to_adult_and_social(
     })
 }
 
+/// Checked classification of a population event for parent-pair reporting.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BirthPairOutcome {
+    Pair(SimId, SimId),
+    NotBirthRequest,
+    Malformed,
+}
+
+/// Derives the canonical parent pair without indexing; malformed requests are explicit.
+fn classify_birth_pair(kind: &replatform_simulation::PopulationEventKind) -> BirthPairOutcome {
+    let replatform_simulation::PopulationEventKind::BirthRequest { parents, .. } = kind else {
+        return BirthPairOutcome::NotBirthRequest;
+    };
+    match parents.as_slice() {
+        [first, second, ..] => BirthPairOutcome::Pair(*first, *second),
+        _ => BirthPairOutcome::Malformed,
+    }
+}
+
 /// Runs the opt-in TASK-061 path: runtime HouseholdJoin, existing BirthRequest,
 /// newborn lifecycle and ordinary downstream participation.
 pub fn run_autonomous_joined_generational_scenario(
@@ -233,17 +253,16 @@ pub fn run_autonomous_joined_generational_scenario(
             )
         })
         .map(|event| event.id);
-    let birth_pair = birth_event.and_then(|event_id| {
-        context.population.pending.get(&event_id).and_then(|event| {
-            if let replatform_simulation::PopulationEventKind::BirthRequest { parents, .. } =
-                &event.kind
-            {
-                Some((parents[0], parents[1]))
-            } else {
-                None
-            }
-        })
-    });
+    let birth_pair = match birth_event
+        .and_then(|event_id| context.population.pending.get(&event_id))
+        .map(|event| classify_birth_pair(&event.kind))
+    {
+        Some(BirthPairOutcome::Pair(first, second)) => Some((first, second)),
+        Some(BirthPairOutcome::Malformed) => {
+            return Err("BirthRequest must carry at least two parents");
+        }
+        Some(BirthPairOutcome::NotBirthRequest) | None => None,
+    };
     let birth_household = birth_event.and_then(|event_id| {
         context.population.pending.get(&event_id).and_then(|event| {
             if let replatform_simulation::PopulationEventKind::BirthRequest {
@@ -695,4 +714,60 @@ pub fn run_autonomous_generational_scenario(
 ) -> Result<(WorldState, SimulationContext, AutonomousGenerationalReport), &'static str> {
     let (world, context, report) = run_autonomous_generational_pre_adult_scenario(seed)?;
     continue_autonomous_generational_scenario(world, context, report)
+}
+
+#[cfg(test)]
+mod joined_semantic_equal_tests {
+    use super::*;
+    use replatform_simulation::{SimulationContext, SimulationSeed};
+
+    #[test]
+    fn joined_semantic_equal_detects_canonical_divergence() {
+        let world = replatform_simulation::demo_world();
+        let mut left = SimulationContext::new(SimulationSeed(7));
+        let right = SimulationContext::new(SimulationSeed(7));
+        assert!(joined_semantic_equal(&world, &left, &world, &right));
+
+        // A canonical (non-normalized) divergence must be detected.
+        left.seed = SimulationSeed(8);
+        assert!(!joined_semantic_equal(&world, &left, &world, &right));
+    }
+}
+
+#[cfg(test)]
+mod birth_pair_tests {
+    use super::{classify_birth_pair, BirthPairOutcome};
+    use replatform_simulation::{HouseholdId, PopulationEventKind, SimId, Tick};
+
+    fn birth_request(parents: Vec<SimId>) -> PopulationEventKind {
+        PopulationEventKind::BirthRequest {
+            parents,
+            household_id: HouseholdId(1),
+            birth_tick: Tick(0),
+        }
+    }
+
+    #[test]
+    fn birth_pair_classification_is_checked_for_every_parent_count() {
+        assert_eq!(
+            classify_birth_pair(&birth_request(vec![SimId(1), SimId(2)])),
+            BirthPairOutcome::Pair(SimId(1), SimId(2))
+        );
+        assert_eq!(
+            classify_birth_pair(&birth_request(Vec::new())),
+            BirthPairOutcome::Malformed
+        );
+        assert_eq!(
+            classify_birth_pair(&birth_request(vec![SimId(1)])),
+            BirthPairOutcome::Malformed
+        );
+        assert_eq!(
+            classify_birth_pair(&PopulationEventKind::Death {
+                sim_id: SimId(1),
+                cause: replatform_simulation::DeathCause::Natural,
+                death_tick: Tick(0),
+            }),
+            BirthPairOutcome::NotBirthRequest
+        );
+    }
 }

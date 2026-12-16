@@ -6,6 +6,7 @@ fn save_load_continue_matches_uninterrupted_scheduler_replay() {
     uninterrupted_world.sims[0]
         .actions
         .push_back(Action::new(ActionId(1), ActionKind::Sleep, 3));
+    uninterrupted_world.sims[0].next_action_id = 2;
     let mut uninterrupted_context = SimulationContext::new(SimulationSeed(42));
     let mut uninterrupted_trace = SimulationTrace::default();
     let scheduler = Scheduler::default()
@@ -23,6 +24,7 @@ fn save_load_continue_matches_uninterrupted_scheduler_replay() {
     resumed_world.sims[0]
         .actions
         .push_back(Action::new(ActionId(1), ActionKind::Sleep, 3));
+    resumed_world.sims[0].next_action_id = 2;
     let mut resumed_context = SimulationContext::new(SimulationSeed(42));
     let mut resumed_trace = SimulationTrace::default();
     for _ in 0..2 {

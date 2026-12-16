@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use replatform_persistence::{snapshot, DurableSaveStore};
 use replatform_simulation::{demo_world, SimulationContext, SimulationSeed};
 use std::env;

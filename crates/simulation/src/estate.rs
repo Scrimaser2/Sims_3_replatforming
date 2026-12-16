@@ -1,6 +1,6 @@
 use crate::{
-    retire_sim, validate_households, DeathCause, EconomicEventKey, LifecycleApplyResult, SimId,
-    SimulationContext, SimulationTrace, WorkStatus, WorkTransition, WorldState,
+    retire_sim, retirement_work_block, validate_households, DeathCause, LifecycleApplyResult,
+    RetirementWorkBlock, SimId, SimulationContext, SimulationTrace, WorldState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +12,9 @@ pub enum EstateDisposition {
     RetainEmptyHousehold,
     ActiveWork,
     PendingIncome,
+    /// Retained for serialized/API compatibility. The planner no longer
+    /// emits it: settled terminal work is reclaimable at death, so the
+    /// household disposition governs the decision instead.
     SettledWork,
     SoleMemberEconomy,
     SoleMemberUnsupported,
@@ -46,6 +49,22 @@ pub enum EstateApplyResult {
     AlreadyApplied,
 }
 
+/// Validates persisted estate decisions against stable application-time
+/// facts only (policy choice for beneficiary exit).
+///
+/// A decision records who the beneficiary was when `apply_estate` ran.
+/// Later lifecycle transitions of that beneficiary — a second death, or a
+/// household split/join that moves them to another household — must not
+/// retroactively invalidate the decision or permanently block saving, so
+/// the validator does not require the beneficiary to still be active or
+/// still in the deceased's household. It requires only facts that cannot
+/// change after application: a known household, a terminal deceased Sim
+/// with a lifecycle record, and a beneficiary distinct from the deceased
+/// who is known from stable evidence (an active Sim or a lifecycle
+/// record, which a deceased beneficiary retains). The stronger
+/// application-time facts (beneficiary active in the same household;
+/// empty household for `RetainEmptyHousehold`) are enforced by
+/// `plan_estate`/`apply_estate` before a decision is recorded.
 pub fn validate_estate_decisions(
     world: &WorldState,
     context: &SimulationContext,
@@ -84,30 +103,18 @@ pub fn validate_estate_decisions(
                 let Some(beneficiary) = decision.beneficiary else {
                     return Err("estate decision is missing a beneficiary");
                 };
-                let Some(beneficiary_sim) = world.sims.iter().find(|sim| sim.id == beneficiary)
-                else {
+                if beneficiary == *deceased {
+                    return Err("estate decision beneficiary has an invalid identity");
+                }
+                let beneficiary_is_known = world.sims.iter().any(|sim| sim.id == beneficiary)
+                    || context.lifecycle.records.contains_key(&beneficiary);
+                if !beneficiary_is_known {
                     return Err("estate decision references an unknown beneficiary");
-                };
-                if beneficiary_sim.household != decision.household || beneficiary == *deceased {
-                    return Err("estate decision beneficiary has an invalid household or identity");
                 }
             }
             EstateDisposition::RetainEmptyHousehold => {
-                let has_active_member = world
-                    .sims
-                    .iter()
-                    .any(|sim| sim.household == decision.household);
-                let has_economy_reference =
-                    context.economy.accounts.contains_key(&decision.household)
-                        || context
-                            .economy
-                            .ownership
-                            .values()
-                            .any(|owner| *owner == decision.household);
-                if decision.beneficiary.is_some() || has_active_member || has_economy_reference {
-                    return Err(
-                        "empty-household estate decision has active members or economy references",
-                    );
+                if decision.beneficiary.is_some() {
+                    return Err("empty-household estate decision has a beneficiary");
                 }
             }
             _ => unreachable!("rejected dispositions are handled above"),
@@ -136,45 +143,31 @@ pub fn plan_estate(
         .collect::<Vec<_>>();
     members.sort_unstable();
 
-    let disposition =
-        context
-            .work_schedules
-            .values()
-            .find(|schedule| schedule.sim_id == deceased)
-            .map(|schedule| {
-                if matches!(schedule.status, WorkStatus::Scheduled | WorkStatus::Running) {
-                    EstateDisposition::ActiveWork
-                } else if schedule.status == WorkStatus::Completed
-                    && !context.economy.applied_events.contains_key(
-                        &EconomicEventKey::WorkCompletion(crate::WorkTransitionKey {
-                            schedule_id: schedule.id,
-                            transition: WorkTransition::WorkCompleted,
-                        }),
-                    )
-                {
-                    EstateDisposition::PendingIncome
+    // Terminal schedules are reclaimable at death and never block the
+    // estate path; only active work and unsettled pending income do. The
+    // classification covers every schedule of the deceased (via the same
+    // helper `retire_sim` uses), not just the first one found.
+    let disposition = match retirement_work_block(context, deceased) {
+        Some(RetirementWorkBlock::Active) => EstateDisposition::ActiveWork,
+        Some(RetirementWorkBlock::PendingIncome) => EstateDisposition::PendingIncome,
+        None => {
+            if members.is_empty() {
+                let economy_reference = context.economy.accounts.contains_key(&household)
+                    || context
+                        .economy
+                        .ownership
+                        .values()
+                        .any(|owner| *owner == household);
+                if economy_reference {
+                    EstateDisposition::SoleMemberEconomy
                 } else {
-                    EstateDisposition::SettledWork
+                    EstateDisposition::RetainEmptyHousehold
                 }
-            })
-            .or_else(|| {
-                if members.is_empty() {
-                    let economy_reference = context.economy.accounts.contains_key(&household)
-                        || context
-                            .economy
-                            .ownership
-                            .values()
-                            .any(|owner| *owner == household);
-                    Some(if economy_reference {
-                        EstateDisposition::SoleMemberEconomy
-                    } else {
-                        EstateDisposition::RetainEmptyHousehold
-                    })
-                } else {
-                    Some(EstateDisposition::RetainHouseholdAssets)
-                }
-            })
-            .unwrap_or(EstateDisposition::RetainHouseholdAssets);
+            } else {
+                EstateDisposition::RetainHouseholdAssets
+            }
+        }
+    };
 
     Ok(EstateDecision {
         deceased,

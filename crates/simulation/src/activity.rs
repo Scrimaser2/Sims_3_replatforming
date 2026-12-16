@@ -15,14 +15,27 @@ pub fn set_activity_level(
     let next_due_tick = level
         .period_ticks()
         .map(|period| Tick(world.time.tick.0.saturating_add(period)));
-    if next_due_tick.is_some()
-        && !scheduled_work_contains_sim(&context.due_activities, sim_id)
-        && scheduled_work_len(&context.due_activities) >= SCHEDULED_WORK_CAPACITY
-    {
-        return false;
+    if next_due_tick.is_some() {
+        // Guard the net-new entry: stale entries for this Sim are removed
+        // below, so they do not count toward capacity. The index total
+        // after insertion still never exceeds SCHEDULED_WORK_CAPACITY.
+        let stale_entries = context
+            .due_activities
+            .values()
+            .filter(|sim_ids| sim_ids.contains(&sim_id))
+            .count();
+        let effective_len =
+            scheduled_work_len(&context.due_activities).saturating_sub(stale_entries);
+        if effective_len >= SCHEDULED_WORK_CAPACITY {
+            return false;
+        }
     }
     context.activities.remove(&sim_id);
     context.background_events.retain(|_, sim_ids| {
+        sim_ids.remove(&sim_id);
+        !sim_ids.is_empty()
+    });
+    context.due_activities.retain(|_, sim_ids| {
         sim_ids.remove(&sim_id);
         !sim_ids.is_empty()
     });
@@ -83,10 +96,6 @@ pub fn schedule_background_event(
 
 pub(crate) fn scheduled_work_len(schedule: &BTreeMap<Tick, BTreeSet<SimId>>) -> usize {
     schedule.values().map(BTreeSet::len).sum()
-}
-
-fn scheduled_work_contains_sim(schedule: &BTreeMap<Tick, BTreeSet<SimId>>, sim_id: SimId) -> bool {
-    schedule.values().any(|sim_ids| sim_ids.contains(&sim_id))
 }
 
 pub fn activity_is_due(context: &SimulationContext, sim_id: SimId, tick: Tick) -> bool {

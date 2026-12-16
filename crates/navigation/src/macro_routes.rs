@@ -8,6 +8,10 @@ pub struct RouteRequest {
     pub target: CellId,
     pub object_id: Option<ObjectId>,
     pub action_id: Option<ActionId>,
+    /// Priority is `(request_tick, request_sequence, sim_id)`: earlier tick
+    /// wins, then earlier sequence (request order within a tick) across
+    /// Sims, then lower `sim_id` as the deterministic final tie-break
+    /// (TASK-101 M-N-08).
     pub request_tick: Tick,
     pub request_sequence: u64,
 }
@@ -202,7 +206,7 @@ pub fn start_macro_route_progress(
     for region in &plan.required_regions {
         if streaming.acquire_interest(layout, *region, tick).is_err() {
             for acquired_region in acquired {
-                streaming.release_interest(acquired_region, tick);
+                let _ = streaming.release_interest(acquired_region, tick);
             }
             reservations.release_progress(sim_id, reservation_id, &plan.links);
             return Err(MacroTripFailure::RegionUnavailable);
@@ -323,7 +327,7 @@ fn release_macro_progress(
     tick: u64,
 ) {
     for region in progress.regions.drain(..) {
-        streaming.release_interest(region, tick);
+        let _ = streaming.release_interest(region, tick);
     }
     reservations.release_progress(
         progress.sim_id,
@@ -385,7 +389,7 @@ fn validate_macro_plan(
 impl MacroRouteLease {
     pub fn release(self, streaming: &mut StreamingState, tick: u64) {
         for region_id in self.regions {
-            streaming.release_interest(region_id, tick);
+            let _ = streaming.release_interest(region_id, tick);
         }
     }
 
@@ -402,7 +406,7 @@ impl MacroRouteLease {
             || plan.required_regions.is_empty()
         {
             for region_id in self.regions {
-                streaming.release_interest(region_id, tick);
+                let _ = streaming.release_interest(region_id, tick);
             }
             return Err(MacroRouteFailure::InvalidRoute);
         }
@@ -423,6 +427,13 @@ impl MacroMovement<'_> {
         self.plan.lots[self.next_lot]
     }
 
+    /// Advances one macro link, updating only the Sim's lot in `context`.
+    ///
+    /// Legacy contract: this does not move `sim_positions`. Every caller
+    /// must immediately sync the Sim to the canonical (smallest) cell of
+    /// the entered lot from `DistrictLayout::lot_cells` (as the app
+    /// remote-social/daily/cross-lot callers do), or use
+    /// `MacroRouteProgress`, which maintains lot and position together.
     pub fn advance(&mut self, context: &mut SimulationContext, tick: u64) -> Option<LotId> {
         if self.next_lot + 1 >= self.plan.lots.len() {
             return None;
@@ -438,7 +449,7 @@ impl MacroMovement<'_> {
 impl Drop for MacroMovement<'_> {
     fn drop(&mut self) {
         for region_id in self.regions.drain(..) {
-            self.streaming.release_interest(region_id, self.last_tick);
+            let _ = self.streaming.release_interest(region_id, self.last_tick);
         }
     }
 }
@@ -456,7 +467,7 @@ pub(crate) fn acquire_macro_route_lease(
             .is_err()
         {
             for acquired_region in acquired {
-                streaming.release_interest(acquired_region, tick);
+                let _ = streaming.release_interest(acquired_region, tick);
             }
             return Err(MacroRouteFailure::RegionUnavailable);
         }

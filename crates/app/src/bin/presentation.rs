@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 fn main() {
     let fixture = match replatform_app::build_alpha_neighborhood(
         replatform_app::AlphaNeighborhoodManifest::default(),

@@ -10,6 +10,14 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub const POPULATION_EVENT_CAPACITY: usize = 16_384;
 pub const POPULATION_APPLIED_CAPACITY: usize = 16_384;
 pub const POPULATION_FAILURE_CAPACITY: usize = 4_096;
+/// Maximum backoff delay (ticks) between `Death` retries. Transient estate
+/// blocks (active work, pending income) retry with exponential backoff
+/// capped here and never reach a terminal failure solely by attempt count:
+/// a death blocked longer than any fixed attempt budget must still apply
+/// once the block clears (TASK-105 N1). Permanent failure codes remain
+/// terminal on the first attempt. All non-`Death` kinds keep
+/// single-attempt terminal failure semantics.
+pub const POPULATION_DEATH_MAX_BACKOFF_TICKS: u64 = 64;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct PopulationEventId(pub u64);
@@ -167,6 +175,22 @@ pub struct PopulationFailure {
     pub code: PopulationFailureCode,
 }
 
+/// Terminal disposition of a pending event removed via the explicit
+/// cancel/supersede lifecycle. Kept in its own ledger (not `failed`) so
+/// cancelling a stale pending event never depends on failure capacity and
+/// the audit trail survives for save-time diagnostics.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum PopulationCancellationDisposition {
+    Cancelled,
+    SupersededBy(PopulationEventId),
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PopulationCancelledEvent {
+    pub event: PopulationEvent,
+    pub disposition: PopulationCancellationDisposition,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct PopulationState {
     #[serde(default)]
@@ -182,6 +206,12 @@ pub struct PopulationState {
     #[serde(default)]
     pub failed: BTreeMap<PopulationEventId, PopulationFailure>,
     #[serde(default)]
+    pub cancelled: BTreeMap<PopulationEventId, PopulationCancelledEvent>,
+    /// Failed-attempt counts for pending `Death` events awaiting bounded
+    /// retry. Entries exist only while the event is pending.
+    #[serde(default)]
+    pub retry_attempts: BTreeMap<PopulationEventId, u32>,
+    #[serde(default)]
     pub last_topology_epoch: Option<u64>,
 }
 
@@ -195,6 +225,25 @@ pub enum PopulationEnqueueError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PopulationEventIdError {
     Exhausted,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PopulationCancelError {
+    /// No pending event with this id (unknown, applied, or failed);
+    /// nothing was mutated.
+    NotPending(PopulationEventId),
+    /// A cancelled record already exists for this id; nothing was mutated.
+    ConflictingEvent(PopulationEventId),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PopulationSupersedeError {
+    NotPending(PopulationEventId),
+    ConflictingEvent(PopulationEventId),
+    Enqueue(PopulationEnqueueError),
+    /// The replacement was not freshly queued (already queued/applied/
+    /// failed/cancelled semantically or by id); the old event is restored.
+    ReplacementNotQueued(PopulationEnqueueResult),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -216,7 +265,13 @@ pub enum PopulationProcessError {
 pub struct PopulationProcessReport {
     pub processed: usize,
     pub applied: usize,
+    /// Terminal failures in this call, including overflow-dropped ones.
     pub failed: usize,
+    /// Death failures kept pending for a bounded retry in this call.
+    pub retried: usize,
+    /// Terminal failures dropped because the failure ledger was full.
+    /// They are counted here (and traced) instead of halting processing.
+    pub failed_overflow: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -250,6 +305,10 @@ impl PopulationEventKind {
     }
 }
 
+// Manual Eq relies on the canonical invariant that Sim motive values are
+// finite: persistence validation rejects non-finite hunger/social-need
+// values, so NaN cannot enter canonical population state through save/load.
+// Removing Eq cascade-wide would break app evidence contracts (M-S-08).
 impl Eq for PopulationEventKind {}
 
 impl PopulationEvent {
@@ -295,13 +354,10 @@ pub fn enqueue_event(
     state: &mut PopulationState,
     event: PopulationEvent,
 ) -> Result<PopulationEnqueueResult, PopulationEnqueueError> {
-    if event.id.0 == u64::MAX {
-        return Err(PopulationEnqueueError::InvalidEvent);
-    }
-    if event.id.0 >= state.next_event_id {
-        state.next_event_id = event.id.0 + 1;
-    }
-    if event.due_tick.0 == u64::MAX {
+    // Validate everything before touching the allocator: rejected,
+    // duplicate, and semantically deduped events must not consume an id.
+    // `next_event_id` advances only for a freshly queued event below.
+    if event.id.0 == u64::MAX || event.due_tick.0 == u64::MAX {
         return Err(PopulationEnqueueError::InvalidEvent);
     }
     if let Some(existing) = state
@@ -324,11 +380,136 @@ pub fn enqueue_event(
         }
         return Err(PopulationEnqueueError::ConflictingEvent(event.id));
     }
+    if state.cancelled.contains_key(&event.id) {
+        // Cancelled ids are tombstoned for audit; reuse with a fresh id
+        // (see `supersede_pending_event`) instead of resurrecting the id.
+        return Err(PopulationEnqueueError::ConflictingEvent(event.id));
+    }
+    if let Some(result) = semantic_death_duplicate(state, &event) {
+        return Ok(result);
+    }
     if state.pending.len() >= state.policy.event_capacity {
         return Err(PopulationEnqueueError::CapacityExceeded);
     }
-    state.pending.insert(event.id, event);
+    let id = event.id;
+    state.pending.insert(id, event);
+    if id.0 >= state.next_event_id {
+        state.next_event_id = id.0 + 1;
+    }
     Ok(PopulationEnqueueResult::Queued)
+}
+
+/// Semantic dedupe for generated `Death` requests: a Sim can die at most
+/// once, so a second Death for the same subject is a duplicate regardless
+/// of id, due tick, death tick, or cause. This stops per-tick mortality
+/// generation from refiling the same rejected death into the failure
+/// ledger until capacity halts population processing. Cancelled deaths are
+/// deliberately not deduped: cancellation is the explicit escape hatch.
+fn semantic_death_duplicate(
+    state: &PopulationState,
+    event: &PopulationEvent,
+) -> Option<PopulationEnqueueResult> {
+    let PopulationEventKind::Death { sim_id, .. } = &event.kind else {
+        return None;
+    };
+    let is_same_death = |existing: &PopulationEvent| matches!(&existing.kind, PopulationEventKind::Death { sim_id: existing_id, .. } if existing_id == sim_id);
+    if state.pending.values().any(is_same_death) {
+        return Some(PopulationEnqueueResult::AlreadyQueued);
+    }
+    if state.applied.values().any(is_same_death) {
+        return Some(PopulationEnqueueResult::AlreadyApplied);
+    }
+    if state
+        .failed
+        .values()
+        .any(|failure| is_same_death(&failure.event))
+    {
+        return Some(PopulationEnqueueResult::AlreadyFailed);
+    }
+    None
+}
+
+/// Cancels a pending event, moving it to the cancelled ledger with an
+/// audit record, so a stale pending payload no longer blocks validation /
+/// save forever. Applied, failed, and already-cancelled ids are rejected
+/// without mutation.
+pub fn cancel_pending_event(
+    state: &mut PopulationState,
+    id: PopulationEventId,
+) -> Result<PopulationCancelledEvent, PopulationCancelError> {
+    if state.cancelled.contains_key(&id) {
+        return Err(PopulationCancelError::ConflictingEvent(id));
+    }
+    let Some(event) = state.pending.remove(&id) else {
+        return Err(PopulationCancelError::NotPending(id));
+    };
+    state.retry_attempts.remove(&id);
+    let record = PopulationCancelledEvent {
+        event,
+        disposition: PopulationCancellationDisposition::Cancelled,
+    };
+    // Bounded retention (TASK-100): cancelled tombstones share the failure
+    // ledger budget; oldest tombstones are dropped deterministically.
+    let cap = state.policy.failure_capacity.max(1);
+    while state.cancelled.len() >= cap {
+        let Some(oldest) = state.cancelled.keys().next().copied() else {
+            break;
+        };
+        state.cancelled.remove(&oldest);
+    }
+    state.cancelled.insert(id, record.clone());
+    Ok(record)
+}
+
+/// Atomically supersedes a pending event: the old event moves to the
+/// cancelled ledger as `SupersededBy(replacement.id)` and the replacement
+/// is queued. If the replacement cannot be freshly queued, the old event
+/// (and its retry state) is restored unchanged.
+pub fn supersede_pending_event(
+    state: &mut PopulationState,
+    id: PopulationEventId,
+    replacement: PopulationEvent,
+) -> Result<PopulationCancelledEvent, PopulationSupersedeError> {
+    if replacement.id == id || state.cancelled.contains_key(&id) {
+        return Err(PopulationSupersedeError::ConflictingEvent(id));
+    }
+    let Some(old_event) = state.pending.remove(&id) else {
+        return Err(PopulationSupersedeError::NotPending(id));
+    };
+    let old_attempts = state.retry_attempts.remove(&id);
+    let replacement_id = replacement.id;
+    match enqueue_event(state, replacement) {
+        Ok(PopulationEnqueueResult::Queued) => {
+            state.retry_attempts.remove(&replacement_id);
+            let record = PopulationCancelledEvent {
+                event: old_event,
+                disposition: PopulationCancellationDisposition::SupersededBy(replacement_id),
+            };
+            let cap = state.policy.failure_capacity.max(1);
+            while state.cancelled.len() >= cap {
+                let Some(oldest) = state.cancelled.keys().next().copied() else {
+                    break;
+                };
+                state.cancelled.remove(&oldest);
+            }
+            state.cancelled.insert(id, record.clone());
+            Ok(record)
+        }
+        Ok(result) => {
+            state.pending.insert(id, old_event);
+            if let Some(attempts) = old_attempts {
+                state.retry_attempts.insert(id, attempts);
+            }
+            Err(PopulationSupersedeError::ReplacementNotQueued(result))
+        }
+        Err(error) => {
+            state.pending.insert(id, old_event);
+            if let Some(attempts) = old_attempts {
+                state.retry_attempts.insert(id, attempts);
+            }
+            Err(PopulationSupersedeError::Enqueue(error))
+        }
+    }
 }
 
 pub fn process_due_events(
@@ -380,19 +561,38 @@ pub fn process_due_events_with_known_lots(
         }
         match apply_event(world, context, trace, &event, known_lots) {
             Ok(()) => {
+                context.population.retry_attempts.remove(&id);
                 context.population.applied.insert(id, event);
                 report.applied += 1;
             }
             Err(code) => {
-                if context.population.failed.len() >= context.population.policy.failure_capacity {
+                if let Some(event) = schedule_death_retry(world, context, id, &event, code) {
                     context.population.pending.insert(id, event);
-                    return Err(PopulationProcessError::FailureCapacityExceeded);
+                    report.retried += 1;
+                } else if context.population.failed.len()
+                    >= context.population.policy.failure_capacity
+                {
+                    report.failed += 1;
+                    // Terminal overflow disposition: the failure ledger is
+                    // full, so this event is dropped with an explicit trace
+                    // diagnostic and counted in the report instead of
+                    // halting all population processing forever. Remaining
+                    // due events in this call still process.
+                    context.population.retry_attempts.remove(&id);
+                    report.failed_overflow += 1;
+                    trace.push(crate::TraceEvent {
+                        tick: world.time.tick,
+                        name: "population_failure_capacity_exceeded",
+                        value: id.0,
+                    });
+                } else {
+                    report.failed += 1;
+                    context.population.retry_attempts.remove(&id);
+                    context
+                        .population
+                        .failed
+                        .insert(id, PopulationFailure { event, code });
                 }
-                context
-                    .population
-                    .failed
-                    .insert(id, PopulationFailure { event, code });
-                report.failed += 1;
             }
         }
         report.processed += 1;
@@ -424,6 +624,45 @@ impl PopulationProcessError {
             Self::Invariant(_) => 3,
         }
     }
+}
+
+/// Retry for transiently blocked `Death` events: keeps the event pending
+/// with an attempt count and an exponentially backed-off due tick
+/// (1, 2, 4, ... capped at `POPULATION_DEATH_MAX_BACKOFF_TICKS`). Returns
+/// `Some` only for `Death` failures with code `LifecycleRejected`, which is
+/// how estate/lifecycle report transient blocks (active work, pending
+/// income). There is deliberately no attempt-count terminal limit for those:
+/// a block lasting longer than any fixed budget must not lose the death
+/// permanently (TASK-105 N1). Permanent codes (unknown Sim, conflicting
+/// decision, estate capacity, ...) and all non-`Death` kinds return `None`
+/// and reach the caller's terminal failed disposition. Attempt state is
+/// cleared for terminal kinds so stale entries cannot outlive the event.
+fn schedule_death_retry(
+    world: &WorldState,
+    context: &mut SimulationContext,
+    id: PopulationEventId,
+    event: &PopulationEvent,
+    code: PopulationFailureCode,
+) -> Option<PopulationEvent> {
+    if !matches!(event.kind, PopulationEventKind::Death { .. })
+        || code != PopulationFailureCode::LifecycleRejected
+    {
+        context.population.retry_attempts.remove(&id);
+        return None;
+    }
+    let attempts = context
+        .population
+        .retry_attempts
+        .get(&id)
+        .copied()
+        .unwrap_or(0)
+        .saturating_add(1);
+    context.population.retry_attempts.insert(id, attempts);
+    let backoff_exp = attempts.saturating_sub(1).min(6);
+    let delay = (1u64 << backoff_exp).min(POPULATION_DEATH_MAX_BACKOFF_TICKS);
+    let mut retry = event.clone();
+    retry.due_tick = Tick(world.time.tick.0.saturating_add(delay));
+    Some(retry)
 }
 
 fn apply_event(
@@ -722,14 +961,31 @@ fn apply_event(
 }
 
 fn map_estate_error(error: EstateApplyError) -> PopulationFailureCode {
+    // Classification tightening (TASK-105 N7): only genuinely transient
+    // blocks retry (active work / pending income). Everything else is a
+    // permanent terminal failure, so `AlreadyFailed` dedupe stays correct
+    // and no death churns pending forever on a permanent condition.
     match error {
         EstateApplyError::UnknownSim(_) => PopulationFailureCode::UnknownSim,
         EstateApplyError::ConflictingDecision => PopulationFailureCode::InvalidEvent,
         EstateApplyError::CapacityExceeded => PopulationFailureCode::PolicyBoundExceeded,
         EstateApplyError::InvalidHouseholdState => PopulationFailureCode::InvalidMembership,
-        EstateApplyError::Rejected(_) | EstateApplyError::Lifecycle(_) => {
-            PopulationFailureCode::LifecycleRejected
+        EstateApplyError::Rejected(
+            crate::EstateDisposition::ActiveWork | crate::EstateDisposition::PendingIncome,
+        ) => PopulationFailureCode::LifecycleRejected,
+        EstateApplyError::Rejected(_) => PopulationFailureCode::InvalidEvent,
+        EstateApplyError::Lifecycle(
+            crate::LifecycleError::ActiveWorkReference(_)
+            | crate::LifecycleError::PendingWorkIncome(_)
+            | crate::LifecycleError::InvalidDeathTick,
+        ) => PopulationFailureCode::LifecycleRejected,
+        EstateApplyError::Lifecycle(crate::LifecycleError::CapacityExceeded) => {
+            PopulationFailureCode::PolicyBoundExceeded
         }
+        EstateApplyError::Lifecycle(crate::LifecycleError::EconomyReferenceRequiresPolicy(_)) => {
+            PopulationFailureCode::InvalidMembership
+        }
+        EstateApplyError::Lifecycle(_) => PopulationFailureCode::InvalidEvent,
     }
 }
 
@@ -829,9 +1085,23 @@ fn validate_population_inner(
         .keys()
         .chain(state.applied.keys())
         .chain(state.failed.keys())
+        .chain(state.cancelled.keys())
         .any(|id| id.0 >= state.next_event_id || !ledger_ids.insert(*id))
     {
         return Err(PopulationInvariantError::InvalidEventId);
+    }
+    // Retry attempts are auxiliary state for pending Death events only:
+    // every entry must reference a pending Death and count at least one
+    // failure. There is no attempt-count upper bound: transiently blocked
+    // deaths retry with capped backoff until the block clears (N1).
+    if state.retry_attempts.iter().any(|(id, attempts)| {
+        *attempts == 0
+            || !matches!(
+                state.pending.get(id).map(|event| &event.kind),
+                Some(PopulationEventKind::Death { .. })
+            )
+    }) {
+        return Err(PopulationInvariantError::InvalidEventPayload);
     }
     for (id, event) in &state.pending {
         if event.id != *id
@@ -850,6 +1120,19 @@ fn validate_population_inner(
             || (validate_event_payloads && !valid_event_shape(&failure.event))
         {
             return Err(PopulationInvariantError::InvalidEventPayload);
+        }
+    }
+    for (id, cancelled) in &state.cancelled {
+        if cancelled.event.id != *id
+            || (validate_event_payloads && !valid_event_shape(&cancelled.event))
+        {
+            return Err(PopulationInvariantError::InvalidEventPayload);
+        }
+        if let PopulationCancellationDisposition::SupersededBy(replacement) = cancelled.disposition
+        {
+            if replacement == *id {
+                return Err(PopulationInvariantError::InvalidEventPayload);
+            }
         }
     }
     if state

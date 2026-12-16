@@ -40,6 +40,8 @@ mod lifecycle;
 mod replay;
 #[path = "test_modules/save.rs"]
 mod save;
+#[path = "test_modules/save_contracts.rs"]
+mod save_contracts;
 #[path = "test_modules/storage.rs"]
 mod storage;
 #[path = "test_modules/work.rs"]

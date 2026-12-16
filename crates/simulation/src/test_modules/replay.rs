@@ -341,3 +341,178 @@ fn replay_digest_requires_one_initial_state_before_external_records() {
     digest.record(&event).expect("external event follows state");
     assert!(digest.is_initialized());
 }
+
+#[test]
+fn trace_event_serialize_contract_is_executable() {
+    fn assert_serialize<T: serde::Serialize>() {}
+    assert_serialize::<TraceEvent>();
+
+    let event = TraceEvent {
+        tick: Tick(3),
+        name: "action_started",
+        value: 7,
+    };
+    let encoded = serde_json::to_string(&event).expect("trace event serializes");
+    assert!(encoded.contains("\"action_started\""), "{encoded}");
+    assert!(encoded.contains("\"value\":7"), "{encoded}");
+}
+
+#[test]
+fn simulation_trace_zero_capacity_clamps_to_minimum_without_panic() {
+    let mut trace = SimulationTrace::new(0);
+    trace.push(TraceEvent {
+        tick: Tick(1),
+        name: "old",
+        value: 1,
+    });
+    trace.push(TraceEvent {
+        tick: Tick(2),
+        name: "new",
+        value: 2,
+    });
+    assert_eq!(trace.events().count(), SimulationTrace::MIN_CAPACITY);
+    assert_eq!(trace.events().next().map(|event| event.name), Some("new"));
+
+    trace.push_content_effect(ContentTraceEvent {
+        tick: Tick(1),
+        sim_id: SimId(1),
+        action_id: 1,
+        marker: "old".to_owned(),
+    });
+    trace.push_content_effect(ContentTraceEvent {
+        tick: Tick(2),
+        sim_id: SimId(1),
+        action_id: 2,
+        marker: "new".to_owned(),
+    });
+    assert_eq!(
+        trace.content_events().count(),
+        SimulationTrace::MIN_CAPACITY
+    );
+    assert_eq!(
+        trace
+            .content_events()
+            .next()
+            .map(|event| event.marker.as_str()),
+        Some("new")
+    );
+
+    // A clamped zero behaves exactly like an explicit minimum capacity.
+    let mut minimum = SimulationTrace::new(SimulationTrace::MIN_CAPACITY);
+    minimum.push(TraceEvent {
+        tick: Tick(2),
+        name: "new",
+        value: 2,
+    });
+    minimum.push_content_effect(ContentTraceEvent {
+        tick: Tick(2),
+        sim_id: SimId(1),
+        action_id: 2,
+        marker: "new".to_owned(),
+    });
+    assert_eq!(trace.replay_hash(), minimum.replay_hash());
+}
+
+fn trace_with_content(marker: &str, sim_id: u64, action_id: u64, tick: u64) -> SimulationTrace {
+    let mut trace = SimulationTrace::default();
+    trace.push(TraceEvent {
+        tick: Tick(1),
+        name: "domain",
+        value: 1,
+    });
+    trace.push_content_effect(ContentTraceEvent {
+        tick: Tick(tick),
+        sim_id: SimId(sim_id),
+        action_id,
+        marker: marker.to_owned(),
+    });
+    trace
+}
+
+#[test]
+fn replay_hash_covers_content_events() {
+    let mut domain_only = SimulationTrace::default();
+    domain_only.push(TraceEvent {
+        tick: Tick(1),
+        name: "domain",
+        value: 1,
+    });
+    let domain_hash = domain_only.replay_hash();
+
+    // Historical compatibility: no content events -> unchanged value,
+    // recomputed here with the pre-M-S-10 domain-only fold.
+    let expected_domain_hash = "domain".bytes().fold(
+        (14695981039346656037u64 ^ 1).wrapping_mul(1099511628211),
+        |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(1099511628211),
+    );
+    let expected_domain_hash = (expected_domain_hash ^ 1).wrapping_mul(1099511628211);
+    assert_eq!(domain_hash, expected_domain_hash);
+
+    let base = trace_with_content("effect", 1, 1, 1);
+    let base_hash = base.replay_hash();
+    assert_ne!(base_hash, domain_hash);
+    // Determinism positive control.
+    assert_eq!(
+        base_hash,
+        trace_with_content("effect", 1, 1, 1).replay_hash()
+    );
+
+    // Every content field is sensitive: marker, sim, action and tick.
+    assert_ne!(
+        base_hash,
+        trace_with_content("other", 1, 1, 1).replay_hash()
+    );
+    assert_ne!(
+        base_hash,
+        trace_with_content("effect", 2, 1, 1).replay_hash()
+    );
+    assert_ne!(
+        base_hash,
+        trace_with_content("effect", 1, 2, 1).replay_hash()
+    );
+    assert_ne!(
+        base_hash,
+        trace_with_content("effect", 1, 1, 2).replay_hash()
+    );
+
+    // Order matters.
+    let mut forward = base.clone();
+    forward.push_content_effect(ContentTraceEvent {
+        tick: Tick(2),
+        sim_id: SimId(1),
+        action_id: 2,
+        marker: "second".to_owned(),
+    });
+    let mut reversed = SimulationTrace::default();
+    reversed.push(TraceEvent {
+        tick: Tick(1),
+        name: "domain",
+        value: 1,
+    });
+    reversed.push_content_effect(ContentTraceEvent {
+        tick: Tick(2),
+        sim_id: SimId(1),
+        action_id: 2,
+        marker: "second".to_owned(),
+    });
+    reversed.push_content_effect(ContentTraceEvent {
+        tick: Tick(1),
+        sim_id: SimId(1),
+        action_id: 1,
+        marker: "effect".to_owned(),
+    });
+    assert_ne!(forward.replay_hash(), reversed.replay_hash());
+
+    // Content-only trace differs from an empty trace.
+    let mut content_only = SimulationTrace::default();
+    content_only.push_content_effect(ContentTraceEvent {
+        tick: Tick(1),
+        sim_id: SimId(1),
+        action_id: 1,
+        marker: "effect".to_owned(),
+    });
+    assert_ne!(
+        content_only.replay_hash(),
+        SimulationTrace::default().replay_hash()
+    );
+}

@@ -5,12 +5,13 @@ use replatform_navigation::{
 };
 use replatform_persistence::{decode, encode, restore, snapshot};
 use replatform_simulation::{
-    set_sim_lot, ActivityLevel, InteractionId, LifeStage, Motive, SimId, SimulationContext,
-    SimulationTrace, SocialInteractionKind, WorldState, SOCIAL_NEED_INTENT_THRESHOLD,
+    set_sim_lot, set_sim_position, ActivityLevel, InteractionId, LifeStage, Motive, SimId,
+    SimulationContext, SimulationTrace, SocialInteractionKind, WorldState,
+    SOCIAL_NEED_INTENT_THRESHOLD,
 };
 use replatform_world::{
-    DistrictLayout, Lot, LotId, MacroLink, MacroLinkId, RegionId, RegionSnapshot, StreamingState,
-    Zone, ZoneId, ZoneKind,
+    CellId, DistrictLayout, Lot, LotId, MacroLink, MacroLinkId, RegionId, RegionSnapshot,
+    StreamingState, Zone, ZoneId, ZoneKind,
 };
 
 pub const AUTONOMOUS_REMOTE_SOCIAL_SCHEMA_VERSION: &str = "autonomous-remote-social-v1";
@@ -243,6 +244,9 @@ pub fn advance_autonomous_remote_social_policy(
         );
         return report;
     };
+    // A later successful target selection supersedes route errors from
+    // earlier candidates; the final report describes the executed path.
+    report.failure = None;
     report.route_found = true;
     report.selected_actor = Some(actor);
     report.selected_target = Some(target);
@@ -280,16 +284,26 @@ pub fn advance_autonomous_remote_social_policy(
             return report;
         }
     };
+    let mut position_sync_failed = false;
     for step in 0..config.max_movement_steps {
         if movement.current_lot() == target_lot {
             break;
         }
-        let _ = movement.advance(context, world.time.tick.0.saturating_add(step as u64 + 1));
+        // Legacy macro movement only updates the lot (I-19); place the actor
+        // on the canonical cell of each lot it enters.
+        if let Some(lot) =
+            movement.advance(context, world.time.tick.0.saturating_add(step as u64 + 1))
+        {
+            if !sync_position_to_lot(world, district, actor, lot) {
+                position_sync_failed = true;
+                break;
+            }
+        }
     }
     drop(movement);
     report.actor_arrived_lot = context.sim_lots.get(&actor).copied();
-    if report.actor_arrived_lot != Some(target_lot) {
-        set_sim_lot(context, actor, actor_lot);
+    if position_sync_failed || report.actor_arrived_lot != Some(target_lot) {
+        restore_actor_location(world, context, actor, actor_lot, &baseline_positions);
         report.failure = Some(RemoteSocialFailure::RetryExhausted);
         report.actor_restored_after_failure = true;
         report.transient_clean = !coordinator.is_active()
@@ -318,14 +332,14 @@ pub fn advance_autonomous_remote_social_policy(
         || !world.sim_positions.contains_key(&actor)
         || !world.sim_positions.contains_key(&target)
     {
-        set_sim_lot(context, actor, actor_lot);
+        report.actor_arrived_lot = context.sim_lots.get(&actor).copied();
+        restore_actor_location(world, context, actor, actor_lot, &baseline_positions);
         report.failure = Some(RemoteSocialFailure::Interaction(
             InteractionFailure::HistoricalParticipant,
         ));
         report.actor_restored_after_failure = true;
         report.transient_clean = !coordinator.is_active() && reservations.reservations().is_empty();
         report.disposition = RemoteSocialDisposition::TypedFailure;
-        report.actor_arrived_lot = context.sim_lots.get(&actor).copied();
         record_failure_invariants(
             &mut report,
             world,
@@ -343,7 +357,8 @@ pub fn advance_autonomous_remote_social_policy(
         kind: SocialInteractionKind::Greet,
     };
     if let Err(failure) = coordinator.start(world, context, reservations, trace, intent) {
-        set_sim_lot(context, actor, actor_lot);
+        report.actor_arrived_lot = context.sim_lots.get(&actor).copied();
+        restore_actor_location(world, context, actor, actor_lot, &baseline_positions);
         report.failure = Some(RemoteSocialFailure::Interaction(failure));
         report.actor_restored_after_failure = true;
         report.transient_clean = !coordinator.is_active()
@@ -417,9 +432,9 @@ pub fn advance_autonomous_remote_social_policy(
             }
         };
         report.failure = Some(RemoteSocialFailure::Interaction(failure));
-        set_sim_lot(context, actor, actor_lot);
-        report.actor_restored_after_failure = true;
         report.actor_arrived_lot = context.sim_lots.get(&actor).copied();
+        restore_actor_location(world, context, actor, actor_lot, &baseline_positions);
+        report.actor_restored_after_failure = true;
         report.transient_clean = !coordinator.is_active()
             && reservations.reservations().is_empty()
             && !world.movements.contains_key(&actor);
@@ -461,9 +476,11 @@ pub fn advance_autonomous_remote_social_policy(
             .push(RemoteSocialProvenanceEvent::LocalInteractionCommitted { interaction_id });
     }
     if !report.interaction_completed {
-        set_sim_lot(context, actor, actor_lot);
-        report.actor_restored_after_failure = true;
         report.actor_arrived_lot = context.sim_lots.get(&actor).copied();
+        restore_actor_location(world, context, actor, actor_lot, &baseline_positions);
+        report.actor_restored_after_failure = true;
+    } else {
+        report.failure = None;
     }
     report.transient_clean = !coordinator.is_active()
         && reservations.reservations().is_empty()
@@ -492,7 +509,7 @@ pub fn run_autonomous_remote_social_scenario(
         .insert(actor, replatform_world::CellId(1));
     world
         .sim_positions
-        .insert(target, replatform_world::CellId(1));
+        .insert(target, replatform_world::CellId(2));
     if let Some(sim) = world.sims.iter_mut().find(|sim| sim.id == actor) {
         sim.social_need = Motive::new(0.2, -0.00005, world.time);
     }
@@ -600,6 +617,40 @@ fn is_active(context: &SimulationContext, sim_id: SimId) -> bool {
         context.activities.get(&sim_id).map(|state| state.level),
         Some(ActivityLevel::Background | ActivityLevel::Historical)
     )
+}
+
+/// Places `sim_id` on the canonical (smallest) cell of `lot`, matching the
+/// `MacroRouteProgress` convention. Returns false when the lot has no
+/// canonical cell or the Sim is absent.
+fn sync_position_to_lot(
+    world: &mut WorldState,
+    district: &DistrictLayout,
+    sim_id: SimId,
+    lot: LotId,
+) -> bool {
+    let Some(cell) = district
+        .lot_cells
+        .get(&lot)
+        .and_then(|cells| cells.iter().min().copied())
+    else {
+        return false;
+    };
+    set_sim_position(world, sim_id, cell)
+}
+
+/// Rolls an actor back to its origin lot and baseline position after a
+/// failed remote-social attempt, keeping lot and position consistent.
+fn restore_actor_location(
+    world: &mut WorldState,
+    context: &mut SimulationContext,
+    actor: SimId,
+    actor_lot: LotId,
+    baseline_positions: &std::collections::BTreeMap<SimId, CellId>,
+) {
+    set_sim_lot(context, actor, actor_lot);
+    if let Some(position) = baseline_positions.get(&actor).copied() {
+        world.sim_positions.insert(actor, position);
+    }
 }
 
 fn record_failure_invariants(
@@ -713,6 +764,11 @@ pub fn autonomous_remote_social_fixture_layout() -> DistrictLayout {
             bidirectional: true,
             region_id: RegionId(1),
         }],
+        // Each lot owns a distinct canonical cell so macro arrival must move
+        // the actor's position, not merely its lot (I-19).
+        lot_cells: [(LotId(2), vec![CellId(1)]), (LotId(3), vec![CellId(2)])]
+            .into_iter()
+            .collect(),
         ..DistrictLayout::default()
     }
 }

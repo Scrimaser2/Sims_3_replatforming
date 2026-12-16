@@ -38,14 +38,13 @@ fn navigation_feedback_reflects_streaming_and_selected_sim_location() {
     let current = CurrentPresentation {
         snapshot: project(&world, &trace, Some(&district), Some(&streaming)),
         sims: project_sim_inspection(&world, &context, &district),
+        version: 1,
     };
     let mut app = App::new();
     app.insert_resource(current)
         .insert_resource(SelectedSim(Some(sim_id)))
-        .insert_resource(PresentationClock {
-            paused: false,
-            speed: 1,
-        })
+        .insert_resource(Time::<Virtual>::default())
+        .insert_resource(ClampedSimulationDebt::default())
         .insert_resource(PresentationSimulation {
             world,
             context,

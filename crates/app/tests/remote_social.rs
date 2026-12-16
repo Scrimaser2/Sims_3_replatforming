@@ -56,6 +56,8 @@ fn autonomous_remote_social_scenario_completes_local_interaction_after_arrival()
     assert!(report.interaction_started);
     assert!(report.interaction_completed);
     assert!(report.interaction_id.is_some());
+    // A successful path must not carry a stale failure from earlier candidates.
+    assert_eq!(report.failure, None);
     assert!(report.equal_seed_deterministic);
     assert!(report.checkpoint_continuation_matches);
     assert!(report.transient_clean);
@@ -136,7 +138,8 @@ fn configured_remote_fixture() -> (
     set_sim_lot(&mut context, actor, LotId(2));
     set_sim_lot(&mut context, target, LotId(3));
     world.sim_positions.insert(actor, CellId(1));
-    world.sim_positions.insert(target, CellId(1));
+    // Canonical cell of LotId(3) in the fixture layout (I-19).
+    world.sim_positions.insert(target, CellId(2));
     world
         .sims
         .iter_mut()
@@ -169,7 +172,7 @@ fn configured_remote_fixture() -> (
 #[test]
 fn remote_social_unloaded_region_is_typed_and_preserves_state() {
     let (mut world, mut context, district, mut streaming) = configured_remote_fixture();
-    streaming.release_interest(replatform_simulation::RegionId(2), world.time.tick.0);
+    let _ = streaming.release_interest(replatform_simulation::RegionId(2), world.time.tick.0);
     streaming
         .begin_eviction(replatform_simulation::RegionId(2))
         .expect("target region should begin eviction");
@@ -253,6 +256,76 @@ fn remote_social_closed_topology_is_typed_and_preserves_state() {
     assert_eq!(context.snapshot().sim_lots, before_context.sim_lots);
     assert!(report.canonical_state_unchanged_on_failure);
     assert!(report.transient_clean);
+}
+
+#[test]
+fn remote_social_arrival_places_actor_on_target_lot_canonical_cell() {
+    let (mut world, mut context, district, mut streaming) = configured_remote_fixture();
+    let mut coordinator = InteractionCoordinator::new();
+    let mut reservations = ReservationTable::default();
+    let mut trace = SimulationTrace::default();
+
+    let report = advance_autonomous_remote_social_policy(
+        &mut world,
+        &mut context,
+        &district,
+        &mut streaming,
+        &mut coordinator,
+        &mut reservations,
+        &mut trace,
+        &AutonomousRemoteSocialConfig {
+            enabled: true,
+            max_candidates: 8,
+            max_attempts: 1,
+            max_movement_steps: 8,
+            fault_injection: None,
+        },
+    );
+    let actor = report.selected_actor.expect("policy must select an actor");
+
+    assert_eq!(report.disposition, RemoteSocialDisposition::Verified);
+    assert_eq!(report.actor_arrived_lot, Some(LotId(3)));
+    // I-19: the position must belong to the arrived lot's canonical cell.
+    assert_eq!(world.sim_positions.get(&actor), Some(&CellId(2)));
+    assert_eq!(context.sim_lots.get(&actor), Some(&LotId(3)));
+}
+
+#[test]
+fn remote_social_missing_canonical_cell_rolls_back_lot_and_position() {
+    let (mut world, mut context, mut district, mut streaming) = configured_remote_fixture();
+    district.lot_cells.remove(&LotId(3));
+    let before_positions = world.sim_positions.clone();
+    let before_lots = context.snapshot().sim_lots;
+    let mut coordinator = InteractionCoordinator::new();
+    let mut reservations = ReservationTable::default();
+    let mut trace = SimulationTrace::default();
+
+    let report = advance_autonomous_remote_social_policy(
+        &mut world,
+        &mut context,
+        &district,
+        &mut streaming,
+        &mut coordinator,
+        &mut reservations,
+        &mut trace,
+        &AutonomousRemoteSocialConfig {
+            enabled: true,
+            max_candidates: 8,
+            max_attempts: 1,
+            max_movement_steps: 8,
+            fault_injection: None,
+        },
+    );
+
+    let actor = report.selected_actor.expect("policy must select an actor");
+    assert_eq!(report.disposition, RemoteSocialDisposition::TypedFailure);
+    assert_eq!(report.failure, Some(RemoteSocialFailure::RetryExhausted));
+    assert!(report.actor_restored_after_failure);
+    assert_eq!(context.sim_lots.get(&actor), Some(&LotId(2)));
+    assert_eq!(world.sim_positions.get(&actor), Some(&CellId(1)));
+    assert_eq!(world.sim_positions, before_positions);
+    assert_eq!(context.snapshot().sim_lots, before_lots);
+    assert!(report.canonical_state_unchanged_on_failure);
 }
 
 #[test]
@@ -346,7 +419,9 @@ fn remote_social_fault_injection_matrix_preserves_state_and_cleanup() {
         assert!(report.route_found);
         assert!(report.interaction_started);
         assert!(report.actor_restored_after_failure);
-        assert_eq!(report.actor_arrived_lot, Some(LotId(2)));
+        // Records the lot actually reached before rollback; canonical location
+        // restoration to the origin is asserted against the snapshot below.
+        assert_eq!(report.actor_arrived_lot, Some(LotId(3)));
         assert_eq!(world.sims, before_sims);
         assert_eq!(world.sim_positions, before_positions);
         assert_eq!(

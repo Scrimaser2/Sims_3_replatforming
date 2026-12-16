@@ -5,11 +5,13 @@ use replatform_simulation::{demo_world, GameTime, SimulationContext, SimulationS
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const GENERATIONAL_CONCURRENCY_SCHEMA_VERSION: &str = "generational-concurrency-v1";
+
+static NEXT_ROOT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OverlapOutcome {
@@ -269,14 +271,13 @@ fn classify_overlap(
 }
 
 fn disposable_root(seed: u64) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
+    // Deterministic per-process root: the sequence replaces a wall-clock
+    // suffix so repeated evidence runs are reproducible.
+    let sequence = NEXT_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!(
         "replatform-generational-concurrency-{}-{}-{}",
         std::process::id(),
         seed,
-        nanos
+        sequence
     ))
 }

@@ -109,18 +109,15 @@ pub fn run_story_progression_characterization(
     let career_assignments_observed = last.career_assignments;
     let relationship_transitions_observed = last.relationship_transitions;
     let preconditions = manifest.preconditions.clone();
+    let canonical_owner_transitions = century
+        .provenance
+        .iter()
+        .filter(|event| event.owner_applied)
+        .count();
     let decisions = vec![
         StoryProgressionDecision {
             dimension: "career-relationship-birth-chain",
-            disposition: if century
-                .provenance
-                .iter()
-                .any(|event| event.owner_applied)
-            {
-                CharacterizationDisposition::Verified
-            } else {
-                CharacterizationDisposition::Deferred
-            },
+            disposition: career_chain_disposition(canonical_owner_transitions),
             rationale: "At least two observed canonical owner transitions are required; declared setup is excluded from this count.",
         },
         StoryProgressionDecision {
@@ -159,4 +156,33 @@ pub fn story_progression_has_repeated_chain(report: &StoryProgressionReport) -> 
         && report.provenance.iter().any(|event| event.owner_applied)
         && report.repeated_equal
         && report.continuation_equal
+}
+
+fn career_chain_disposition(canonical_owner_transitions: usize) -> CharacterizationDisposition {
+    if canonical_owner_transitions >= 2 {
+        CharacterizationDisposition::Verified
+    } else {
+        CharacterizationDisposition::Deferred
+    }
+}
+
+#[cfg(test)]
+mod career_chain_disposition_tests {
+    use super::*;
+
+    #[test]
+    fn career_chain_requires_two_owner_transitions() {
+        assert_eq!(
+            career_chain_disposition(0),
+            CharacterizationDisposition::Deferred
+        );
+        assert_eq!(
+            career_chain_disposition(1),
+            CharacterizationDisposition::Deferred
+        );
+        assert_eq!(
+            career_chain_disposition(2),
+            CharacterizationDisposition::Verified
+        );
+    }
 }

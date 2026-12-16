@@ -132,6 +132,7 @@ pub fn daily_phase(time: GameTime) -> DailyPhase {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HouseholdValidationError {
     DuplicateHousehold(HouseholdId),
+    DuplicateHomeLot(LotId),
     UnknownHomeLot { household: HouseholdId, lot: LotId },
     UnknownHomeHousehold(HouseholdId),
     UnknownHousehold { sim: SimId, household: HouseholdId },
@@ -282,6 +283,13 @@ pub fn move_household_home(
     if !known_lots.contains(&lot_id) {
         return Err(HouseholdTransitionError::UnknownHomeLot(lot_id));
     }
+    if context
+        .household_homes
+        .iter()
+        .any(|(other_household, home_lot)| *other_household != household_id && *home_lot == lot_id)
+    {
+        return Err(HouseholdTransitionError::OccupiedHomeLot(lot_id));
+    }
     let Some(topology_epoch) = topology_epoch else {
         return Err(HouseholdTransitionError::MissingTopologyEpoch);
     };
@@ -333,6 +341,12 @@ pub fn validate_households(
         .copied()
     {
         return Err(HouseholdValidationError::UnknownHomeHousehold(household_id));
+    }
+    let mut home_lots = BTreeSet::new();
+    for home_lot in household_homes.values() {
+        if !home_lots.insert(*home_lot) {
+            return Err(HouseholdValidationError::DuplicateHomeLot(*home_lot));
+        }
     }
     Ok(())
 }

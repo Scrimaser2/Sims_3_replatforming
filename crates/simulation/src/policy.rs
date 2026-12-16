@@ -1,15 +1,23 @@
 use crate::{
-    allocate_event_id, current_life_stage, enqueue_event, has_canonical_sim_order,
-    relationship_disposition, DeathCause, LifeStage, PopulationDomain, PopulationEnqueueError,
-    PopulationEnqueueResult, PopulationEvent, PopulationEventId, PopulationEventIdError,
-    PopulationEventKind, RelationshipDisposition, RelationshipKey, SimId, SimulationContext,
-    SimulationTrace, Tick, TraceEvent, WorldState,
+    current_life_stage, enqueue_event, relationship_disposition, DeathCause, LifeStage,
+    PopulationDomain, PopulationEnqueueError, PopulationEnqueueResult, PopulationEvent,
+    PopulationEventId, PopulationEventKind, RelationshipDisposition, RelationshipKey, SimId,
+    SimulationContext, SimulationTrace, Tick, TraceEvent, WorldState,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const AUTONOMOUS_POLICY_REQUEST_CAPACITY: usize = 256;
 pub const AUTONOMOUS_BIRTH_PAIR_CAPACITY: usize = 4_096;
+
+/// Hard upper bound on the parent-candidate window examined per birth
+/// step (M-S-13), regardless of external `AutonomousBirthConfig` /
+/// `AutonomousPolicyConfig` values. Pair enumeration is separately
+/// bounded by [`AUTONOMOUS_BIRTH_PAIR_CAPACITY`] considered pairs and
+/// generated requests by [`AUTONOMOUS_POLICY_REQUEST_CAPACITY`], so
+/// per-step work is O(window + pair capacity), never O(candidates^2)
+/// beyond the pair budget.
+pub const AUTONOMOUS_BIRTH_PARENT_CAPACITY: usize = 256;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AutonomousMortalityConfig {
@@ -196,16 +204,13 @@ pub fn build_autonomous_policy_plan(
     context: &SimulationContext,
     config: &AutonomousPolicyConfig,
 ) -> AutonomousPolicyPlan {
-    if !has_canonical_sim_order(world) {
-        return AutonomousPolicyPlan {
-            tick: world.time.tick,
-            candidates: BTreeMap::new(),
-            candidates_considered: 0,
-        };
-    }
-    let mut active_ids = world
-        .sims
-        .iter()
+    // Deterministic candidate window regardless of stored Sim order
+    // (M-S-05): sort a borrowed view by SimId first; canonical worlds are
+    // unaffected, non-canonical worlds no longer silently yield empty plans.
+    let mut ordered_sims: Vec<_> = world.sims.iter().collect();
+    ordered_sims.sort_by_key(|sim| sim.id);
+    let mut active_ids = ordered_sims
+        .into_iter()
         .take(config.max_candidates_per_stage)
         .filter(|sim| {
             context
@@ -257,13 +262,18 @@ pub fn build_autonomous_policy_plan(
 
 /// Builds deterministic, read-only birth intents. The canonical population
 /// boundary remains responsible for allocating the child and mutating state.
+///
+/// External limits are clamped to canonical caps (M-S-13): the examined
+/// parent window to [`AUTONOMOUS_BIRTH_PARENT_CAPACITY`] entries, pairs
+/// considered per step to [`AUTONOMOUS_BIRTH_PAIR_CAPACITY`], and generated
+/// requests to [`AUTONOMOUS_POLICY_REQUEST_CAPACITY`]. Enumeration stops
+/// at those effective budgets, so hostile or misconfigured limits
+/// (including `usize::MAX`) cannot reintroduce unbounded quadratic pair
+/// scans or unbounded request vectors.
 pub fn build_autonomous_birth_requests(
     world: &WorldState,
     context: &SimulationContext,
 ) -> Vec<AutonomousPolicyRequest> {
-    if !has_canonical_sim_order(world) {
-        return Vec::new();
-    }
     if !context
         .autonomous_policy
         .enabled_stages
@@ -274,10 +284,22 @@ pub fn build_autonomous_birth_requests(
     let config = &context.autonomous_birth;
     let candidate_budget = config
         .max_parent_candidates
-        .min(context.autonomous_policy.max_candidates_per_stage);
-    let mut candidates = world
-        .sims
-        .iter()
+        .min(context.autonomous_policy.max_candidates_per_stage)
+        .min(AUTONOMOUS_BIRTH_PARENT_CAPACITY);
+    let pair_budget = config
+        .max_pairs_per_step
+        .min(AUTONOMOUS_BIRTH_PAIR_CAPACITY);
+    let birth_budget = config
+        .max_births_per_step
+        .min(AUTONOMOUS_POLICY_REQUEST_CAPACITY);
+    if pair_budget == 0 || birth_budget == 0 {
+        return Vec::new();
+    }
+    // Deterministic window regardless of stored Sim order (M-S-05).
+    let mut ordered_sims: Vec<_> = world.sims.iter().collect();
+    ordered_sims.sort_by_key(|sim| sim.id);
+    let mut candidates = ordered_sims
+        .into_iter()
         .take(candidate_budget)
         .filter(|sim| {
             context
@@ -296,12 +318,10 @@ pub fn build_autonomous_birth_requests(
     let mut pairs_considered = 0usize;
     'outer: for (index, first) in candidates.iter().enumerate() {
         for second in candidates.iter().skip(index + 1) {
-            if pairs_considered >= config.max_pairs_per_step
-                || requests.len() >= config.max_births_per_step
-            {
+            if pairs_considered >= pair_budget || requests.len() >= birth_budget {
                 break 'outer;
             }
-            pairs_considered += 1;
+            pairs_considered = pairs_considered.saturating_add(1);
             if first.household != second.household
                 || relationship_disposition(context, first.id, second.id)
                     != RelationshipDisposition::Positive
@@ -354,6 +374,14 @@ pub fn advance_autonomous_policy_system(
     context: &mut SimulationContext,
     trace: &mut SimulationTrace,
 ) {
+    // Bound long-running growth (TASK-100): entries older than the birth
+    // cooldown can never satisfy recent_birth_for_pair again, so they are
+    // pruned deterministically on each policy step.
+    let cooldown = context.autonomous_birth.cooldown_ticks;
+    let now = world.time.tick.0;
+    context
+        .autonomous_birth_last
+        .retain(|_, last_tick| now.saturating_sub(last_tick.0) < cooldown.max(1));
     let config = context.autonomous_policy.clone();
     let mut requests = std::mem::take(&mut context.autonomous_policy_requests);
     requests.extend(build_autonomous_birth_requests(world, context));
@@ -367,9 +395,6 @@ pub fn build_autonomous_mortality_requests(
     world: &WorldState,
     context: &SimulationContext,
 ) -> Vec<AutonomousPolicyRequest> {
-    if !has_canonical_sim_order(world) {
-        return Vec::new();
-    }
     if !context
         .autonomous_policy
         .enabled_stages
@@ -481,33 +506,36 @@ pub fn enqueue_autonomous_policy_requests(
             Ok(()) => {
                 if has_semantic_duplicate(context, request) {
                     AutonomousPolicyRequestOutcome::AlreadyPresent
+                } else if context.population.next_event_id == u64::MAX {
+                    // Exhausted sentinel: never allocated, consumes nothing.
+                    AutonomousPolicyRequestOutcome::Rejected(
+                        AutonomousPolicyRequestError::EventIdExhausted,
+                    )
                 } else {
-                    match allocate_event_id(&mut context.population) {
-                        Ok(id) => {
-                            let event = PopulationEvent {
-                                id,
-                                due_tick: request.due_tick,
-                                kind: request.kind.clone(),
-                            };
-                            match enqueue_event(&mut context.population, event) {
-                                Ok(PopulationEnqueueResult::Queued) => {
-                                    AutonomousPolicyRequestOutcome::Queued(id)
-                                }
-                                Ok(PopulationEnqueueResult::AlreadyQueued)
-                                | Ok(PopulationEnqueueResult::AlreadyApplied)
-                                | Ok(PopulationEnqueueResult::AlreadyFailed) => {
-                                    AutonomousPolicyRequestOutcome::AlreadyPresent
-                                }
-                                Err(error) => AutonomousPolicyRequestOutcome::Rejected(
-                                    AutonomousPolicyRequestError::Enqueue(error),
-                                ),
-                            }
+                    // Peek the next id instead of allocating it up front:
+                    // `enqueue_event` (the population owner) advances
+                    // `next_event_id` only for a freshly queued event, so
+                    // semantic duplicates, capacity and invalid rejections
+                    // consume no id. In a valid ledger every id is below
+                    // `next_event_id`, hence the peeked id is unused.
+                    let id = PopulationEventId(context.population.next_event_id);
+                    let event = PopulationEvent {
+                        id,
+                        due_tick: request.due_tick,
+                        kind: request.kind.clone(),
+                    };
+                    match enqueue_event(&mut context.population, event) {
+                        Ok(PopulationEnqueueResult::Queued) => {
+                            AutonomousPolicyRequestOutcome::Queued(id)
                         }
-                        Err(PopulationEventIdError::Exhausted) => {
-                            AutonomousPolicyRequestOutcome::Rejected(
-                                AutonomousPolicyRequestError::EventIdExhausted,
-                            )
+                        Ok(PopulationEnqueueResult::AlreadyQueued)
+                        | Ok(PopulationEnqueueResult::AlreadyApplied)
+                        | Ok(PopulationEnqueueResult::AlreadyFailed) => {
+                            AutonomousPolicyRequestOutcome::AlreadyPresent
                         }
+                        Err(error) => AutonomousPolicyRequestOutcome::Rejected(
+                            AutonomousPolicyRequestError::Enqueue(error),
+                        ),
                     }
                 }
             }
@@ -633,6 +661,13 @@ fn request_matches_plan(request: &AutonomousPolicyRequest, plan: &AutonomousPoli
 }
 
 fn has_semantic_duplicate(context: &SimulationContext, request: &AutonomousPolicyRequest) -> bool {
+    // Death is subject-keyed: a Sim can die at most once, so a second
+    // Death for the same subject is a duplicate regardless of due tick,
+    // death tick or cause. This mirrors the population owner's
+    // `semantic_death_duplicate` (pending/applied/failed; cancelled is
+    // deliberately excluded there and here) and runs before any id is
+    // consumed. `enqueue_event` remains the final authority. All other
+    // kinds dedupe on exact (due tick, kind).
     context
         .population
         .pending
@@ -645,5 +680,17 @@ fn has_semantic_duplicate(context: &SimulationContext, request: &AutonomousPolic
                 .values()
                 .map(|failure| &failure.event),
         )
-        .any(|event| event.due_tick == request.due_tick && event.kind == request.kind)
+        .any(|event| match (&event.kind, &request.kind) {
+            (
+                PopulationEventKind::Death {
+                    sim_id: existing_id,
+                    ..
+                },
+                PopulationEventKind::Death {
+                    sim_id: requested_id,
+                    ..
+                },
+            ) => existing_id == requested_id,
+            _ => event.due_tick == request.due_tick && event.kind == request.kind,
+        })
 }

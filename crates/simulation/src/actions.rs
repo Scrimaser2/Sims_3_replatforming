@@ -1,11 +1,64 @@
 use super::*;
 
-pub fn enqueue_actions(sim: &mut Sim, actions: impl IntoIterator<Item = Action>) {
-    for mut action in actions {
+/// Hard bound on actions retained in one Sim's queue (M-S-12).
+///
+/// This is the simulation-layer backstop: it matches the persistence
+/// layer's saved-action limit, so anything this queue retains can be
+/// saved. Stricter producer policies remain the caller's concern (e.g.
+/// the autonomy planner admits at most 3 queued actions); this constant
+/// only guarantees the queue itself is bounded regardless of caller.
+pub const MAX_SIM_ACTION_QUEUE_LENGTH: usize = 1_024;
+
+/// Observable result of [`try_enqueue_actions`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct EnqueueActionsOutcome {
+    /// Actions actually appended to the queue.
+    pub enqueued: usize,
+    /// True when at least one iterator item could not be enqueued because
+    /// the queue or the id space was exhausted. The iterator is not drained
+    /// further (documented saturation contract).
+    pub truncated: bool,
+}
+
+/// Appends `actions` to `sim`, allocating each action a fresh id from
+/// `sim.next_action_id` (M-S-12), and reports saturation instead of hiding
+/// it (N5). Same bounds as [`enqueue_actions`].
+pub fn try_enqueue_actions(
+    sim: &mut Sim,
+    actions: impl IntoIterator<Item = Action>,
+) -> EnqueueActionsOutcome {
+    let mut outcome = EnqueueActionsOutcome::default();
+    let mut actions = actions.into_iter().peekable();
+    loop {
+        if sim.actions.len() >= MAX_SIM_ACTION_QUEUE_LENGTH || sim.next_action_id == u64::MAX {
+            outcome.truncated = actions.peek().is_some();
+            break;
+        }
+        let Some(mut action) = actions.next() else {
+            break;
+        };
         action.id = ActionId(sim.next_action_id);
         sim.next_action_id += 1;
         sim.actions.push_back(action);
+        outcome.enqueued += 1;
     }
+    outcome
+}
+
+/// Appends `actions` to `sim`, allocating each action a fresh id from
+/// `sim.next_action_id` (M-S-12). The signature is retained for existing
+/// callers, so saturation is silent truncation, by design:
+///
+/// - at most [`MAX_SIM_ACTION_QUEUE_LENGTH`] actions are retained; excess
+///   iterator items are dropped without draining the iterator further,
+///   and no id is consumed for a dropped action;
+/// - ids use checked arithmetic: `u64::MAX` is the exhausted sentinel and
+///   is never allocated, so `next_action_id` never wraps (or panics in
+///   debug builds). Once exhausted, no further action is enqueued.
+///
+/// Callers that must observe truncation use [`try_enqueue_actions`].
+pub fn enqueue_actions(sim: &mut Sim, actions: impl IntoIterator<Item = Action>) {
+    let _ = try_enqueue_actions(sim, actions);
 }
 
 pub fn interrupt_current_action(

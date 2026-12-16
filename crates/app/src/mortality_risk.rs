@@ -4,10 +4,9 @@ use replatform_persistence::{
 use replatform_simulation::{
     advance_autonomous_policy_system_with_requests, build_autonomous_mortality_requests,
     build_autonomous_policy_plan, demo_world, process_due_events, validate_estate_decisions,
-    validate_lifecycle_state, validate_population, AutonomousPolicyStage, DeathCause, GameTime,
-    Household, HouseholdId, LifeStage, LifeStagePolicy, Sim, SimId, SimLifecycle,
-    SimulationContext, SimulationContextSnapshot, SimulationSeed, SimulationTrace, Tick,
-    WorldState,
+    validate_lifecycle_state, validate_population, AutonomousPolicyStage, GameTime, Household,
+    HouseholdId, LifeStage, LifeStagePolicy, Sim, SimId, SimLifecycle, SimulationContext,
+    SimulationContextSnapshot, SimulationSeed, SimulationTrace, Tick, WorldState,
 };
 
 pub const AUTONOMOUS_MORTALITY_SCHEMA_VERSION: u16 = 1;
@@ -89,7 +88,6 @@ fn run_steps(
     let mut requests_count = 0;
     let mut applied = 0;
     let mut failed = 0;
-    let mut natural_deaths = 0;
     for _ in 0..steps {
         let plan = build_autonomous_policy_plan(&world, &context, &context.autonomous_policy);
         candidates += plan
@@ -98,18 +96,6 @@ fn run_steps(
             .map_or(0, Vec::len);
         let requests = build_autonomous_mortality_requests(&world, &context);
         requests_count += requests.len();
-        natural_deaths += requests
-            .iter()
-            .filter(|request| {
-                matches!(
-                    request.kind,
-                    replatform_simulation::PopulationEventKind::Death {
-                        cause: DeathCause::Natural,
-                        ..
-                    }
-                )
-            })
-            .count();
         let policy_config = context.autonomous_policy.clone();
         let policy_report = advance_autonomous_policy_system_with_requests(
             &world,
@@ -130,6 +116,20 @@ fn run_steps(
     if !(lifecycle_valid && estate_valid && population_valid) {
         return Err("mortality fixture validation failed");
     }
+    let natural_deaths = context
+        .population
+        .applied
+        .values()
+        .filter(|event| {
+            matches!(
+                event.kind,
+                replatform_simulation::PopulationEventKind::Death {
+                    cause: replatform_simulation::DeathCause::Natural,
+                    ..
+                }
+            )
+        })
+        .count();
     Ok(MortalityRun {
         world,
         context: context.snapshot(),

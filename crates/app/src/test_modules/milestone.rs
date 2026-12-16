@@ -9,7 +9,8 @@ fn default_milestone_fixture_has_declared_population_shape() {
     assert_eq!(context.population.policy.max_active_sims, Some(500));
     assert_eq!(context.population.policy.max_households, Some(100));
     assert_eq!(district.regions.len(), 1);
-    assert_eq!(district.lots.len(), 2);
+    // One distinct home lot per household (I-7 uniqueness invariant).
+    assert_eq!(district.lots.len(), world.households.len());
     assert_eq!(streaming.loaded_count(), 1);
 }
 
@@ -48,14 +49,14 @@ fn milestone_runs_checkpoint_continuation_and_is_deterministic() {
     assert_eq!(first.sim_count, 8);
     assert_eq!(first.household_count, 2);
     assert_eq!(first.checkpoint_count, 3);
-    assert_eq!(first.population_applied, 3);
-    assert_eq!(first.population_failed, 1);
+    assert_eq!(first.population_applied, 2);
+    assert_eq!(first.population_failed, 2);
     assert_eq!(first.deferred_population_domains, 1);
     assert_eq!(first.streaming_transitions, 12);
     assert_eq!(first.streaming_failures, 0);
     assert_eq!(
         first.household_one_home,
-        Some(replatform_simulation::LotId(2))
+        Some(replatform_simulation::LotId(1))
     );
     assert!(first.save_bytes > 0);
     assert!(first.peak_save_bytes >= first.save_bytes);

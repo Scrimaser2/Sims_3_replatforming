@@ -137,6 +137,10 @@ pub enum EconomicError {
         previous_tick: Tick,
         previous_id: EconomicTransactionId,
     },
+    FutureTransaction {
+        transaction_tick: Tick,
+        current_tick: Tick,
+    },
     TransactionCapacityExceeded,
     WageRevisionCapacityExceeded,
     AccountCapacityExceeded,
@@ -163,6 +167,7 @@ pub enum EconomicFailureCode {
     ConflictingEvent,
     BalanceOverflow,
     OutOfOrder,
+    FutureTransaction,
     TransactionCapacityExceeded,
     InvalidWorkCompletion,
 }
@@ -218,10 +223,31 @@ pub fn open_account(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TransactionOrderMode {
+    /// External transactions must be dated at or before world time and in
+    /// non-decreasing `(tick, id)` ledger order.
+    Strict,
+    /// Work-income settlement only. The caller supplies an effective tick
+    /// (see `effective_work_settlement_tick`), so the future/order guards are
+    /// replaced by that computation; all other validation still applies and
+    /// the order marker never moves backwards.
+    WorkSettlement,
+}
+
 pub fn apply_transaction(
     world: &WorldState,
     context: &mut SimulationContext,
     transaction: EconomicTransaction,
+) -> Result<EconomicApplyResult, EconomicError> {
+    apply_transaction_with_mode(world, context, transaction, TransactionOrderMode::Strict)
+}
+
+fn apply_transaction_with_mode(
+    world: &WorldState,
+    context: &mut SimulationContext,
+    transaction: EconomicTransaction,
+    mode: TransactionOrderMode,
 ) -> Result<EconomicApplyResult, EconomicError> {
     require_household(world, transaction.household)?;
     if !context
@@ -245,18 +271,30 @@ pub fn apply_transaction(
         }
         return Err(EconomicError::ConflictingEvent(transaction.event_key));
     }
+    // Reject future-dated transactions before any mutation (and before they
+    // can poison the order marker). Idempotent replay above is exempt: it
+    // does not mutate, and a restored earlier world may legitimately replay
+    // a transaction that was applied at a later tick.
+    if mode == TransactionOrderMode::Strict && transaction.tick > world.time.tick {
+        return Err(EconomicError::FutureTransaction {
+            transaction_tick: transaction.tick,
+            current_tick: world.time.tick,
+        });
+    }
     if context.economy.transactions.contains_key(&transaction.id) {
         return Err(EconomicError::DuplicateTransaction(transaction.id));
     }
     if context.economy.transactions.len() >= ECONOMIC_TRANSACTION_CAPACITY {
         return Err(EconomicError::TransactionCapacityExceeded);
     }
-    if let Some((previous_tick, previous_id)) = context.economy.last_transaction_order {
-        if (transaction.tick, transaction.id) < (previous_tick, previous_id) {
-            return Err(EconomicError::OutOfOrder {
-                previous_tick,
-                previous_id,
-            });
+    if mode == TransactionOrderMode::Strict {
+        if let Some((previous_tick, previous_id)) = context.economy.last_transaction_order {
+            if (transaction.tick, transaction.id) < (previous_tick, previous_id) {
+                return Err(EconomicError::OutOfOrder {
+                    previous_tick,
+                    previous_id,
+                });
+            }
         }
     }
     let balance = account_balance(context, transaction.household);
@@ -292,7 +330,16 @@ pub fn apply_transaction(
     if transaction.id >= context.economy.next_transaction_id && transaction.id.0 < u64::MAX {
         context.economy.next_transaction_id = EconomicTransactionId(transaction.id.0 + 1);
     }
-    context.economy.last_transaction_order = Some((transaction.tick, transaction.id));
+    // The marker is monotonic: work settlement at an effective tick behind
+    // the marker (e.g. after restore + fast-forward) must not rewind it.
+    let order = (transaction.tick, transaction.id);
+    if context
+        .economy
+        .last_transaction_order
+        .is_none_or(|previous| order >= previous)
+    {
+        context.economy.last_transaction_order = Some(order);
+    }
     Ok(EconomicApplyResult::Applied {
         balance: next_balance,
     })
@@ -305,20 +352,32 @@ pub fn acquire_object(
     object: ObjectId,
 ) -> Result<EconomicApplyResult, EconomicError> {
     require_object(world, object)?;
-    if context.economy.ownership.contains_key(&object) {
+    // An exact replay of the transaction that bought this object is
+    // idempotent while the object is still owned; a different purchase
+    // against an owned object is not. Replay after `dispose_object` must
+    // likewise not mutate: ownership is inserted only for a fresh `Applied`.
+    let already_applied = context
+        .economy
+        .applied_events
+        .get(&transaction.event_key)
+        .and_then(|id| context.economy.transactions.get(id))
+        .is_some_and(|existing| existing == &transaction);
+    if context.economy.ownership.contains_key(&object) && !already_applied {
         return Err(EconomicError::AlreadyOwned(object));
     }
-    if context.economy.ownership.len() >= ECONOMIC_OWNERSHIP_CAPACITY {
+    if !already_applied && context.economy.ownership.len() >= ECONOMIC_OWNERSHIP_CAPACITY {
         return Err(EconomicError::OwnershipCapacityExceeded);
     }
     if transaction.direction != EconomicDirection::Expense {
         return Err(EconomicError::InvalidAmount);
     }
     let result = apply_transaction(world, context, transaction)?;
-    context
-        .economy
-        .ownership
-        .insert(object, transaction.household);
+    if matches!(result, EconomicApplyResult::Applied { .. }) {
+        context
+            .economy
+            .ownership
+            .insert(object, transaction.household);
+    }
     Ok(result)
 }
 
@@ -389,19 +448,66 @@ pub fn apply_work_income(
         .find(|sim| sim.id == schedule.sim_id)
         .ok_or(EconomicError::UnknownSim(schedule.sim_id))?
         .household;
-    apply_transaction(
+    let event_key = EconomicEventKey::WorkCompletion(key);
+    let canonical = EconomicTransaction {
+        id: transaction_id,
+        tick: schedule.completion_tick,
+        household,
+        direction: EconomicDirection::Income,
+        amount,
+        source: EconomicSource::WorkCompletion { schedule_id },
+        event_key,
+    };
+    // Idempotent replay: the stored transaction may carry an effective
+    // settlement tick recalculated by an earlier attempt, so identity is
+    // compared ignoring `tick`. A different id/amount/source still conflicts.
+    if let Some(existing_id) = context.economy.applied_events.get(&event_key) {
+        let Some(existing) = context.economy.transactions.get(existing_id) else {
+            return Err(EconomicError::ConflictingEvent(event_key));
+        };
+        let mut existing_identity = *existing;
+        existing_identity.tick = canonical.tick;
+        if existing_identity == canonical {
+            return Ok(EconomicApplyResult::AlreadyApplied {
+                balance: account_balance(context, household),
+            });
+        }
+        return Err(EconomicError::ConflictingEvent(event_key));
+    }
+    // Settle by effective tick instead of losing income to `OutOfOrder`
+    // (e.g. completion tick behind the ledger marker after restore +
+    // fast-forward, or ahead of a rewound world clock). Wage amount
+    // resolution still uses the completion tick; only the ledger tick is
+    // effective. This is a single bounded internal attempt: settlement is
+    // applied once in settlement mode with the effective tick, never looped.
+    let mut transaction = canonical;
+    transaction.tick = effective_work_settlement_tick(world, context, schedule.completion_tick);
+    apply_transaction_with_mode(
         world,
         context,
-        EconomicTransaction {
-            id: transaction_id,
-            tick: schedule.completion_tick,
-            household,
-            direction: EconomicDirection::Income,
-            amount,
-            source: EconomicSource::WorkCompletion { schedule_id },
-            event_key: EconomicEventKey::WorkCompletion(key),
-        },
+        transaction,
+        TransactionOrderMode::WorkSettlement,
     )
+}
+
+/// Effective ledger tick for work-income settlement.
+///
+/// Preserves the completion tick when it is already applicable. Otherwise
+/// settles at the latest tick that does not move the ledger marker
+/// backwards: clamped to world time when the marker is at or behind world
+/// time, or at the marker itself when a legacy/future-poisoned marker is
+/// ahead of world time (the marker is left unchanged in that case).
+fn effective_work_settlement_tick(
+    world: &WorldState,
+    context: &SimulationContext,
+    completion_tick: Tick,
+) -> Tick {
+    let now = world.time.tick;
+    match context.economy.last_transaction_order {
+        Some((previous_tick, _)) if previous_tick > now => previous_tick,
+        Some((previous_tick, _)) => completion_tick.max(previous_tick).min(now),
+        None => completion_tick.min(now),
+    }
 }
 
 pub fn register_work_income(
@@ -502,6 +608,7 @@ fn failure_code(error: EconomicError) -> EconomicFailureCode {
         EconomicError::ConflictingEvent(_) => EconomicFailureCode::ConflictingEvent,
         EconomicError::BalanceOverflow(_) => EconomicFailureCode::BalanceOverflow,
         EconomicError::OutOfOrder { .. } => EconomicFailureCode::OutOfOrder,
+        EconomicError::FutureTransaction { .. } => EconomicFailureCode::FutureTransaction,
         EconomicError::TransactionCapacityExceeded => {
             EconomicFailureCode::TransactionCapacityExceeded
         }
@@ -540,10 +647,23 @@ pub(crate) fn settle_work_income(
         schedule_id,
         transition: WorkTransition::WorkCompleted,
     });
-    if context.economy.applied_events.contains_key(&key)
-        || context.economy.failed_events.contains_key(&key)
-    {
+    if context.economy.applied_events.contains_key(&key) {
         return;
+    }
+    // `OutOfOrder`/`FutureTransaction` failures are retryable, never
+    // terminal: a legacy failed entry with one of those codes (or a fresh
+    // result below) is re-attempted by effective-tick settlement on the
+    // next invocation for this schedule instead of losing the income.
+    // Every other failure code keeps its terminal failed-ledger semantics.
+    let retryable_failure = matches!(
+        context.economy.failed_events.get(&key),
+        Some(EconomicFailureCode::OutOfOrder | EconomicFailureCode::FutureTransaction)
+    );
+    if context.economy.failed_events.contains_key(&key) && !retryable_failure {
+        return;
+    }
+    if retryable_failure {
+        context.economy.failed_events.remove(&key);
     }
     let transaction_id = match allocate_transaction_id(context) {
         Ok(transaction_id) => transaction_id,
@@ -556,6 +676,10 @@ pub(crate) fn settle_work_income(
         }
     };
     if let Err(error) = apply_work_income(world, context, schedule_id, transaction_id, amount) {
+        // Effective-tick settlement makes OutOfOrder/Future unreachable in
+        // practice; if one ever surfaces, restore the (retryable) failed
+        // marker explicitly instead of converting it to a terminal loss.
+        // The next settle invocation for this schedule retries it.
         context
             .economy
             .failed_events
@@ -709,6 +833,11 @@ pub fn validate_economy_state(
     } else if !economy.transactions.is_empty() {
         return Err("economy transaction order marker is missing");
     }
+    // Note: strict tick monotonicity is intentionally not required — work
+    // income may settle at an effective tick behind the ledger marker after
+    // restore (see settlement mode); the order marker above is authoritative.
+    // Account balances cannot be recomputed from the ledger alone because
+    // open_account may seed an initial balance that is not a transaction.
     Ok(())
 }
 

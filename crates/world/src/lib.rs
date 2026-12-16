@@ -1,7 +1,11 @@
 //! World-owned object identity, capabilities and one-house topology.
+#![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+mod topology;
+pub use topology::*;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct ObjectId(pub u64);
@@ -170,6 +174,12 @@ pub enum RegionResidency {
     Evicting,
 }
 
+/// Residency and runtime interest for one region.
+///
+/// `status` is the persisted residency picture and survives a save/restore.
+/// `lease_count` counts live runtime interests: it has no persisted owner, so
+/// it is not authoritative across a process boundary and restore normalizes it
+/// to zero (TASK-098 I-12). Owners re-acquire interest after restore.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RegionLease {
     pub status: RegionResidency,
@@ -182,8 +192,66 @@ pub enum StreamFailure {
     UnknownRegion,
     BudgetExceeded,
     InvalidTransition,
+    /// A release was attempted for a region with no live interest to give
+    /// back. The failed release does not mutate the region: a double or
+    /// foreign release cannot silently steal another owner's lease by
+    /// driving the count below the leases that are actually outstanding.
+    LeaseUnderflow,
 }
 
+/// Move-only capability proving one live interest in a region.
+///
+/// Tokens are minted only by [`StreamingState::acquire_interest_token`],
+/// cannot be constructed or copied by callers, and are bound to the region
+/// they were acquired for: releasing a token can only ever decrement that
+/// region. Consuming the token on release makes a second release of the
+/// same interest a compile-time impossibility rather than a runtime
+/// double-free.
+///
+/// A token must be released with
+/// [`StreamingState::release_interest_token`] before the lease is dropped
+/// by other means. Mixing the anonymous
+/// [`StreamingState::release_interest`] path with an outstanding token for
+/// the same region can drain the count underneath the token; the token
+/// release then fails with [`StreamFailure::LeaseUnderflow`] instead of
+/// stealing a later lease. Forgetting/leaking a token leaves its lease
+/// count in place, which blocks eviction of the region.
+#[derive(Debug)]
+pub struct InterestToken {
+    region_id: RegionId,
+    acquired_tick: u64,
+    lease_count_at_acquire: u32,
+}
+
+impl InterestToken {
+    /// Region this interest was acquired for.
+    pub fn region_id(&self) -> RegionId {
+        self.region_id
+    }
+
+    /// Tick at which the interest was acquired.
+    pub fn acquired_tick(&self) -> u64 {
+        self.acquired_tick
+    }
+
+    /// Live lease count of the region immediately after this acquisition.
+    pub fn lease_count_at_acquire(&self) -> u32 {
+        self.lease_count_at_acquire
+    }
+}
+
+/// Persisted streaming residency over a [`DistrictLayout`].
+///
+/// Residency (`RegionLease::status`) is saved and restored, but leases are
+/// runtime ownership: restore resets every `lease_count` to zero so a new
+/// process does not inherit interests whose owners no longer exist.
+///
+/// A restored transient residency (`Loading`/`Evicting`) never strands a
+/// region: [`StreamingState::normalize_after_restore`] resolves every
+/// transient status deterministically, and [`StreamingState::acquire_interest`]
+/// completes a zero-lease `Evicting` region and a `Loading` region on its
+/// own. Completed evictions remove the region entry entirely, so the map
+/// stays bounded by the regions of the layout (plus in-flight requests).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct StreamingState {
     pub budget: usize,
@@ -251,11 +319,11 @@ impl StreamingState {
         if self.loaded_count() >= self.budget && !self.is_loaded(region_id) {
             return Err(StreamFailure::BudgetExceeded);
         }
-        let lease = self.regions.entry(region_id).or_insert(RegionLease {
-            status: RegionResidency::Unloaded,
-            lease_count: 0,
-            last_interest_tick: tick,
-        });
+        // Do not insert an entry for a region that never began loading: a
+        // stray Unloaded entry would linger in the map forever.
+        let Some(lease) = self.regions.get_mut(&region_id) else {
+            return Err(StreamFailure::InvalidTransition);
+        };
         if !matches!(lease.status, RegionResidency::Loading) {
             return Err(StreamFailure::InvalidTransition);
         }
@@ -275,16 +343,44 @@ impl StreamingState {
         Ok(())
     }
 
+    /// Acquires one interest in a region, loading it synchronously if needed.
+    ///
+    /// Restored transient states are resolved instead of stranding the
+    /// region: a `Loading` region is completed by this call, and a
+    /// zero-lease `Evicting` region first completes its eviction and then
+    /// loads again. An `Evicting` region that still carries leases is
+    /// rejected with [`StreamFailure::InvalidTransition`] without mutating
+    /// it. When the budget is full, the oldest unleased loaded region is
+    /// evicted to make room; if no region can be evicted the call fails
+    /// with [`StreamFailure::BudgetExceeded`] and the target is left in
+    /// `Requested`, ready to retry.
     pub fn acquire_interest(
         &mut self,
         layout: &DistrictLayout,
         region_id: RegionId,
         tick: u64,
     ) -> Result<(), StreamFailure> {
-        self.request_region(layout, region_id, tick)?;
+        if !layout.regions.contains_key(&region_id) {
+            return Err(StreamFailure::UnknownRegion);
+        }
+        if let Some(lease) = self.regions.get(&region_id) {
+            if lease.status == RegionResidency::Evicting {
+                if lease.lease_count != 0 {
+                    return Err(StreamFailure::InvalidTransition);
+                }
+                self.complete_eviction(region_id, tick)?;
+            }
+        }
         if !self.is_loaded(region_id) {
-            self.begin_load(region_id)?;
-            if let Err(error) = self.complete_load(layout, region_id, tick) {
+            let is_loading = matches!(
+                self.regions.get(&region_id).map(|lease| lease.status),
+                Some(RegionResidency::Loading)
+            );
+            if !is_loading {
+                self.request_region(layout, region_id, tick)?;
+                self.begin_load(region_id)?;
+            }
+            if let Err(error) = self.complete_load_with_room(layout, region_id, tick) {
                 // This synchronous acquisition owns the Loading transition. If
                 // completion fails, return it to a state that can be retried.
                 if let Some(lease) = self.regions.get_mut(&region_id) {
@@ -298,16 +394,152 @@ impl StreamingState {
         let Some(lease) = self.regions.get_mut(&region_id) else {
             return Err(StreamFailure::InvalidTransition);
         };
-        lease.lease_count = lease.lease_count.saturating_add(1);
+        lease.lease_count = lease
+            .lease_count
+            .checked_add(1)
+            .ok_or(StreamFailure::InvalidTransition)?;
         lease.last_interest_tick = tick;
         Ok(())
     }
 
-    pub fn release_interest(&mut self, region_id: RegionId, tick: u64) {
-        if let Some(lease) = self.regions.get_mut(&region_id) {
-            lease.lease_count = lease.lease_count.saturating_sub(1);
-            lease.last_interest_tick = tick;
+    fn complete_load_with_room(
+        &mut self,
+        layout: &DistrictLayout,
+        region_id: RegionId,
+        tick: u64,
+    ) -> Result<(), StreamFailure> {
+        match self.complete_load(layout, region_id, tick) {
+            Err(StreamFailure::BudgetExceeded) => {
+                self.evict_oldest_unused_region(tick, Some(region_id));
+                self.complete_load(layout, region_id, tick)
+            }
+            result => result,
         }
+    }
+
+    /// Acquires an interest and returns the [`InterestToken`] that owns it.
+    ///
+    /// The token is the owner-aware release handle: pass it to
+    /// [`StreamingState::release_interest_token`] to give the interest back.
+    pub fn acquire_interest_token(
+        &mut self,
+        layout: &DistrictLayout,
+        region_id: RegionId,
+        tick: u64,
+    ) -> Result<InterestToken, StreamFailure> {
+        self.acquire_interest(layout, region_id, tick)?;
+        let lease_count_at_acquire = self
+            .regions
+            .get(&region_id)
+            .map(|lease| lease.lease_count)
+            .ok_or(StreamFailure::InvalidTransition)?;
+        Ok(InterestToken {
+            region_id,
+            acquired_tick: tick,
+            lease_count_at_acquire,
+        })
+    }
+
+    /// Releases the interest owned by `token`, consuming it.
+    ///
+    /// The token is bound to its region, so it can never decrement a
+    /// different region's leases. If the region's live count has already
+    /// been drained to zero the release fails with
+    /// [`StreamFailure::LeaseUnderflow`] and changes nothing.
+    pub fn release_interest_token(
+        &mut self,
+        token: InterestToken,
+        tick: u64,
+    ) -> Result<(), StreamFailure> {
+        self.release_interest(token.region_id, tick)
+    }
+
+    /// Anonymous release of one interest in a region (legacy path).
+    ///
+    /// Returns [`StreamFailure::UnknownRegion`] when the region has no
+    /// entry and [`StreamFailure::LeaseUnderflow`] when its live count is
+    /// already zero; in both cases nothing is mutated, so a double or
+    /// foreign release is diagnosed instead of silently saturating.
+    ///
+    /// Remaining surface: this path carries no owner identity, so a caller
+    /// that never acquired the region can still decrement a live lease of
+    /// that same region. Owner-bound holders must use
+    /// [`StreamingState::acquire_interest_token`] /
+    /// [`StreamingState::release_interest_token`] instead; only the token
+    /// path proves ownership.
+    pub fn release_interest(
+        &mut self,
+        region_id: RegionId,
+        tick: u64,
+    ) -> Result<(), StreamFailure> {
+        let Some(lease) = self.regions.get_mut(&region_id) else {
+            return Err(StreamFailure::UnknownRegion);
+        };
+        lease.lease_count = lease
+            .lease_count
+            .checked_sub(1)
+            .ok_or(StreamFailure::LeaseUnderflow)?;
+        lease.last_interest_tick = tick;
+        Ok(())
+    }
+
+    /// Cancels an in-progress load: `Loading -> Requested`.
+    ///
+    /// Gives a restored or abandoned `Loading` region a deterministic way
+    /// back to a retryable state without completing the load.
+    pub fn cancel_load(&mut self, region_id: RegionId, tick: u64) -> Result<(), StreamFailure> {
+        let Some(lease) = self.regions.get_mut(&region_id) else {
+            return Err(StreamFailure::UnknownRegion);
+        };
+        if lease.status != RegionResidency::Loading {
+            return Err(StreamFailure::InvalidTransition);
+        }
+        lease.status = RegionResidency::Requested;
+        lease.last_interest_tick = tick;
+        Ok(())
+    }
+
+    /// Cancels an in-progress eviction: `Evicting -> Loaded`.
+    ///
+    /// Gives a restored or abandoned `Evicting` region a deterministic way
+    /// back to `Loaded`; its leases (if any) are retained.
+    pub fn cancel_eviction(&mut self, region_id: RegionId, tick: u64) -> Result<(), StreamFailure> {
+        let Some(lease) = self.regions.get_mut(&region_id) else {
+            return Err(StreamFailure::UnknownRegion);
+        };
+        if lease.status != RegionResidency::Evicting {
+            return Err(StreamFailure::InvalidTransition);
+        }
+        lease.status = RegionResidency::Loaded;
+        lease.last_interest_tick = tick;
+        Ok(())
+    }
+
+    /// Resolves restored transient residencies deterministically.
+    ///
+    /// Call immediately after restore (persistence already resets every
+    /// `lease_count` to zero) and before resuming explicit load/eviction
+    /// drivers: `Loading` rolls back to `Requested`, a zero-lease
+    /// `Evicting` entry is dropped as a completed eviction, a leased
+    /// `Evicting` entry returns to `Loaded`, and zero-lease `Unloaded`
+    /// entries are dropped. `Loaded`/`Requested` entries are kept as-is.
+    /// Idempotent for already-resolved states. [`StreamingState::acquire_interest`]
+    /// resolves the same states lazily, so skipping this call cannot strand
+    /// a region either.
+    pub fn normalize_after_restore(&mut self) {
+        self.regions.retain(|_, lease| match lease.status {
+            RegionResidency::Loading => {
+                lease.status = RegionResidency::Requested;
+                true
+            }
+            RegionResidency::Evicting if lease.lease_count == 0 => false,
+            RegionResidency::Evicting => {
+                lease.status = RegionResidency::Loaded;
+                true
+            }
+            RegionResidency::Unloaded if lease.lease_count == 0 => false,
+            _ => true,
+        });
     }
 
     pub fn begin_eviction(&mut self, region_id: RegionId) -> Result<(), StreamFailure> {
@@ -324,7 +556,7 @@ impl StreamingState {
     pub fn complete_eviction(
         &mut self,
         region_id: RegionId,
-        tick: u64,
+        _tick: u64,
     ) -> Result<(), StreamFailure> {
         let Some(lease) = self.regions.get_mut(&region_id) else {
             return Err(StreamFailure::UnknownRegion);
@@ -332,28 +564,68 @@ impl StreamingState {
         if lease.status != RegionResidency::Evicting || lease.lease_count != 0 {
             return Err(StreamFailure::InvalidTransition);
         }
-        lease.status = RegionResidency::Unloaded;
-        lease.last_interest_tick = tick;
+        // A completed eviction drops the entry entirely: absent means
+        // Unloaded, and the map stays bounded by in-flight regions.
+        self.regions.remove(&region_id);
         Ok(())
     }
 
+    /// Evicts the oldest unleased loaded region, if any.
+    ///
+    /// Unlike [`StreamingState::evict_unused`] this works when
+    /// `loaded_count() == budget`: it frees exactly one slot so a new
+    /// region can load. Returns the evicted region, or `None` when every
+    /// loaded region still carries a lease.
+    pub fn make_room(&mut self, tick: u64) -> Option<RegionId> {
+        self.evict_oldest_unused_region(tick, None)
+    }
+
+    fn evict_oldest_unused_region(
+        &mut self,
+        tick: u64,
+        exclude: Option<RegionId>,
+    ) -> Option<RegionId> {
+        let candidate = self
+            .regions
+            .iter()
+            .filter(|(region_id, lease)| {
+                Some(**region_id) != exclude
+                    && lease.status == RegionResidency::Loaded
+                    && lease.lease_count == 0
+            })
+            .min_by_key(|(region_id, lease)| (lease.last_interest_tick, **region_id))
+            .map(|(region_id, _)| *region_id)?;
+        self.begin_eviction(candidate).ok()?;
+        self.complete_eviction(candidate, tick).ok()?;
+        Some(candidate)
+    }
+
+    /// Evicts unused regions oldest-first until a slot is free.
+    ///
+    /// Postcondition when candidates exist: `loaded_count() < budget`, so
+    /// the next acquisition can load even when the cache was exactly at
+    /// budget (`loaded_count() == budget`) or over it. Costs one sort of
+    /// the candidates plus one eviction per freed slot — no repeated
+    /// front-removals or recounts.
     pub fn evict_unused(&mut self, tick: u64) -> Vec<RegionId> {
+        let target_loaded = self.budget.saturating_sub(1);
         let mut candidates = self
             .regions
             .iter()
             .filter(|(_, lease)| lease.status == RegionResidency::Loaded && lease.lease_count == 0)
-            .map(|(id, lease)| (*id, lease.last_interest_tick))
+            .map(|(region_id, lease)| (lease.last_interest_tick, *region_id))
             .collect::<Vec<_>>();
-        candidates.sort_by_key(|(region_id, last_tick)| (*last_tick, *region_id));
+        candidates.sort();
+        let mut loaded = self.loaded_count();
         let mut evicted = Vec::new();
-        while self.loaded_count() > self.budget {
-            let Some((region_id, _)) = candidates.first().copied() else {
+        for (_, region_id) in candidates {
+            if loaded <= target_loaded {
                 break;
-            };
-            candidates.remove(0);
+            }
             if self.begin_eviction(region_id).is_ok()
                 && self.complete_eviction(region_id, tick).is_ok()
             {
+                loaded -= 1;
                 evicted.push(region_id);
             }
         }
@@ -406,15 +678,17 @@ mod tests {
 
         streaming.acquire_interest(&layout, RegionId(1), 1).unwrap();
         streaming.acquire_interest(&layout, RegionId(1), 2).unwrap();
-        streaming.release_interest(RegionId(1), 2);
-        streaming.release_interest(RegionId(1), 2);
+        streaming.release_interest(RegionId(1), 2).unwrap();
+        streaming.release_interest(RegionId(1), 2).unwrap();
         streaming.acquire_interest(&layout, RegionId(2), 3).unwrap();
-        streaming.release_interest(RegionId(2), 3);
 
+        // Region 1 is the oldest unleased region; region 2 stays leased and
+        // must survive eviction even though evict_unused also frees a slot.
         streaming.budget = 1;
         assert_eq!(streaming.evict_unused(4), vec![RegionId(1)]);
         assert!(!streaming.is_loaded(RegionId(1)));
         assert!(streaming.is_loaded(RegionId(2)));
+        assert!(!streaming.regions.contains_key(&RegionId(1)));
     }
 
     #[test]
@@ -456,7 +730,7 @@ mod tests {
         );
         assert_eq!(streaming.regions[&RegionId(2)].lease_count, 0);
 
-        streaming.release_interest(RegionId(1), 3);
+        streaming.release_interest(RegionId(1), 3).unwrap();
         streaming.begin_eviction(RegionId(1)).unwrap();
         streaming.complete_eviction(RegionId(1), 3).unwrap();
 
@@ -500,9 +774,8 @@ mod tests {
             RegionResidency::Evicting
         );
         streaming.complete_eviction(RegionId(1), 3).unwrap();
-        assert_eq!(
-            streaming.regions[&RegionId(1)].status,
-            RegionResidency::Unloaded
-        );
+        // A completed eviction removes the entry: absent means Unloaded.
+        assert!(!streaming.regions.contains_key(&RegionId(1)));
+        assert!(!streaming.is_loaded(RegionId(1)));
     }
 }

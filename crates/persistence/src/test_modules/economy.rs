@@ -8,6 +8,9 @@ use replatform_simulation::{
 #[test]
 fn save_and_compaction_roundtrip_preserve_economy_state() {
     let (mut world, mut context) = fixture();
+    // Future-dated transactions are rejected (I-6); advance world time to the
+    // transaction tick first.
+    world.time = replatform_simulation::GameTime::new(Tick(1));
     world.objects.push(WorldObject {
         id: ObjectId(1),
         kind: WorldObjectKind::Bed,

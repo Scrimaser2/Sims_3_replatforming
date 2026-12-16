@@ -104,6 +104,7 @@ pub enum WorkScheduleError {
     WorkDefinitionMismatch,
     UnknownSim,
     InvalidWindow,
+    TerminalStatus,
     CapacityExceeded,
 }
 
@@ -234,6 +235,11 @@ pub fn schedule_work(
     }
     if schedule.completion_tick < schedule.start_tick {
         return Err(WorkScheduleError::InvalidWindow);
+    }
+    // Terminal schedules are historical records produced by transitions;
+    // only Scheduled/Running may enter the due index through this API.
+    if is_terminal(schedule.status) {
+        return Err(WorkScheduleError::TerminalStatus);
     }
     if context.work_schedules.contains_key(&schedule.id) {
         return Err(WorkScheduleError::DuplicateSchedule);
@@ -516,16 +522,30 @@ pub fn validate_work_state(
     context: &SimulationContext,
 ) -> Result<(), &'static str> {
     let sim_ids = world.sims.iter().map(|sim| sim.id).collect::<BTreeSet<_>>();
+    let is_deceased = |sim_id: &SimId| {
+        context
+            .lifecycle
+            .records
+            .get(sim_id)
+            .is_some_and(|record| record.death_tick.is_some())
+    };
     if context
         .work_assignments
         .keys()
-        .any(|sim_id| !sim_ids.contains(sim_id))
-        || context
-            .work_schedules
-            .values()
-            .any(|schedule| !sim_ids.contains(&schedule.sim_id))
+        .any(|sim_id| !sim_ids.contains(sim_id) || is_deceased(sim_id))
     {
         return Err("work state references an unknown Sim");
+    }
+    // Terminal schedules are retained as history after a Sim dies
+    // (retire_sim). Scheduled/Running schedules require a live active Sim.
+    for schedule in context.work_schedules.values() {
+        let deceased = is_deceased(&schedule.sim_id);
+        if deceased && !is_terminal(schedule.status) {
+            return Err("work schedule for a deceased Sim remains active");
+        }
+        if !deceased && !sim_ids.contains(&schedule.sim_id) {
+            return Err("work state references an unknown Sim");
+        }
     }
     if context
         .work_definitions
@@ -586,6 +606,41 @@ pub fn validate_work_state(
             .any(|(key, effect)| !work_effect_matches(*key, *effect))
     {
         return Err("work effect state references an unknown or unapplied transition");
+    }
+    // Status must match the applied transitions reachable in
+    // process_schedule/interrupt_work/miss_work. Started may precede
+    // Interrupted/Unavailable (reachable from Running) or be absent
+    // (reachable from Scheduled); Completed always follows Started and
+    // Missed never has it.
+    let has_transition = |schedule_id: ScheduleId, transition: WorkTransition| {
+        context
+            .applied_work_transitions
+            .contains(&WorkTransitionKey {
+                schedule_id,
+                transition,
+            })
+    };
+    for schedule in context.work_schedules.values() {
+        let started = has_transition(schedule.id, WorkTransition::WorkStarted);
+        let completed = has_transition(schedule.id, WorkTransition::WorkCompleted);
+        let missed = has_transition(schedule.id, WorkTransition::WorkMissed);
+        let interrupted = has_transition(schedule.id, WorkTransition::WorkInterrupted);
+        let unavailable = has_transition(schedule.id, WorkTransition::WorkUnavailable);
+        let terminal_count = [completed, missed, interrupted, unavailable]
+            .into_iter()
+            .filter(|present| *present)
+            .count();
+        let coherent = match schedule.status {
+            WorkStatus::Scheduled => !started && terminal_count == 0,
+            WorkStatus::Running => started && terminal_count == 0,
+            WorkStatus::Completed => started && completed && terminal_count == 1,
+            WorkStatus::Missed => !started && missed && terminal_count == 1,
+            WorkStatus::Interrupted => interrupted && terminal_count == 1,
+            WorkStatus::Unavailable => unavailable && terminal_count == 1,
+        };
+        if !coherent {
+            return Err("work schedule status disagrees with applied transitions");
+        }
     }
     Ok(())
 }

@@ -1,12 +1,14 @@
 use crate::{InteractionCoordinator, InteractionFailure};
-use replatform_autonomy::{DailyDecision, Planner};
+use replatform_autonomy::{
+    revalidate_action_plan, DailyDecision, PlanRevalidationFailure, Planner,
+};
 use replatform_navigation::{
     find_macro_route, start_macro_movement, MacroRouteFailure, MacroRoutePlan, MacroRouteRequest,
     ReservationTable,
 };
 use replatform_simulation::{
-    enqueue_actions, recover_interrupted_action, Scheduler, SimId, SimulationContext,
-    SimulationPhase, SimulationTrace, WorldState,
+    recover_interrupted_action, set_sim_lot, set_sim_position, try_enqueue_actions, LotId,
+    Scheduler, SimId, SimulationContext, SimulationPhase, SimulationTrace, WorldState,
 };
 use replatform_world::{DistrictLayout, StreamingState};
 use std::collections::BTreeMap;
@@ -27,6 +29,8 @@ pub enum DailyNavigationFailure {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum DailyFailureKind {
     ActionActorMissing,
+    ActionQueueTruncated,
+    StalePlan(PlanRevalidationFailure),
     InterruptedRecovery,
     ReturnHomeDistrictMissing,
     ReturnHomeStreamingMissing,
@@ -81,11 +85,27 @@ pub fn advance_daily_step(
         report.decisions = report.decisions.saturating_add(1);
         match decision {
             DailyDecision::Action { plan, .. } => {
-                if let Some(sim) = world.sims.iter_mut().find(|sim| sim.id == sim_id) {
-                    enqueue_actions(sim, plan.actions);
-                    report.actions_enqueued = report.actions_enqueued.saturating_add(1);
-                } else {
-                    report.record_failure(DailyFailureKind::ActionActorMissing);
+                // Execution seam (M-A-01): never enqueue a plan whose Sim or
+                // required objects vanished after planning.
+                match revalidate_action_plan(world, sim_id, &plan) {
+                    Ok(()) => {
+                        if let Some(sim) = world.sims.iter_mut().find(|sim| sim.id == sim_id) {
+                            let outcome = try_enqueue_actions(sim, plan.actions);
+                            if outcome.truncated {
+                                report.record_failure(DailyFailureKind::ActionQueueTruncated);
+                            }
+                            report.actions_enqueued = report.actions_enqueued.saturating_add(1);
+                        } else {
+                            report.record_failure(DailyFailureKind::ActionActorMissing);
+                        }
+                    }
+                    Err(PlanRevalidationFailure::MissingSim) => {
+                        report.record_failure(DailyFailureKind::ActionActorMissing);
+                    }
+                    Err(failure) => {
+                        tracing::debug!(sim_id = ?sim_id, ?failure, "daily stale plan rejected");
+                        report.record_failure(DailyFailureKind::StalePlan(failure));
+                    }
                 }
             }
             DailyDecision::RecoverInterrupted { .. } => {
@@ -93,7 +113,7 @@ pub fn advance_daily_step(
                     report.record_failure(DailyFailureKind::InterruptedRecovery);
                 }
             }
-            DailyDecision::ReturnHome { .. } => {
+            DailyDecision::ReturnHome { from, .. } => {
                 let Some(district) = district else {
                     tracing::debug!(sim_id = ?sim_id, "daily return-home failure: district unavailable");
                     report.record_failure(DailyFailureKind::ReturnHomeDistrictMissing);
@@ -134,8 +154,18 @@ pub fn advance_daily_step(
                     context,
                 ) {
                     Ok(mut movement) => {
-                        if movement.advance(context, world.time.tick.0).is_some() {
-                            report.home_steps = report.home_steps.saturating_add(1);
+                        // Legacy macro movement only updates the lot (I-19);
+                        // the canonical cell of the new lot is owned here.
+                        match movement.advance(context, world.time.tick.0) {
+                            Some(lot) if sync_position_to_lot(world, district, sim_id, lot) => {
+                                report.home_steps = report.home_steps.saturating_add(1);
+                            }
+                            Some(_) => {
+                                set_sim_lot(context, sim_id, from);
+                                tracing::debug!(sim_id = ?sim_id, "daily return-home failure: no canonical cell for arrived lot");
+                                report.record_failure(DailyFailureKind::ReturnHomeMovement);
+                            }
+                            None => {}
                         }
                     }
                     Err(failure) => {
@@ -244,6 +274,25 @@ pub fn resolve_daily_decision(
     )
     .map_err(map_macro_route_failure)?;
     Ok(DailyDecisionResolution::ReturnHomeReady { sim_id, plan })
+}
+
+/// Places `sim_id` on the canonical (smallest) cell of `lot`, matching the
+/// `MacroRouteProgress` convention. Returns false when the lot has no
+/// canonical cell or the Sim is absent; callers roll the lot back.
+fn sync_position_to_lot(
+    world: &mut WorldState,
+    district: &DistrictLayout,
+    sim_id: SimId,
+    lot: LotId,
+) -> bool {
+    let Some(cell) = district
+        .lot_cells
+        .get(&lot)
+        .and_then(|cells| cells.iter().min().copied())
+    else {
+        return false;
+    };
+    set_sim_position(world, sim_id, cell)
 }
 
 fn map_macro_route_failure(failure: MacroRouteFailure) -> DailyNavigationFailure {

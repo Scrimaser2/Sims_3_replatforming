@@ -180,6 +180,56 @@ fn co_located_greet_completes_without_navigation() {
 }
 
 #[test]
+fn removed_actor_is_reported_as_missing_actor_not_satisfied_need() {
+    let (mut world, mut context) = fixture(true);
+    let mut reservations = ReservationTable::default();
+    let mut trace = SimulationTrace::default();
+    let mut coordinator = InteractionCoordinator::new();
+
+    coordinator
+        .start(
+            &mut world,
+            &context,
+            &mut reservations,
+            &mut trace,
+            intent(),
+        )
+        .unwrap();
+    world.sims.retain(|sim| sim.id != SimId(1));
+
+    assert_eq!(
+        coordinator.advance(&mut world, &mut context, &mut reservations, &mut trace),
+        Err(InteractionFailure::MissingActor)
+    );
+    assert!(!coordinator.is_active());
+    assert!(reservations.reservations().is_empty());
+    assert!(context.relationships.is_empty());
+
+    // Negative control: a present actor whose need becomes satisfied during
+    // the approach is still classified as SocialNeedSatisfied.
+    let (mut world, mut context) = fixture(true);
+    let mut reservations = ReservationTable::default();
+    let mut trace = SimulationTrace::default();
+    let mut coordinator = InteractionCoordinator::new();
+    coordinator
+        .start(
+            &mut world,
+            &context,
+            &mut reservations,
+            &mut trace,
+            intent(),
+        )
+        .unwrap();
+    world.sims[0].social_need = Motive::default();
+
+    assert_eq!(
+        coordinator.advance(&mut world, &mut context, &mut reservations, &mut trace),
+        Err(InteractionFailure::SocialNeedSatisfied)
+    );
+    assert!(!coordinator.is_active());
+}
+
+#[test]
 fn moved_target_aborts_and_releases_all_transient_state() {
     let (mut world, mut context) = fixture(true);
     let mut reservations = ReservationTable::default();

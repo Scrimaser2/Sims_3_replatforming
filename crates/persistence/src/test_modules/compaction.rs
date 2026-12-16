@@ -162,7 +162,7 @@ fn legacy_compacted_payload_without_work_effects_uses_empty_ledger() {
 }
 
 #[test]
-fn legacy_compacted_without_autonomous_policy_fields_keeps_checksum_compatibility() {
+fn missing_policy_fields_use_defaults_only_with_canonical_checksum() {
     let (world, context) = fixture();
     let compacted = compact(
         &snapshot(&world, &context, None, None),
@@ -171,18 +171,28 @@ fn legacy_compacted_without_autonomous_policy_fields_keeps_checksum_compatibilit
         CompactionPolicy::default(),
     )
     .unwrap();
-    let mut legacy: serde_json::Value =
-        serde_json::from_slice(&encode_compacted(&compacted).unwrap()).unwrap();
+    let encoded = encode_compacted(&compacted).unwrap();
+    let mut legacy: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
     let snapshot = legacy[3].as_object_mut().unwrap();
     snapshot.remove("autonomous_policy");
     snapshot.remove("autonomous_policy_requests");
     snapshot.remove("autonomous_mortality");
-    let snapshot_bytes = serde_json::to_vec(&legacy[3]).unwrap();
-    legacy[2] = serde_json::json!(checksum(&snapshot_bytes));
 
+    // Positive contract: serde defaults re-create the canonical snapshot, so
+    // the stored canonical checksum still verifies.
     let decoded = decode_compacted(&serde_json::to_vec(&legacy).unwrap()).unwrap();
     assert!(decoded.autonomous_policy.enabled_stages.is_empty());
     assert!(decoded.autonomous_policy_requests.is_empty());
+
+    // Negative control: a checksum over the stripped snapshot is the artifact
+    // shape the removed fallback used to accept. It is not historical evidence
+    // and must be rejected as unverified, not silently accepted.
+    let stripped_snapshot_bytes = serde_json::to_vec(&legacy[3]).unwrap();
+    legacy[2] = serde_json::json!(checksum(&stripped_snapshot_bytes));
+    assert_eq!(
+        decode_compacted(&serde_json::to_vec(&legacy).unwrap()),
+        Err(CompactionError::LegacyChecksumUnverified(1))
+    );
 }
 
 #[test]
@@ -361,7 +371,7 @@ fn compaction_ignores_transient_runtime_churn_and_reports_raw_growth() {
     let mut churned = base.clone();
     churned.world.sims[0]
         .actions
-        .push_back(Action::new(ActionId(1), ActionKind::Sleep, 4));
+        .push_back(Action::new(ActionId(0), ActionKind::Sleep, 4));
     churned.world.movements.insert(
         world.sims[0].id,
         replatform_simulation::MovementState {

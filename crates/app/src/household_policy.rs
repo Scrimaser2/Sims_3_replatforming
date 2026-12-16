@@ -78,6 +78,16 @@ pub struct AutonomousHouseholdSplitCandidate {
     pub topology_epoch: u64,
 }
 
+/// Why a bounded household-policy pair scan produced no candidate
+/// (M-APP-03): the scan either visited every pair (`NoPair`) or stopped at
+/// `HOUSEHOLD_POLICY_MAX_PAIRS` before the remaining pairs were considered.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AutonomousHouseholdScanOutcome {
+    #[default]
+    NoPair,
+    PairBudgetExhausted,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AutonomousHouseholdPolicyReport {
     pub candidate: Option<AutonomousHouseholdSplitCandidate>,
@@ -85,6 +95,7 @@ pub struct AutonomousHouseholdPolicyReport {
     pub queued_event: Option<replatform_simulation::PopulationEventId>,
     pub already_present: bool,
     pub rejected: bool,
+    pub scan_outcome: AutonomousHouseholdScanOutcome,
 }
 
 /// Builds a runtime-qualified join into the existing destination household.
@@ -93,13 +104,25 @@ pub fn build_autonomous_family_formation_request(
     world: &WorldState,
     context: &SimulationContext,
 ) -> Option<AutonomousPolicyRequest> {
+    build_autonomous_family_formation_request_with_outcome(world, context).0
+}
+
+/// Same scan as [`build_autonomous_family_formation_request`], additionally
+/// reporting whether `HOUSEHOLD_POLICY_MAX_PAIRS` stopped the search early.
+pub fn build_autonomous_family_formation_request_with_outcome(
+    world: &WorldState,
+    context: &SimulationContext,
+) -> (
+    Option<AutonomousPolicyRequest>,
+    AutonomousHouseholdScanOutcome,
+) {
     if !context
         .autonomous_policy
         .enabled_stages
         .contains(&AutonomousPolicyStage::Household)
         || !has_canonical_sim_order(world)
     {
-        return None;
+        return (None, AutonomousHouseholdScanOutcome::NoPair);
     }
     let candidate_limit = context
         .autonomous_policy
@@ -115,7 +138,7 @@ pub fn build_autonomous_family_formation_request(
     for (index, first) in candidates.iter().enumerate() {
         for second in candidates.iter().skip(index + 1) {
             if pairs_considered >= HOUSEHOLD_POLICY_MAX_PAIRS {
-                return None;
+                return (None, AutonomousHouseholdScanOutcome::PairBudgetExhausted);
             }
             pairs_considered += 1;
             let Some(pair) = RelationshipKey::new(first.id, second.id) else {
@@ -127,26 +150,48 @@ pub fn build_autonomous_family_formation_request(
             {
                 continue;
             }
-            let relationship_tick = context
+            // A pair without a last-interaction tick cannot evidence a join,
+            // but it must not abort the search for later pairs (M-APP-03).
+            let Some(relationship_tick) = context
                 .relationships
                 .get(&pair)
-                .and_then(|relationship| relationship.last_interaction)?;
-            let source_household = world.sims.iter().find(|sim| sim.id == pair.1)?.household;
-            let destination_household = world.sims.iter().find(|sim| sim.id == pair.0)?.household;
-            return Some(AutonomousPolicyRequest {
-                stage: AutonomousPolicyStage::Household,
-                due_tick: world.time.tick,
-                kind: PopulationEventKind::HouseholdJoin {
-                    source_household,
-                    destination_household,
-                    member_id: pair.1,
-                    relationship_pair: pair,
-                    relationship_tick,
-                },
-            });
+                .and_then(|relationship| relationship.last_interaction)
+            else {
+                continue;
+            };
+            let Some(source_household) = world
+                .sims
+                .iter()
+                .find(|sim| sim.id == pair.1)
+                .map(|sim| sim.household)
+            else {
+                continue;
+            };
+            let Some(destination_household) = world
+                .sims
+                .iter()
+                .find(|sim| sim.id == pair.0)
+                .map(|sim| sim.household)
+            else {
+                continue;
+            };
+            return (
+                Some(AutonomousPolicyRequest {
+                    stage: AutonomousPolicyStage::Household,
+                    due_tick: world.time.tick,
+                    kind: PopulationEventKind::HouseholdJoin {
+                        source_household,
+                        destination_household,
+                        member_id: pair.1,
+                        relationship_pair: pair,
+                        relationship_tick,
+                    },
+                }),
+                AutonomousHouseholdScanOutcome::NoPair,
+            );
         }
     }
-    None
+    (None, AutonomousHouseholdScanOutcome::NoPair)
 }
 
 /// Queues one runtime family-formation join without mutating canonical state.
@@ -155,12 +200,22 @@ pub fn advance_autonomous_family_formation_policy(
     context: &mut SimulationContext,
     trace: &mut SimulationTrace,
 ) -> AutonomousFamilyFormationReport {
-    let Some(request) = build_autonomous_family_formation_request(world, context) else {
-        return AutonomousFamilyFormationReport {
-            bottleneck: Some("NoQualifiedCrossHouseholdPair"),
-            typed_bottleneck: Some(
+    let (request, scan_outcome) =
+        build_autonomous_family_formation_request_with_outcome(world, context);
+    let Some(request) = request else {
+        let (bottleneck, typed_bottleneck) = match scan_outcome {
+            AutonomousHouseholdScanOutcome::PairBudgetExhausted => (
+                "RelationshipQualificationBudget",
+                AutonomousFamilyFormationBottleneck::RelationshipQualificationBudget,
+            ),
+            AutonomousHouseholdScanOutcome::NoPair => (
+                "NoQualifiedCrossHouseholdPair",
                 AutonomousFamilyFormationBottleneck::NoQualifiedCrossHouseholdPair,
             ),
+        };
+        return AutonomousFamilyFormationReport {
+            bottleneck: Some(bottleneck),
+            typed_bottleneck: Some(typed_bottleneck),
             ..AutonomousFamilyFormationReport::default()
         };
     };
@@ -373,13 +428,26 @@ pub fn build_autonomous_household_split_request(
     world: &WorldState,
     context: &SimulationContext,
 ) -> Option<(AutonomousHouseholdSplitCandidate, AutonomousPolicyRequest)> {
+    build_autonomous_household_split_request_with_outcome(world, context).0
+}
+
+/// Same scan as [`build_autonomous_household_split_request`], additionally
+/// reporting whether `HOUSEHOLD_POLICY_MAX_PAIRS` stopped the search early.
+pub fn build_autonomous_household_split_request_with_outcome(
+    world: &WorldState,
+    context: &SimulationContext,
+) -> (
+    Option<(AutonomousHouseholdSplitCandidate, AutonomousPolicyRequest)>,
+    AutonomousHouseholdScanOutcome,
+) {
+    let no_pair = AutonomousHouseholdScanOutcome::NoPair;
     if !context
         .autonomous_policy
         .enabled_stages
         .contains(&AutonomousPolicyStage::Household)
         || !has_canonical_sim_order(world)
     {
-        return None;
+        return (None, no_pair);
     }
 
     let candidate_limit = context
@@ -398,9 +466,11 @@ pub fn build_autonomous_household_split_request(
     }
     let mut pairs_considered = 0usize;
     let mut pair = None;
+    let mut budget_exhausted = false;
     'outer: for (index, first) in candidates.iter().enumerate() {
         for second in candidates.iter().skip(index + 1) {
             if pairs_considered >= HOUSEHOLD_POLICY_MAX_PAIRS {
+                budget_exhausted = true;
                 break 'outer;
             }
             pairs_considered += 1;
@@ -413,35 +483,65 @@ pub fn build_autonomous_household_split_request(
             if household_sizes.get(&first.household).copied().unwrap_or(0) <= 1 {
                 continue;
             }
-            pair = Some((first.id, second.id, first.household));
+            // A positive pair without a last-interaction tick cannot evidence
+            // a split, but later pairs must still be considered (M-APP-03).
+            let Some(relationship_pair) = RelationshipKey::new(first.id, second.id) else {
+                continue;
+            };
+            let Some(relationship_tick) = context
+                .relationships
+                .get(&relationship_pair)
+                .and_then(|relationship| relationship.last_interaction)
+            else {
+                continue;
+            };
+            pair = Some((
+                first.id,
+                second.id,
+                first.household,
+                relationship_pair,
+                relationship_tick,
+            ));
             break 'outer;
         }
     }
-    let (first, second, source_household) = pair?;
+    let Some((first, second, source_household, relationship_pair, relationship_tick)) = pair else {
+        let outcome = if budget_exhausted {
+            AutonomousHouseholdScanOutcome::PairBudgetExhausted
+        } else {
+            no_pair
+        };
+        return (None, outcome);
+    };
     let selected_member = first.max(second);
-    let relationship_pair = RelationshipKey::new(first, second)?;
-    let relationship_tick = context
-        .relationships
-        .get(&relationship_pair)
-        .and_then(|relationship| relationship.last_interaction)?;
-    let destination_household = world
+    let Some(destination_household) = world
         .households
         .iter()
         .map(|household| household.id)
         .max()
         .and_then(|id| id.0.checked_add(1))
-        .map(HouseholdId)?;
-    let topology_epoch = context.population.policy.topology_epoch?;
-    let known_lots = context.population.policy.known_lots.as_ref()?;
+        .map(HouseholdId)
+    else {
+        return (None, no_pair);
+    };
+    let Some(topology_epoch) = context.population.policy.topology_epoch else {
+        return (None, no_pair);
+    };
+    let Some(known_lots) = context.population.policy.known_lots.as_ref() else {
+        return (None, no_pair);
+    };
     let assigned_lots = context
         .household_homes
         .values()
         .copied()
         .collect::<BTreeSet<_>>();
-    let destination_home = known_lots
+    let Some(destination_home) = known_lots
         .iter()
         .copied()
-        .find(|lot| !assigned_lots.contains(lot))?;
+        .find(|lot| !assigned_lots.contains(lot))
+    else {
+        return (None, no_pair);
+    };
 
     let candidate = AutonomousHouseholdSplitCandidate {
         pair: (first, second),
@@ -464,7 +564,7 @@ pub fn build_autonomous_household_split_request(
             relationship_tick,
         },
     };
-    Some((candidate, request))
+    (Some((candidate, request)), no_pair)
 }
 
 /// Queues at most one relationship-caused split through the existing policy
@@ -475,9 +575,13 @@ pub fn advance_autonomous_household_policy(
     context: &mut SimulationContext,
     trace: &mut SimulationTrace,
 ) -> AutonomousHouseholdPolicyReport {
-    let Some((candidate, request)) = build_autonomous_household_split_request(world, context)
-    else {
-        return AutonomousHouseholdPolicyReport::default();
+    let (candidate_request, scan_outcome) =
+        build_autonomous_household_split_request_with_outcome(world, context);
+    let Some((candidate, request)) = candidate_request else {
+        return AutonomousHouseholdPolicyReport {
+            scan_outcome,
+            ..AutonomousHouseholdPolicyReport::default()
+        };
     };
     let requests = [request];
     let report = advance_autonomous_policy_system_with_requests(

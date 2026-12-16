@@ -103,16 +103,19 @@ pub fn build_milestone_fixture(
         world.sims.push(sim);
     }
     let mut context = SimulationContext::new(SimulationSeed(manifest.seed));
+    // One distinct home lot per household (I-7 uniqueness invariant).
+    let home_lots: Vec<LotId> = (0..manifest.households.max(2))
+        .map(|index| LotId(u32::try_from(index + 1).unwrap_or(u32::MAX)))
+        .collect();
     context.population.policy = PopulationPolicy {
         max_active_sims: Some(manifest.sims as usize),
         max_households: Some(manifest.households as usize),
-        known_lots: Some([LotId(1), LotId(2)].into_iter().collect()),
+        known_lots: Some(home_lots.iter().copied().collect()),
         topology_epoch: Some(1),
         ..PopulationPolicy::default()
     };
     let region = RegionId(1);
     let lot = LotId(1);
-    let second_lot = LotId(2);
     let zone = ZoneId(1);
     let district = DistrictLayout {
         id: Some(DistrictId(1)),
@@ -120,36 +123,27 @@ pub fn build_milestone_fixture(
             region,
             RegionSnapshot {
                 id: region,
-                lot_ids: vec![lot, second_lot],
+                lot_ids: home_lots.clone(),
                 macro_link_ids: vec![],
             },
         )]
         .into_iter()
         .collect(),
-        lots: [
-            (
-                lot,
-                Lot {
-                    id: lot,
-                    region_id: region,
-                    building_id: None,
-                    public_place_id: None,
-                    zone_id: zone,
-                },
-            ),
-            (
-                second_lot,
-                Lot {
-                    id: second_lot,
-                    region_id: region,
-                    building_id: None,
-                    public_place_id: None,
-                    zone_id: zone,
-                },
-            ),
-        ]
-        .into_iter()
-        .collect(),
+        lots: home_lots
+            .iter()
+            .map(|lot_id| {
+                (
+                    *lot_id,
+                    Lot {
+                        id: *lot_id,
+                        region_id: region,
+                        building_id: None,
+                        public_place_id: None,
+                        zone_id: zone,
+                    },
+                )
+            })
+            .collect(),
         zones: [(
             zone,
             Zone {
@@ -168,11 +162,19 @@ pub fn build_milestone_fixture(
     streaming
         .acquire_interest(&district, region, 0)
         .map_err(|_| MilestoneError::DomainSetup)?;
-    for household in &world.households {
-        context.household_homes.insert(household.id, lot);
+    for (index, household) in world.households.iter().enumerate() {
+        context
+            .household_homes
+            .insert(household.id, home_lots[index % home_lots.len()]);
     }
     for sim in &world.sims {
         context.sim_lots.insert(sim.id, lot);
+        // Canonical placement (TASK-089): Sims are physically present in
+        // their lot cell so relationship selection can observe positioned
+        // local targets in ordinary workloads.
+        world
+            .sim_positions
+            .insert(sim.id, replatform_simulation::CellId(1));
         context.traits.insert(sim.id, Traits::default());
         set_activity_level(
             &world,
@@ -353,7 +355,7 @@ pub fn run_district_milestone(
             domain_transitions = domain_transitions.saturating_add(1);
         }
         let stream_tick = target_tick;
-        streaming.release_interest(RegionId(1), stream_tick);
+        let _ = streaming.release_interest(RegionId(1), stream_tick);
         streaming_transitions = streaming_transitions.saturating_add(1);
         let began_eviction = match streaming.begin_eviction(RegionId(1)) {
             Ok(()) => {

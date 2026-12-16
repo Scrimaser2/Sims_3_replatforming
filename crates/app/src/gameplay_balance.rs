@@ -112,6 +112,7 @@ pub fn run_gameplay_balance_characterization(
     let mut observations = Vec::new();
     let mut equal_seed_repeatable = true;
     let mut checkpoint_continuation_equal = true;
+    let mut setup_events_excluded = true;
     for &seed in &manifest.seeds {
         for &horizon_years in &manifest.horizons_years {
             let century_manifest = century_manifest(&manifest, seed, horizon_years);
@@ -122,6 +123,7 @@ pub fn run_gameplay_balance_characterization(
             equal_seed_repeatable &=
                 first.repeated_equal && semantic_report_equal(&first, &repeated);
             checkpoint_continuation_equal &= first.continuation_equal;
+            setup_events_excluded &= century_setup_excluded(&first);
             observations.push(observation_from_report(&first));
         }
     }
@@ -153,7 +155,7 @@ pub fn run_gameplay_balance_characterization(
         equal_seed_repeatable,
         checkpoint_continuation_equal,
         seed_sensitivity_observed,
-        setup_events_excluded: true,
+        setup_events_excluded,
         starvation_metric: None,
         failure_cause_breakdown_available: false,
         disposition,
@@ -197,6 +199,13 @@ fn century_manifest(
         years,
         checkpoint_count: manifest.checkpoint_count,
     }
+}
+
+fn century_setup_excluded(report: &AutonomousCenturyReport) -> bool {
+    // The century runner records only owner-applied canonical transitions as
+    // provenance; setup mutations never enter this evidence set. Treat an
+    // empty or mixed set as not-proven so the flag reflects actual evidence.
+    !report.provenance.is_empty() && report.provenance.iter().all(|event| event.owner_applied)
 }
 
 fn semantic_report_equal(left: &AutonomousCenturyReport, right: &AutonomousCenturyReport) -> bool {

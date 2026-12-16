@@ -5,14 +5,15 @@ use replatform_app::{
 use replatform_autonomy::DailyDecision;
 use replatform_navigation::ReservationTable;
 use replatform_simulation::{
-    advance_action_queues, demo_world, ActionQueue, DailyPhase, GameTime, HouseholdId, Motive,
-    Scheduler, Sim, SimId, SimulationContext, SimulationPhase, SimulationSeed, SimulationTrace,
-    Tick, WorldObject, WorldObjectKind,
+    advance_action_queues, demo_world, Action, ActionId, ActionKind, ActionQueue, ActionStatus,
+    DailyPhase, GameTime, HouseholdId, Motive, Scheduler, Sim, SimId, SimulationContext,
+    SimulationPhase, SimulationSeed, SimulationTrace, Tick, WorldObject, WorldObjectKind,
 };
 use replatform_world::{
-    DistrictLayout, Lot, LotId, MacroLink, MacroLinkId, RegionId, RegionSnapshot, StreamingState,
-    ZoneId,
+    CellId, DistrictLayout, Lot, LotId, MacroLink, MacroLinkId, RegionId, RegionSnapshot,
+    StreamingState, ZoneId,
 };
+use std::collections::BTreeMap;
 
 fn district() -> DistrictLayout {
     DistrictLayout {
@@ -69,6 +70,7 @@ fn district() -> DistrictLayout {
             bidirectional: true,
             region_id: RegionId(1),
         }],
+        lot_cells: BTreeMap::from([(LotId(1), vec![CellId(11)]), (LotId(2), vec![CellId(22)])]),
         ..DistrictLayout::default()
     }
 }
@@ -285,6 +287,119 @@ fn daily_step_advances_home_for_two_sims_without_unbounded_state() {
     assert_eq!(report.failures, 0);
     assert_eq!(context.sim_lots.get(&SimId(1)), Some(&LotId(1)));
     assert_eq!(context.sim_lots.get(&SimId(2)), Some(&LotId(1)));
+    // I-19: arrival must move the position onto the target lot's canonical
+    // cell, not leave it on a cell of the origin lot.
+    assert_eq!(world.sim_positions.get(&SimId(1)), Some(&CellId(11)));
+    assert_eq!(world.sim_positions.get(&SimId(2)), Some(&CellId(11)));
+}
+
+#[test]
+fn daily_step_recovers_interrupted_action_and_bounds_full_queue() {
+    let mut world = demo_world();
+    world.sims[0].hunger = Motive::new(0.1, 0.0, GameTime::new(Tick(0)));
+    world.objects.push(WorldObject {
+        id: replatform_simulation::ObjectId(1),
+        kind: WorldObjectKind::Fridge,
+    });
+    let mut interrupted = Action::new(ActionId(7), ActionKind::Eat, 2);
+    interrupted.status = ActionStatus::Interrupted;
+    world.sims[0].actions.push_back(interrupted);
+    let mut context = SimulationContext::new(SimulationSeed(42));
+    let mut reservations = ReservationTable::default();
+    let mut interactions = replatform_app::InteractionCoordinator::new();
+    let mut trace = SimulationTrace::default();
+
+    let report = advance_daily_step(
+        &mut world,
+        &mut context,
+        None,
+        None,
+        &mut reservations,
+        &mut interactions,
+        &mut trace,
+    );
+
+    // I-18: the daily path recovers the interrupted front action instead of
+    // planning behind it, and the queue does not grow.
+    assert_eq!(report.decisions, 1);
+    assert_eq!(report.failures, 0);
+    assert_eq!(report.actions_enqueued, 0);
+    assert_eq!(world.sims[0].actions.len(), 1);
+    assert_eq!(
+        world.sims[0].actions.front().map(|action| action.status),
+        Some(ActionStatus::Queued)
+    );
+
+    // Negative control: a full queue admits no further daily plan.
+    let mut world = demo_world();
+    world.sims[0].hunger = Motive::new(0.1, 0.0, GameTime::new(Tick(0)));
+    world.objects.push(WorldObject {
+        id: replatform_simulation::ObjectId(1),
+        kind: WorldObjectKind::Fridge,
+    });
+    world.sims[0].actions = (1..=3)
+        .map(|id| {
+            let mut action = Action::new(ActionId(id), ActionKind::Eat, 1);
+            action.status = ActionStatus::Failed;
+            action
+        })
+        .collect();
+    let report = advance_daily_step(
+        &mut world,
+        &mut context,
+        None,
+        None,
+        &mut reservations,
+        &mut interactions,
+        &mut trace,
+    );
+    assert_eq!(report.actions_enqueued, 0);
+    assert_eq!(world.sims[0].actions.len(), 3);
+}
+
+#[test]
+fn return_home_without_canonical_cell_rolls_lot_back_and_records_failure() {
+    let mut world = demo_world();
+    let mut context = SimulationContext::new(SimulationSeed(42));
+    context.household_homes.insert(HouseholdId(1), LotId(1));
+    context.sim_lots.insert(SimId(1), LotId(2));
+    world.sim_positions.insert(SimId(1), CellId(22));
+    let mut district = district();
+    district.lot_cells.clear();
+    let mut streaming = StreamingState {
+        budget: 2,
+        ..StreamingState::default()
+    };
+    streaming
+        .acquire_interest(&district, RegionId(1), 0)
+        .unwrap();
+    streaming
+        .acquire_interest(&district, RegionId(2), 0)
+        .unwrap();
+    let mut reservations = ReservationTable::default();
+    let mut interactions = replatform_app::InteractionCoordinator::new();
+    let mut trace = SimulationTrace::default();
+
+    let report = advance_daily_step(
+        &mut world,
+        &mut context,
+        Some(&district),
+        Some(&mut streaming),
+        &mut reservations,
+        &mut interactions,
+        &mut trace,
+    );
+
+    assert_eq!(report.home_steps, 0);
+    assert_eq!(report.failures, 1);
+    assert_eq!(
+        report
+            .failure_kinds
+            .get(&replatform_app::DailyFailureKind::ReturnHomeMovement),
+        Some(&1)
+    );
+    assert_eq!(context.sim_lots.get(&SimId(1)), Some(&LotId(2)));
+    assert_eq!(world.sim_positions.get(&SimId(1)), Some(&CellId(22)));
 }
 
 #[test]

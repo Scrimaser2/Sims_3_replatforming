@@ -22,6 +22,8 @@ fn estate_decision_save_roundtrip_preserves_idempotency_state() {
             },
         );
     }
+    // Stage/policy coherence (M-S-07a): Adult at tick 0 requires no newborn window.
+    context.lifecycle.policy.newborn_ticks = 0;
     context
         .household_homes
         .insert(replatform_simulation::HouseholdId(1), LotId(7));

@@ -1,4 +1,5 @@
 //! Headless, renderer-independent simulation spine.
+#![forbid(unsafe_code)]
 
 pub use replatform_world::{
     CellId, HouseLayout, LotId, ObjectId, Portal, PortalId, RegionId, WorldObject, WorldObjectKind,

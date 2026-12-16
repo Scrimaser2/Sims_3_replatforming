@@ -383,7 +383,15 @@ impl Default for WorldState {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+/// A `name` chosen by a producer as a `&'static str`.
+///
+/// Intentionally `Serialize`-only (M-S-09): `Deserialize` for
+/// `&'static str` cannot be satisfied from ordinary owned input, and no
+/// workspace consumer deserializes `TraceEvent`. Making the name owned
+/// (e.g. `Cow<'static, str>`) would break every producer site, so the
+/// false deserialization contract is removed instead. Do not re-add
+/// `Deserialize` without also changing `name` to an owned/borrowed type.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct TraceEvent {
     pub tick: Tick,
     pub name: &'static str,
@@ -421,8 +429,16 @@ pub struct ContentTraceEvent {
 }
 
 impl SimulationTrace {
+    /// Smallest retained capacity; `new(0)` clamps to this instead of
+    /// panicking (M-S-14).
+    pub const MIN_CAPACITY: usize = 1;
+
+    /// Creates a bounded ring trace retaining the most recent `capacity`
+    /// domain and content events each. A requested capacity of `0` is
+    /// clamped to [`Self::MIN_CAPACITY`] (documented semantics: zero means
+    /// "keep only the latest event"), so no input panics.
     pub fn new(capacity: usize) -> Self {
-        assert!(capacity > 0, "simulation trace capacity must be positive");
+        let capacity = capacity.max(Self::MIN_CAPACITY);
         Self {
             events: VecDeque::with_capacity(capacity),
             content_events: VecDeque::with_capacity(capacity),
@@ -506,8 +522,16 @@ impl SimulationTrace {
         self.content_events.iter()
     }
 
+    /// Deterministic FNV-style hash over the retained trace in ring order:
+    /// first every [`TraceEvent`], then every [`ContentTraceEvent`] (M-S-10),
+    /// each content event contributing its tick, sim id, action id and
+    /// marker behind a per-event domain separator. Work counters are
+    /// excluded. A trace with no content events keeps its historical
+    /// domain-only value; traces with content events hash differently
+    /// from the pre-M-S-10 algorithm.
     pub fn replay_hash(&self) -> u64 {
-        self.events
+        let hash = self
+            .events
             .iter()
             .fold(14695981039346656037, |hash, event| {
                 let hash = hash ^ event.tick.0;
@@ -516,7 +540,16 @@ impl SimulationTrace {
                     (hash ^ u64::from(byte)).wrapping_mul(1099511628211)
                 });
                 (hash ^ event.value).wrapping_mul(1099511628211)
+            });
+        self.content_events.iter().fold(hash, |hash, event| {
+            let hash = (hash ^ 0x9e37_79b9_7f4a_7c15).wrapping_mul(1099511628211);
+            let hash = (hash ^ event.tick.0).wrapping_mul(1099511628211);
+            let hash = (hash ^ event.sim_id.0).wrapping_mul(1099511628211);
+            let hash = (hash ^ event.action_id).wrapping_mul(1099511628211);
+            event.marker.bytes().fold(hash, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(1099511628211)
             })
+        })
     }
 }
 
@@ -578,6 +611,10 @@ pub struct SimulationContextSnapshot {
     pub autonomous_birth_last: BTreeMap<RelationshipKey, Tick>,
     #[serde(default)]
     pub estate_decisions: BTreeMap<SimId, EstateDecision>,
+    /// In-flight fast-forward decision tick. Persisted so checkpoint-only
+    /// continuation cannot silently change autonomous career decisions.
+    #[serde(default)]
+    pub autonomous_decision_tick: Option<Tick>,
 }
 
 pub struct SimulationContext {
@@ -712,6 +749,7 @@ impl SimulationContext {
             autonomous_mortality: self.autonomous_mortality.clone(),
             autonomous_birth_last: self.autonomous_birth_last.clone(),
             estate_decisions: self.estate_decisions.clone(),
+            autonomous_decision_tick: self.autonomous_decision_tick,
         }
     }
 
@@ -751,7 +789,7 @@ impl SimulationContext {
             autonomous_mortality: snapshot.autonomous_mortality,
             autonomous_birth_last: snapshot.autonomous_birth_last,
             estate_decisions: snapshot.estate_decisions,
-            autonomous_decision_tick: None,
+            autonomous_decision_tick: snapshot.autonomous_decision_tick,
         }
     }
 }

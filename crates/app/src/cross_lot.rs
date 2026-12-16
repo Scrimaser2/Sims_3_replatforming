@@ -4,7 +4,9 @@ use replatform_navigation::{
     find_macro_route, start_macro_movement, MacroRouteFailure, MacroRoutePlan, MacroRouteRequest,
 };
 use replatform_persistence::{decode, encode, restore, snapshot};
-use replatform_simulation::{validate_population, CellId, LotId, Motive, SimulationTrace};
+use replatform_simulation::{
+    set_sim_position, validate_population, CellId, LotId, Motive, SimulationTrace,
+};
 use replatform_world::{
     DistrictLayout, Lot, MacroLink, MacroLinkId, Portal, PortalId, RegionId, RegionResidency,
     RegionSnapshot, StreamingState, Zone, ZoneId, ZoneKind,
@@ -32,6 +34,7 @@ pub struct CrossLotNavigationReport {
     pub required_regions: usize,
     pub actor_started_lot: LotId,
     pub actor_arrived_lot: LotId,
+    pub actor_position_in_arrived_lot: bool,
     pub target_lot: LotId,
     pub interaction_completed: bool,
     pub interaction_id: Option<replatform_simulation::InteractionId>,
@@ -64,34 +67,44 @@ pub fn run_cross_lot_navigation_evidence(
     let child_id = generational
         .child_id
         .ok_or("generational fixture has no child")?;
+    // The continuous branch never passes through restore; it consumes the
+    // in-memory state directly. Only the resumed branch is checkpoint-backed.
+    // Snapshot first because SimulationContext is intentionally not Clone.
     let checkpoint_payload = snapshot(&world, &context, None, None);
     let checkpoint_bytes = encode(checkpoint_payload).map_err(|_| "failed to encode checkpoint")?;
-    let continuous_checkpoint =
-        restore(decode(&checkpoint_bytes).map_err(|_| "failed to decode checkpoint")?)
-            .map_err(|_| "failed to restore checkpoint")?;
+    let (continuous, continuous_world, continuous_context) =
+        run_cross_lot_navigation_execution(world, context, child_id)?;
+    // Equal-seed branch is built independently from the same seed, then
+    // checkpointed/restored, so determinism is not restore-of-same-bytes.
+    let (seed_world, seed_context, seed_generational) =
+        crate::run_autonomous_generational_pre_adult_scenario(seed)?;
+    let seed_child = seed_generational
+        .child_id
+        .ok_or("equal-seed fixture has no child")?;
+    let equal_seed_bytes = encode(snapshot(&seed_world, &seed_context, None, None))
+        .map_err(|_| "failed to encode equal-seed checkpoint")?;
     let equal_seed_checkpoint =
-        restore(decode(&checkpoint_bytes).map_err(|_| "failed to decode equal-seed checkpoint")?)
+        restore(decode(&equal_seed_bytes).map_err(|_| "failed to decode equal-seed checkpoint")?)
             .map_err(|_| "failed to restore equal-seed checkpoint")?;
     let resumed_checkpoint =
         restore(decode(&checkpoint_bytes).map_err(|_| "failed to decode resumed checkpoint")?)
             .map_err(|_| "failed to restore resumed checkpoint")?;
-    let continuous = run_cross_lot_navigation_execution(
-        continuous_checkpoint.world,
-        continuous_checkpoint.context,
-        child_id,
-    )?;
-    let equal_seed = run_cross_lot_navigation_execution(
+    let (equal_seed, equal_seed_world, equal_seed_context) = run_cross_lot_navigation_execution(
         equal_seed_checkpoint.world,
         equal_seed_checkpoint.context,
-        child_id,
+        seed_child,
     )?;
-    let resumed = run_cross_lot_navigation_execution(
+    let (resumed, resumed_world, resumed_context) = run_cross_lot_navigation_execution(
         resumed_checkpoint.world,
         resumed_checkpoint.context,
         child_id,
     )?;
-    let equal_seed_deterministic = continuous == equal_seed;
-    let checkpoint_continuation_matches = continuous == resumed;
+    let equal_seed_deterministic = equal_seed == resumed
+        && equal_seed_world == resumed_world
+        && equal_seed_context == resumed_context;
+    let checkpoint_continuation_matches = continuous == resumed
+        && continuous_world == resumed_world
+        && continuous_context == resumed_context;
     let mut report = continuous;
     report.equal_seed_deterministic = equal_seed_deterministic;
     report.checkpoint_continuation_matches = checkpoint_continuation_matches;
@@ -110,7 +123,14 @@ fn run_cross_lot_navigation_execution(
     mut world: replatform_simulation::WorldState,
     mut context: replatform_simulation::SimulationContext,
     child_id: replatform_simulation::SimId,
-) -> Result<CrossLotNavigationReport, &'static str> {
+) -> Result<
+    (
+        CrossLotNavigationReport,
+        replatform_simulation::WorldState,
+        replatform_simulation::SimulationContextSnapshot,
+    ),
+    &'static str,
+> {
     let actor_started_lot = LotId(2);
     let target_lot = LotId(3);
     let birth_tick = context
@@ -134,9 +154,10 @@ fn run_cross_lot_navigation_execution(
         .sim_lots
         .insert(replatform_simulation::SimId(1), target_lot);
     world.sim_positions.insert(child_id, CellId(1));
+    // Target stands on LotId(3)'s canonical cell in cross_lot_layout (I-19).
     world
         .sim_positions
-        .insert(replatform_simulation::SimId(1), CellId(1));
+        .insert(replatform_simulation::SimId(1), CellId(2));
 
     let layout = cross_lot_layout();
     let request = MacroRouteRequest {
@@ -180,7 +201,14 @@ fn run_cross_lot_navigation_execution(
             &mut context,
         )
         .map_err(|_| "cross-lot macro movement did not start")?;
-        movement.advance(&mut context, world.time.tick.0.saturating_add(3));
+        // Legacy macro movement only updates the lot (I-19); place the actor
+        // on the canonical cell of the lot it entered.
+        let arrived_lot = movement.advance(&mut context, world.time.tick.0.saturating_add(3));
+        if let Some(lot) = arrived_lot {
+            if !sync_position_to_lot(&mut world, &layout, child_id, lot) {
+                return Err("cross-lot canonical cell missing for arrived lot");
+            }
+        }
     }
     release_baseline_interest(&mut streaming, world.time.tick.0.saturating_add(3));
     let leases_released = no_active_leases(&streaming);
@@ -189,6 +217,8 @@ fn run_cross_lot_navigation_execution(
         .get(&child_id)
         .copied()
         .ok_or("actor lot disappeared")?;
+    let actor_position_in_arrived_lot = canonical_lot_cell(&layout, actor_arrived_lot)
+        .is_some_and(|cell| world.sim_positions.get(&child_id) == Some(&cell));
 
     let (
         local_arrival_failure_recovered,
@@ -285,6 +315,7 @@ fn run_cross_lot_navigation_execution(
     };
     let (interrupted_movement_released, interrupted_movement_no_mutation) = {
         context.sim_lots.insert(child_id, actor_started_lot);
+        let _ = sync_position_to_lot(&mut world, &layout, child_id, actor_started_lot);
         let actor_lot_before = context.sim_lots.get(&child_id).copied();
         let actor_position_before = world.sim_positions.get(&child_id).copied();
         let social_before = social_snapshot(&world, child_id);
@@ -312,6 +343,7 @@ fn run_cross_lot_navigation_execution(
     let population_valid = validate_population(&world, &context).is_ok();
     let disposition = if route_lots == 2
         && actor_arrived_lot == target_lot
+        && actor_position_in_arrived_lot
         && interaction.is_some()
         && population_valid
         && leases_released
@@ -334,39 +366,46 @@ fn run_cross_lot_navigation_execution(
         CrossLotNavigationDisposition::TypedFailure
     };
 
-    Ok(CrossLotNavigationReport {
-        schema_version: CROSS_LOT_NAVIGATION_SCHEMA_VERSION,
-        source_task: "TASK-051",
-        fixture_id: "replatform-app-generational-cross-lot-v1",
-        child_id,
-        genealogy_edges: context.genealogy.edges.len(),
-        route_found: true,
-        route_lots,
-        required_regions,
-        actor_started_lot,
-        actor_arrived_lot,
-        target_lot,
-        interaction_completed: interaction.is_some(),
-        interaction_id: interaction.map(|outcome| outcome.interaction_id),
-        population_valid,
-        leases_released,
-        unloaded_region_rejected,
-        closed_link_rejected,
-        malformed_plan_rejected,
-        interrupted_movement_released,
-        cross_lot_social_rejected,
-        cross_lot_social_no_mutation,
-        local_arrival_failure_recovered,
-        local_participant_moved_recovered,
-        local_reservation_loss_recovered,
-        unloaded_region_no_mutation,
-        closed_link_no_mutation,
-        malformed_plan_no_mutation,
-        interrupted_movement_no_mutation,
-        equal_seed_deterministic: false,
-        checkpoint_continuation_matches: false,
-        disposition,
-    })
+    let final_world = world.clone();
+    let final_context = context.snapshot();
+    Ok((
+        CrossLotNavigationReport {
+            schema_version: CROSS_LOT_NAVIGATION_SCHEMA_VERSION,
+            source_task: "TASK-051",
+            fixture_id: "replatform-app-generational-cross-lot-v1",
+            child_id,
+            genealogy_edges: context.genealogy.edges.len(),
+            route_found: true,
+            route_lots,
+            required_regions,
+            actor_started_lot,
+            actor_arrived_lot,
+            actor_position_in_arrived_lot,
+            target_lot,
+            interaction_completed: interaction.is_some(),
+            interaction_id: interaction.map(|outcome| outcome.interaction_id),
+            population_valid,
+            leases_released,
+            unloaded_region_rejected,
+            closed_link_rejected,
+            malformed_plan_rejected,
+            interrupted_movement_released,
+            cross_lot_social_rejected,
+            cross_lot_social_no_mutation,
+            local_arrival_failure_recovered,
+            local_participant_moved_recovered,
+            local_reservation_loss_recovered,
+            unloaded_region_no_mutation,
+            closed_link_no_mutation,
+            malformed_plan_no_mutation,
+            interrupted_movement_no_mutation,
+            equal_seed_deterministic: false,
+            checkpoint_continuation_matches: false,
+            disposition,
+        },
+        final_world,
+        final_context,
+    ))
 }
 
 fn local_interaction_recovery_probes(
@@ -498,6 +537,27 @@ fn local_interaction_recovery_probes(
     ))
 }
 
+/// Canonical cell of a lot: its smallest registered cell, matching the
+/// `MacroRouteProgress` convention.
+fn canonical_lot_cell(layout: &DistrictLayout, lot: LotId) -> Option<CellId> {
+    layout
+        .lot_cells
+        .get(&lot)
+        .and_then(|cells| cells.iter().min().copied())
+}
+
+fn sync_position_to_lot(
+    world: &mut replatform_simulation::WorldState,
+    layout: &DistrictLayout,
+    sim_id: replatform_simulation::SimId,
+    lot: LotId,
+) -> bool {
+    let Some(cell) = canonical_lot_cell(layout, lot) else {
+        return false;
+    };
+    set_sim_position(world, sim_id, cell)
+}
+
 fn cross_lot_layout() -> DistrictLayout {
     DistrictLayout {
         regions: BTreeMap::from([
@@ -556,6 +616,9 @@ fn cross_lot_layout() -> DistrictLayout {
             bidirectional: true,
             region_id: RegionId(1),
         }],
+        // Distinct canonical cells per lot so arrival must move the
+        // position as well as the lot (I-19).
+        lot_cells: BTreeMap::from([(LotId(2), vec![CellId(1)]), (LotId(3), vec![CellId(2)])]),
         ..DistrictLayout::default()
     }
 }
@@ -575,8 +638,8 @@ fn loaded_streaming(layout: &DistrictLayout, tick: u64) -> Result<StreamingState
 }
 
 fn release_baseline_interest(streaming: &mut StreamingState, tick: u64) {
-    streaming.release_interest(RegionId(1), tick);
-    streaming.release_interest(RegionId(2), tick);
+    let _ = streaming.release_interest(RegionId(1), tick);
+    let _ = streaming.release_interest(RegionId(2), tick);
 }
 
 fn no_active_leases(streaming: &StreamingState) -> bool {

@@ -103,11 +103,20 @@ pub fn run_aging_story_household_continuation(seed: u64) -> Result<AgingStoryRep
     let repeated_equal = uninterrupted.world == repeated.world
         && uninterrupted.context.snapshot() == repeated.context.snapshot()
         && uninterrupted.report == repeated.report;
+    // Streaming leases are runtime-only (I-12): restore normalizes them to
+    // zero, so compare against the normalized fixture streaming state.
+    let normalized_fixture_streaming = {
+        let mut normalized = fixture.streaming.clone();
+        for lease in normalized.regions.values_mut() {
+            lease.lease_count = 0;
+        }
+        normalized
+    };
     let continuation_equal = uninterrupted.world == continued.world
         && uninterrupted.context.snapshot() == continued.context.snapshot()
         && uninterrupted.report == continued.report
         && restored_district == fixture.district
-        && restored_streaming == fixture.streaming;
+        && restored_streaming == normalized_fixture_streaming;
 
     let mut report = uninterrupted.report;
     report.repeated_equal = repeated_equal;

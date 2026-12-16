@@ -1,4 +1,5 @@
 //! Autonomy boundary; Utility AI and GOAP are implemented in a later task.
+#![forbid(unsafe_code)]
 
 use replatform_simulation::{
     Action, ActionKind, ActionStatus, ActivityLevel, DailyPhase, EmotionKind, HouseholdId, LotId,
@@ -27,6 +28,16 @@ pub enum DecisionReason {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CandidateRejectionReason {
     NoFoodObject,
+}
+
+/// Typed rejection when a previously produced plan can no longer execute
+/// against the current world (M-A-01). Revalidation never mutates state.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum PlanRevalidationFailure {
+    MissingSim,
+    MissingFoodObject,
+    MissingBedObject,
+    MissingTargetObject,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -152,6 +163,46 @@ struct DecisionThresholds {
     social_need: f32,
 }
 
+/// Per-kind maxima over non-expired emotions; the single aggregation shared
+/// by decision thresholds and the diagnostic pressure (M-A-02).
+#[derive(Clone, Copy, Debug, Default)]
+struct EmotionComponents {
+    anger: i16,
+    fear: i16,
+    joy: i16,
+}
+
+fn emotion_components(
+    context: &SimulationContext,
+    sim_id: SimId,
+    tick: replatform_simulation::Tick,
+) -> EmotionComponents {
+    let mut components = EmotionComponents::default();
+    for emotion in context.emotions.get(&sim_id).into_iter().flatten() {
+        if emotion.expires_at.is_some_and(|expires| expires <= tick) {
+            continue;
+        }
+        match emotion.kind {
+            EmotionKind::Anger => components.anger = components.anger.max(emotion.intensity.max(0)),
+            EmotionKind::Fear => components.fear = components.fear.max(emotion.intensity.max(0)),
+            EmotionKind::Joy => components.joy = components.joy.max(emotion.intensity.max(0)),
+            EmotionKind::Sadness | EmotionKind::Embarrassment => {}
+        }
+    }
+    components
+}
+
+/// Net pressure: capped Anger+Fear maxima offset by the Joy maximum. This is
+/// both the hunger-threshold input and the reported diagnostic value.
+fn emotion_pressure(components: EmotionComponents) -> i16 {
+    components
+        .anger
+        .saturating_add(components.fear)
+        .min(100)
+        .saturating_sub(components.joy)
+        .clamp(-100, 100)
+}
+
 fn decision_thresholds(
     context: &SimulationContext,
     sim_id: SimId,
@@ -160,27 +211,16 @@ fn decision_thresholds(
     let traits = context.traits.get(&sim_id).copied().unwrap_or_default();
     let sociability = f32::from(traits.sociability) / 100.0;
     let temper = f32::from(traits.temper) / 100.0;
-    let mut anger = 0_i16;
-    let mut fear = 0_i16;
-    let mut joy = 0_i16;
-    for emotion in context.emotions.get(&sim_id).into_iter().flatten() {
-        if emotion.expires_at.is_some_and(|expires| expires <= tick) {
-            continue;
-        }
-        match emotion.kind {
-            EmotionKind::Anger => anger = anger.max(emotion.intensity.max(0)),
-            EmotionKind::Fear => fear = fear.max(emotion.intensity.max(0)),
-            EmotionKind::Joy => joy = joy.max(emotion.intensity.max(0)),
-            EmotionKind::Sadness | EmotionKind::Embarrassment => {}
-        }
-    }
-    let emotion_pressure = anger.saturating_add(fear).min(100);
+    let components = emotion_components(context, sim_id, tick);
+    let pressure = emotion_pressure(components);
     DecisionThresholds {
         hunger_priority: (HUNGER_PLAN_THRESHOLD
-            + f32::from(emotion_pressure) / 1_000.0
+            + f32::from(pressure) / 1_000.0
             + temper.max(0.0) * 0.05)
             .clamp(HUNGER_PLAN_THRESHOLD, 0.55),
-        social_need: (SOCIAL_NEED_INTENT_THRESHOLD + sociability * 0.1 + f32::from(joy) / 2_000.0)
+        social_need: (SOCIAL_NEED_INTENT_THRESHOLD
+            + sociability * 0.1
+            + f32::from(components.joy) / 2_000.0)
             .clamp(0.35, 0.75),
     }
 }
@@ -195,26 +235,8 @@ fn explained(
     let sim = world.sims.iter().find(|sim| sim.id == sim_id);
     let to_milli = |value: f32| (value.clamp(0.0, 1.0) * 1_000.0).round() as u16;
     let traits = context.traits.get(&sim_id).copied().unwrap_or_default();
-    let mut emotion_pressure = 0_i16;
-    if let Some(emotions) = context.emotions.get(&sim_id) {
-        for emotion in emotions {
-            if emotion
-                .expires_at
-                .is_some_and(|expires| expires <= world.time.tick)
-            {
-                continue;
-            }
-            match emotion.kind {
-                EmotionKind::Anger | EmotionKind::Fear => {
-                    emotion_pressure = emotion_pressure.saturating_add(emotion.intensity.max(0));
-                }
-                EmotionKind::Joy => {
-                    emotion_pressure = emotion_pressure.saturating_sub(emotion.intensity.max(0));
-                }
-                EmotionKind::Sadness | EmotionKind::Embarrassment => {}
-            }
-        }
-    }
+    let diagnostic_pressure =
+        emotion_pressure(emotion_components(context, sim_id, world.time.tick));
     ExplainedDailyDecision {
         decision,
         diagnostic: DailyDecisionDiagnostic {
@@ -224,7 +246,7 @@ fn explained(
             hunger_milli: sim.map_or(0, |sim| to_milli(sim.hunger.value_at(world.time))),
             social_need_milli: sim.map_or(0, |sim| to_milli(sim.social_need.value_at(world.time))),
             sociability: traits.sociability,
-            emotion_pressure: emotion_pressure.clamp(-100, 100),
+            emotion_pressure: diagnostic_pressure,
         },
     }
 }
@@ -258,11 +280,12 @@ impl Planner {
     ) -> Option<ExplainedDailyDecision> {
         let sim = world.sims.iter().find(|sim| sim.id == sim_id)?;
         let phase = DailyPhase::at(world.time);
-        if use_trait_emotion_priority
-            && sim
-                .actions
-                .front()
-                .is_some_and(|action| action.status == ActionStatus::Interrupted)
+        // Recovery and the queue bound are unconditional guards (I-18): the
+        // trait/emotion flag only selects thresholds below, never these.
+        if sim
+            .actions
+            .front()
+            .is_some_and(|action| action.status == ActionStatus::Interrupted)
         {
             return Some(explained(
                 world,
@@ -332,7 +355,7 @@ impl Planner {
                 ));
             }
         }
-        if use_trait_emotion_priority && sim.actions.len() >= MAX_ACTION_QUEUE_LENGTH {
+        if sim.actions.len() >= MAX_ACTION_QUEUE_LENGTH {
             return Some(explained(
                 world,
                 context,
@@ -344,9 +367,7 @@ impl Planner {
         if let Some(plan) =
             self.choose_plan_with_priority(world, sim_id, context, use_trait_emotion_priority)
         {
-            if use_trait_emotion_priority
-                && sim.actions.len().saturating_add(plan.actions.len()) > MAX_ACTION_QUEUE_LENGTH
-            {
+            if sim.actions.len().saturating_add(plan.actions.len()) > MAX_ACTION_QUEUE_LENGTH {
                 return Some(explained(
                     world,
                     context,
@@ -542,6 +563,59 @@ impl Planner {
 
         None
     }
+}
+
+/// Revalidates a plan produced earlier against the current world (M-A-01).
+///
+/// Execution seams call this immediately before enqueueing: a plan whose Sim
+/// or required objects have disappeared since planning is rejected typed and
+/// without any mutation of `world`.
+pub fn revalidate_action_plan(
+    world: &WorldState,
+    sim_id: SimId,
+    plan: &ActionPlan,
+) -> Result<(), PlanRevalidationFailure> {
+    if !world.sims.iter().any(|sim| sim.id == sim_id) {
+        return Err(PlanRevalidationFailure::MissingSim);
+    }
+    for action in &plan.actions {
+        if action.kind == ActionKind::UseObject
+            && !action
+                .target
+                .is_some_and(|target| world.objects.iter().any(|object| object.id == target))
+        {
+            return Err(PlanRevalidationFailure::MissingTargetObject);
+        }
+    }
+    match plan.explanation.selected_goal {
+        Some(Goal::SatisfyHunger) => {
+            if !world
+                .objects
+                .iter()
+                .any(|object| object.kind == WorldObjectKind::Fridge)
+            {
+                return Err(PlanRevalidationFailure::MissingFoodObject);
+            }
+        }
+        Some(Goal::Rest) => {
+            let bed_target = plan
+                .actions
+                .iter()
+                .find(|action| action.kind == ActionKind::UseObject)
+                .and_then(|action| action.target);
+            let bed_present = bed_target.is_some_and(|target| {
+                world
+                    .objects
+                    .iter()
+                    .any(|object| object.id == target && object.kind == WorldObjectKind::Bed)
+            });
+            if !bed_present {
+                return Err(PlanRevalidationFailure::MissingBedObject);
+            }
+        }
+        None => {}
+    }
+    Ok(())
 }
 
 fn is_socially_active(context: &SimulationContext, sim_id: SimId) -> bool {

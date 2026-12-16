@@ -1,17 +1,20 @@
 use super::demographic_characterization::{
     bottleneck_candidates, is_positive_relationship_transition, linked_birth_parents,
-    linked_household_join_interaction, parents_with_later_policy_participation,
-    positive_interaction_for_pair_tick, project_family_policy_outcome,
-    relationship_qualification_rate_bps, run_demographic_characterization,
-    run_demographic_characterization_with_diagnostics, BottleneckCandidateConfig,
-    DemographicCharacterizationManifest, DEMOGRAPHIC_CHARACTERIZATION_SCHEMA_VERSION,
+    linked_household_join_interaction, normalize_compacted_runtime_queues,
+    parents_with_later_policy_participation, positive_interaction_for_pair_tick,
+    project_family_policy_outcome, relationship_qualification_rate_bps,
+    run_demographic_characterization, run_demographic_characterization_with_diagnostics,
+    semantic_context_equal, BottleneckCandidateConfig, DemographicCharacterizationManifest,
+    DEMOGRAPHIC_CHARACTERIZATION_SCHEMA_VERSION,
 };
 use crate::AutonomousFamilyFormationProvenanceOutcome;
 use replatform_simulation::{
-    relationship_disposition, HouseholdId, InteractionId, PopulationDomain, PopulationEvent,
-    PopulationEventId, PopulationEventKind, RelationshipDisposition, RelationshipKey, SimId, Tick,
+    relationship_disposition, ActivityLevel, ActivityState, HouseholdId, InteractionId,
+    PopulationDomain, PopulationEvent, PopulationEventId, PopulationEventKind,
+    RelationshipDisposition, RelationshipKey, SimId, SimulationContext, SimulationContextSnapshot,
+    SimulationSeed, Tick,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[test]
 fn demographic_funnel_uses_same_unit_rates_and_only_linked_edges() {
@@ -512,4 +515,109 @@ fn demographic_characterization_rejects_unbounded_manifest() {
         ..Default::default()
     };
     assert!(run_demographic_characterization(invalid_shape).is_err());
+
+    // Non-adjacent duplicate seeds must be rejected (full-set uniqueness).
+    let duplicate_seeds = DemographicCharacterizationManifest {
+        seeds: vec![1, 2, 1],
+        ..Default::default()
+    };
+    assert!(run_demographic_characterization(duplicate_seeds).is_err());
+}
+
+fn semantic_context_fixture() -> SimulationContextSnapshot {
+    let mut snapshot = SimulationContext::new(SimulationSeed(42)).snapshot();
+    snapshot.activities.insert(
+        SimId(1),
+        ActivityState {
+            level: ActivityLevel::Active,
+            next_due_tick: Some(Tick(10)),
+        },
+    );
+    snapshot.activities.insert(
+        SimId(2),
+        ActivityState {
+            level: ActivityLevel::Background,
+            next_due_tick: None,
+        },
+    );
+    snapshot
+        .due_activities
+        .insert(Tick(10), BTreeSet::from([SimId(1)]));
+    snapshot
+        .background_events
+        .insert(Tick(20), BTreeSet::from([SimId(2)]));
+    snapshot.applied_interactions.insert(InteractionId(7));
+    snapshot
+        .applied_interaction_order
+        .push_back((Tick(3), InteractionId(7)));
+    snapshot
+}
+
+#[test]
+fn semantic_context_equal_accepts_identical_canonical_state() {
+    let expected = semantic_context_fixture();
+    assert!(semantic_context_equal(&expected, &expected.clone()));
+}
+
+#[test]
+fn semantic_context_equal_rejects_applied_interaction_divergence() {
+    let expected = semantic_context_fixture();
+
+    let mut diverged_interactions = expected.clone();
+    diverged_interactions
+        .applied_interactions
+        .insert(InteractionId(99));
+    assert!(!semantic_context_equal(&expected, &diverged_interactions));
+
+    let mut diverged_order = expected.clone();
+    diverged_order
+        .applied_interaction_order
+        .push_back((Tick(4), InteractionId(7)));
+    assert!(!semantic_context_equal(&expected, &diverged_order));
+}
+
+#[test]
+fn semantic_context_equal_rejects_persisted_canonical_divergence() {
+    let expected = semantic_context_fixture();
+
+    let mut diverged_activity = expected.clone();
+    diverged_activity
+        .activities
+        .get_mut(&SimId(1))
+        .unwrap()
+        .next_due_tick = Some(Tick(11));
+    assert!(!semantic_context_equal(&expected, &diverged_activity));
+
+    let mut diverged_rng = expected.clone();
+    diverged_rng.rng_draws += 1;
+    assert!(!semantic_context_equal(&expected, &diverged_rng));
+}
+
+#[test]
+fn semantic_context_equal_normalizes_only_compacted_runtime_queues() {
+    let expected = semantic_context_fixture();
+    let mut diverged_queues = expected.clone();
+    diverged_queues.due_activities.clear();
+    diverged_queues.background_events.clear();
+    assert!(semantic_context_equal(&expected, &diverged_queues));
+
+    let normalized = normalize_compacted_runtime_queues(expected.clone());
+    assert!(normalized.due_activities.is_empty());
+    assert!(normalized.background_events.is_empty());
+    assert_eq!(
+        normalized.applied_interactions,
+        expected.applied_interactions
+    );
+    assert_eq!(
+        normalized.applied_interaction_order,
+        VecDeque::from([(Tick(3), InteractionId(7))])
+    );
+    assert_eq!(normalized.activities, expected.activities);
+}
+
+#[test]
+fn checkpoint_snapshot_roundtrip_preserves_queues_and_applied_ledger() {
+    let expected = semantic_context_fixture();
+    let restored = SimulationContext::from_snapshot(expected.clone()).snapshot();
+    assert_eq!(restored, expected);
 }

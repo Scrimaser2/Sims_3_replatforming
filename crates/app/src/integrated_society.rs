@@ -459,7 +459,12 @@ fn validate_manifest(manifest: &AutonomousSocietyManifest) -> Result<(), &'stati
     if manifest.schema_version != AUTONOMOUS_SOCIETY_SCHEMA_VERSION
         || manifest.seeds.is_empty()
         || manifest.seeds.len() > AUTONOMOUS_SOCIETY_MAX_SEEDS
-        || manifest.seeds.windows(2).any(|pair| pair[0] == pair[1])
+        || manifest
+            .seeds
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            != manifest.seeds.len()
         || manifest.steps == 0
         || manifest.steps > AUTONOMOUS_SOCIETY_MAX_STEPS
         || manifest.checkpoints.len() != 1
@@ -513,15 +518,23 @@ fn fixture(
         [
             replatform_simulation::LotId(2),
             replatform_simulation::LotId(3),
+            replatform_simulation::LotId(4),
+            replatform_simulation::LotId(5),
+            replatform_simulation::LotId(6),
+            replatform_simulation::LotId(7),
+            replatform_simulation::LotId(8),
+            replatform_simulation::LotId(9),
         ]
         .into_iter()
         .collect(),
     );
     context.population.policy.topology_epoch = Some(1);
-    for id in 1..=6 {
-        context
-            .household_homes
-            .insert(HouseholdId(id), replatform_simulation::LotId(2));
+    // Distinct home lot per household (I-7 uniqueness invariant).
+    for id in 1..=6u64 {
+        context.household_homes.insert(
+            HouseholdId(id),
+            replatform_simulation::LotId((id + 1) as u32),
+        );
     }
     context.autonomous_policy.enabled_stages = [
         AutonomousPolicyStage::Birth,
@@ -559,7 +572,28 @@ fn fixture(
             },
         );
     }
-    let district = autonomous_remote_social_fixture_layout();
+    let mut district = autonomous_remote_social_fixture_layout();
+    // Additional residential lots in region 1 so each household has a
+    // distinct home and splits have free destinations (I-7).
+    for lot_number in 4..=9u32 {
+        let lot_id = replatform_world::LotId(lot_number);
+        district.lots.insert(
+            lot_id,
+            replatform_world::Lot {
+                id: lot_id,
+                region_id: replatform_world::RegionId(1),
+                building_id: None,
+                public_place_id: None,
+                zone_id: replatform_world::ZoneId(1),
+            },
+        );
+        if let Some(region) = district.regions.get_mut(&replatform_world::RegionId(1)) {
+            region.lot_ids.push(lot_id);
+        }
+        district
+            .lot_cells
+            .insert(lot_id, vec![replatform_world::CellId(lot_number + 8)]);
+    }
     let mut streaming = StreamingState {
         budget: 2,
         ..StreamingState::default()

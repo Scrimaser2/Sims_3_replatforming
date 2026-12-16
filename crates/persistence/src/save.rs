@@ -34,7 +34,8 @@ pub fn encode_replay_fixture(fixture: &ReplayFixture) -> Result<Vec<u8>, ReplayF
 }
 
 pub fn decode_replay_fixture(bytes: &[u8]) -> Result<ReplayFixture, ReplayFixtureError> {
-    let fixture: ReplayFixture = serde_json::from_slice(bytes)
+    let value = parse_json_unique(bytes).map_err(ReplayFixtureError::InvalidEncoding)?;
+    let fixture: ReplayFixture = serde_json::from_value(value)
         .map_err(|error| ReplayFixtureError::InvalidEncoding(error.to_string()))?;
     if fixture.schema_version != CURRENT_REPLAY_FIXTURE_VERSION {
         return Err(ReplayFixtureError::UnsupportedVersion(
@@ -54,6 +55,7 @@ fn validate_replay_fixture(fixture: &ReplayFixture) -> Result<(), ReplayFixtureE
             "context version is incompatible with replay fixture".to_owned(),
         ));
     }
+    validate_replay_events(fixture)?;
     validate(&SavePayload {
         world: fixture.world.clone(),
         context: fixture.context.clone(),
@@ -69,7 +71,171 @@ fn validate_replay_fixture(fixture: &ReplayFixture) -> Result<(), ReplayFixtureE
     })
 }
 
+/// Validates replay event semantics that a checksum could not express.
+///
+/// The fixture format has no checksum field, so integrity is established by
+/// cross-checking the external event stream: interaction lifecycles must be
+/// ordered and consistent per interaction id, reservation decisions must not
+/// list a winner as preempted, navigation requests cannot predate their request
+/// tick, and streaming transitions must name a region of the saved district
+/// when a district is present.
+fn validate_replay_events(fixture: &ReplayFixture) -> Result<(), ReplayFixtureError> {
+    struct InteractionLifecycle {
+        actor: SimId,
+        target: SimId,
+        last_tick: Tick,
+        reservation: bool,
+        outcome: bool,
+        cleanup: bool,
+    }
+
+    impl InteractionLifecycle {
+        fn check_pair(&self, actor: SimId, target: SimId) -> Result<(), ReplayFixtureError> {
+            if self.actor != actor || self.target != target {
+                return Err(ReplayFixtureError::InvalidPayload(
+                    "replay interaction events reference different participants".to_owned(),
+                ));
+            }
+            Ok(())
+        }
+
+        fn check_tick(&mut self, tick: Tick) -> Result<(), ReplayFixtureError> {
+            if tick < self.last_tick {
+                return Err(ReplayFixtureError::InvalidPayload(
+                    "replay interaction events are not in tick order".to_owned(),
+                ));
+            }
+            self.last_tick = tick;
+            Ok(())
+        }
+    }
+
+    let mut interactions = BTreeMap::new();
+    for event in &fixture.events {
+        match event {
+            ReplayExternalEvent::InteractionIntent {
+                tick,
+                interaction_id,
+                actor,
+                target,
+                ..
+            } => {
+                if interactions.contains_key(interaction_id) {
+                    return Err(ReplayFixtureError::InvalidPayload(
+                        "duplicate replay interaction intent".to_owned(),
+                    ));
+                }
+                interactions.insert(
+                    *interaction_id,
+                    InteractionLifecycle {
+                        actor: *actor,
+                        target: *target,
+                        last_tick: *tick,
+                        reservation: false,
+                        outcome: false,
+                        cleanup: false,
+                    },
+                );
+            }
+            ReplayExternalEvent::InteractionReservation {
+                tick,
+                interaction_id,
+                actor,
+                target,
+            } => {
+                let lifecycle = interactions.get_mut(interaction_id).ok_or_else(|| {
+                    ReplayFixtureError::InvalidPayload(
+                        "replay interaction reservation has no intent".to_owned(),
+                    )
+                })?;
+                lifecycle.check_pair(*actor, *target)?;
+                lifecycle.check_tick(*tick)?;
+                if lifecycle.reservation || lifecycle.outcome || lifecycle.cleanup {
+                    return Err(ReplayFixtureError::InvalidPayload(
+                        "replay interaction reservation is out of order".to_owned(),
+                    ));
+                }
+                lifecycle.reservation = true;
+            }
+            ReplayExternalEvent::InteractionOutcome {
+                tick,
+                interaction_id,
+                actor,
+                target,
+                ..
+            } => {
+                let lifecycle = interactions.get_mut(interaction_id).ok_or_else(|| {
+                    ReplayFixtureError::InvalidPayload(
+                        "replay interaction outcome has no intent".to_owned(),
+                    )
+                })?;
+                lifecycle.check_pair(*actor, *target)?;
+                lifecycle.check_tick(*tick)?;
+                if lifecycle.outcome || lifecycle.cleanup {
+                    return Err(ReplayFixtureError::InvalidPayload(
+                        "replay interaction outcome is out of order".to_owned(),
+                    ));
+                }
+                lifecycle.outcome = true;
+            }
+            ReplayExternalEvent::InteractionCleanup {
+                tick,
+                interaction_id,
+                actor,
+                target,
+                ..
+            } => {
+                let lifecycle = interactions.get_mut(interaction_id).ok_or_else(|| {
+                    ReplayFixtureError::InvalidPayload(
+                        "replay interaction cleanup has no intent".to_owned(),
+                    )
+                })?;
+                lifecycle.check_pair(*actor, *target)?;
+                lifecycle.check_tick(*tick)?;
+                if lifecycle.cleanup {
+                    return Err(ReplayFixtureError::InvalidPayload(
+                        "duplicate replay interaction cleanup".to_owned(),
+                    ));
+                }
+                lifecycle.cleanup = true;
+            }
+            ReplayExternalEvent::ReservationDecision {
+                winner, preempted, ..
+            } => {
+                let unique = preempted.iter().collect::<BTreeSet<_>>();
+                if unique.len() != preempted.len() || preempted.contains(winner) {
+                    return Err(ReplayFixtureError::InvalidPayload(
+                        "replay reservation decision has inconsistent participants".to_owned(),
+                    ));
+                }
+            }
+            ReplayExternalEvent::NavigationRequest {
+                tick, request_tick, ..
+            } => {
+                if request_tick > tick {
+                    return Err(ReplayFixtureError::InvalidPayload(
+                        "replay navigation request tick is in the future".to_owned(),
+                    ));
+                }
+            }
+            ReplayExternalEvent::StreamingTransition { region_id, .. } => {
+                if let Some(district) = &fixture.district {
+                    if !district.regions.contains_key(region_id) {
+                        return Err(ReplayFixtureError::InvalidPayload(
+                            "replay streaming transition references an unknown district region"
+                                .to_owned(),
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum SaveError {
     InvalidEncoding(String),
     UnsupportedVersion(u64),
@@ -77,8 +243,26 @@ pub enum SaveError {
     MigrationFailed(String),
     PartialRestoreRequiresFullState,
     IntegrityFailure,
+    /// The stored checksum does not match the canonical encoding and the
+    /// payload has no autonomous-policy fields, so it may have been written by
+    /// a pre-policy legacy writer. No authentic legacy fixture proves that
+    /// format, so it is rejected instead of being accepted through a
+    /// self-derived fallback. The value is the schema version that was read.
+    ///
+    /// Supported artifacts are listed by [`SUPPORTED_SAVE_SCHEMA_VERSIONS`]:
+    /// their checksum must match the canonical encoding.
+    LegacyChecksumUnverified(u64),
     InvalidPayload(String),
 }
+
+/// Save schema versions this crate can read.
+///
+/// Version 0 is migrated to the current envelope and version 1 is current.
+/// Both are accepted only when the stored checksum matches the canonical
+/// encoding; artifacts that predate later payload fields are rejected as
+/// [`SaveError::LegacyChecksumUnverified`] because their checksum cannot be
+/// verified without an authentic historical fixture.
+pub const SUPPORTED_SAVE_SCHEMA_VERSIONS: &[u16] = &[0, CURRENT_SCHEMA_VERSION];
 
 pub fn snapshot(
     world: &WorldState,
@@ -109,8 +293,7 @@ pub fn encode(payload: SavePayload) -> Result<Vec<u8>, SaveError> {
 
 pub fn decode(bytes: &[u8]) -> Result<SavePayload, SaveError> {
     let migrated = migrate(bytes)?;
-    let envelope_value: serde_json::Value = serde_json::from_slice(&migrated)
-        .map_err(|error| SaveError::InvalidEncoding(error.to_string()))?;
+    let envelope_value = parse_json_unique(&migrated).map_err(SaveError::InvalidEncoding)?;
     let envelope: SaveEnvelope = serde_json::from_slice(&migrated)
         .map_err(|error| SaveError::InvalidEncoding(error.to_string()))?;
     if envelope.schema_version != CURRENT_SCHEMA_VERSION {
@@ -127,17 +310,26 @@ pub fn decode(bytes: &[u8]) -> Result<SavePayload, SaveError> {
     let payload_value = envelope_value
         .get("payload")
         .ok_or_else(|| SaveError::InvalidEncoding("missing payload".to_owned()))?;
-    let legacy_checksum =
-        checksum_without_autonomous_policy(payload_value).map_err(SaveError::InvalidEncoding)?;
-    if current_checksum != envelope.checksum
-        && (has_autonomous_policy_fields(payload_value) || legacy_checksum != envelope.checksum)
-    {
-        return Err(SaveError::IntegrityFailure);
+    if current_checksum != envelope.checksum {
+        // A payload with autonomous-policy fields cannot predate them, so a
+        // mismatch there is tampering. Without those fields the artifact could
+        // be an older writer whose exact bytes are unknown; guessing its
+        // checksum would hide real corruption.
+        if has_autonomous_policy_fields(payload_value) {
+            return Err(SaveError::IntegrityFailure);
+        }
+        return Err(SaveError::LegacyChecksumUnverified(u64::from(
+            envelope.schema_version,
+        )));
     }
     validate(&envelope.payload)?;
     Ok(envelope.payload)
 }
 
+/// Fully materialized continuation state.
+///
+/// `streaming` preserves the saved residency picture but not runtime lease
+/// ownership: every `lease_count` is normalized to zero by [`restore`].
 #[derive(Debug)]
 pub struct RestoredState {
     pub world: WorldState,
@@ -146,13 +338,44 @@ pub struct RestoredState {
     pub streaming: Option<StreamingState>,
 }
 
+/// Restores a persisted context snapshot through a checked version boundary.
+///
+/// [`SimulationContext::from_snapshot`] is the unchecked constructor: it trusts
+/// the persisted `version` field and always stamps the current
+/// [`SIMULATION_VERSION`] onto the restored context. This boundary verifies the
+/// persisted version first, so a snapshot written by another simulation version
+/// is rejected before any state is materialized. Keep using `from_snapshot`
+/// directly only for snapshots that were already validated in-process.
+pub fn try_from_snapshot(
+    snapshot: SimulationContextSnapshot,
+) -> Result<SimulationContext, SaveError> {
+    if snapshot.version != SIMULATION_VERSION {
+        return Err(SaveError::IncompatibleSimulationVersion);
+    }
+    Ok(SimulationContext::from_snapshot(snapshot))
+}
+
+/// Restores a validated payload into live state.
+///
+/// Streaming residency is persisted, but region leases are runtime-only: a
+/// process boundary cannot restore the owners behind a `lease_count`, so every
+/// restored lease count is reset to zero while `RegionResidency` is preserved.
+/// Restored `Loaded` regions can therefore be evicted or re-leased by their new
+/// owners instead of pinning the saved process's budget forever (TASK-098
+/// I-12). Invalid lease/status combinations are rejected by [`validate`]
+/// before normalization.
 pub fn restore(payload: SavePayload) -> Result<RestoredState, SaveError> {
     validate(&payload)?;
     Ok(RestoredState {
         world: payload.world,
-        context: SimulationContext::from_snapshot(payload.context),
+        context: try_from_snapshot(payload.context)?,
         district: payload.district,
-        streaming: payload.streaming,
+        streaming: payload.streaming.map(|mut streaming| {
+            for lease in streaming.regions.values_mut() {
+                lease.lease_count = 0;
+            }
+            streaming
+        }),
     })
 }
 
@@ -185,36 +408,103 @@ pub fn restore_into_full(
     Ok(())
 }
 
+const SAVE_ENVELOPE_FIELDS: [&str; 4] = [
+    "schema_version",
+    "simulation_version",
+    "checksum",
+    "payload",
+];
+const SAVE_PAYLOAD_V0_FIELDS: [&str; 2] = ["world", "context"];
+const SAVE_PAYLOAD_V1_FIELDS: [&str; 4] = ["world", "context", "district", "streaming"];
+
+/// Applies the version-scoped unknown-field policy at the save envelope boundary.
+///
+/// Envelope and payload keys are closed for the detected schema version so a
+/// typo or a field from another version is diagnosed instead of silently
+/// dropped. Fields nested inside `world`, `context`, `district` and `streaming`
+/// stay open: legacy payloads rely on `#[serde(default)]` for fields that were
+/// added later, and closing nested structs would break forward compatibility
+/// for every simulation-owned type. Unknown nested fields are therefore
+/// tolerated and, as before, dropped when the payload is re-serialized.
+/// Duplicate keys are rejected before this check by `parse_json_unique`.
+fn validate_save_envelope_shape(
+    value: &serde_json::Value,
+    schema_version: u64,
+) -> Result<(), SaveError> {
+    let envelope = value.as_object().ok_or_else(|| {
+        SaveError::InvalidEncoding("save envelope must be a JSON object".to_owned())
+    })?;
+    if let Some(field) = envelope
+        .keys()
+        .find(|field| !SAVE_ENVELOPE_FIELDS.contains(&field.as_str()))
+    {
+        return Err(SaveError::InvalidEncoding(format!(
+            "unknown save envelope field `{field}` for schema version {schema_version}"
+        )));
+    }
+    let payload = envelope
+        .get("payload")
+        .ok_or_else(|| SaveError::InvalidEncoding("save envelope has no payload".to_owned()))?;
+    let payload = payload.as_object().ok_or_else(|| {
+        SaveError::InvalidEncoding("save payload must be a JSON object".to_owned())
+    })?;
+    let allowed: &[&str] = if schema_version == 0 {
+        &SAVE_PAYLOAD_V0_FIELDS
+    } else {
+        &SAVE_PAYLOAD_V1_FIELDS
+    };
+    if let Some(field) = payload
+        .keys()
+        .find(|field| !allowed.contains(&field.as_str()))
+    {
+        return Err(SaveError::InvalidEncoding(format!(
+            "unknown save payload field `{field}` for schema version {schema_version}"
+        )));
+    }
+    Ok(())
+}
+
+/// Migrates a save artifact to the current schema and validates the result.
+///
+/// Error typing is shared by the v0 and v1 paths: undecodable bytes and
+/// envelope shape violations are [`SaveError::InvalidEncoding`], an
+/// unsupported schema is [`SaveError::UnsupportedVersion`], a foreign
+/// simulation version is [`SaveError::IncompatibleSimulationVersion`], a
+/// checksum mismatch is [`SaveError::IntegrityFailure`] when the payload
+/// carries later policy fields and [`SaveError::LegacyChecksumUnverified`]
+/// when it may predate them, and a payload that fails domain validation is
+/// [`SaveError::InvalidPayload`]. A successful return therefore always
+/// describes a payload that `validate` accepts.
 pub fn migrate(bytes: &[u8]) -> Result<Vec<u8>, SaveError> {
-    let value: serde_json::Value = serde_json::from_slice(bytes)
-        .map_err(|error| SaveError::InvalidEncoding(error.to_string()))?;
+    let value = parse_json_unique(bytes).map_err(SaveError::InvalidEncoding)?;
     let version = value
         .get("schema_version")
         .and_then(serde_json::Value::as_u64)
         .ok_or_else(|| SaveError::MigrationFailed("missing schema_version".to_owned()))?;
     match version {
         0 => {
-            let legacy_payload_value = value
-                .get("payload")
-                .cloned()
-                .ok_or_else(|| SaveError::MigrationFailed("missing payload".to_owned()))?;
+            validate_save_envelope_shape(&value, 0)?;
+            let legacy_payload_value = value.get("payload").cloned().ok_or_else(|| {
+                SaveError::InvalidEncoding("save envelope has no payload".to_owned())
+            })?;
             let legacy: SaveEnvelopeV0 = serde_json::from_value(value)
-                .map_err(|error| SaveError::MigrationFailed(error.to_string()))?;
-            if legacy.schema_version != 0 || legacy.simulation_version != SIMULATION_VERSION {
-                return Err(SaveError::MigrationFailed(
-                    "invalid v0 envelope metadata".to_owned(),
-                ));
+                .map_err(|error| SaveError::InvalidEncoding(error.to_string()))?;
+            if legacy.schema_version != 0 {
+                return Err(SaveError::UnsupportedVersion(u64::from(
+                    legacy.schema_version,
+                )));
+            }
+            if legacy.simulation_version != SIMULATION_VERSION {
+                return Err(SaveError::IncompatibleSimulationVersion);
             }
             let current_payload_bytes = serde_json::to_vec(&legacy.payload)
-                .map_err(|error| SaveError::MigrationFailed(error.to_string()))?;
+                .map_err(|error| SaveError::InvalidEncoding(error.to_string()))?;
             let current_checksum = checksum(&current_payload_bytes);
-            let legacy_checksum = checksum_without_autonomous_policy(&legacy_payload_value)
-                .map_err(SaveError::MigrationFailed)?;
-            if current_checksum != legacy.checksum
-                && (has_autonomous_policy_fields(&legacy_payload_value)
-                    || legacy_checksum != legacy.checksum)
-            {
-                return Err(SaveError::IntegrityFailure);
+            if current_checksum != legacy.checksum {
+                if has_autonomous_policy_fields(&legacy_payload_value) {
+                    return Err(SaveError::IntegrityFailure);
+                }
+                return Err(SaveError::LegacyChecksumUnverified(0));
             }
             let payload = SavePayload {
                 world: legacy.payload.world,
@@ -222,34 +512,34 @@ pub fn migrate(bytes: &[u8]) -> Result<Vec<u8>, SaveError> {
                 district: None,
                 streaming: None,
             };
+            validate(&payload)?;
             let payload_bytes = serde_json::to_vec(&payload)
-                .map_err(|error| SaveError::MigrationFailed(error.to_string()))?;
+                .map_err(|error| SaveError::InvalidEncoding(error.to_string()))?;
             serde_json::to_vec(&SaveEnvelope {
                 schema_version: CURRENT_SCHEMA_VERSION,
                 simulation_version: SIMULATION_VERSION.to_owned(),
                 checksum: checksum(&payload_bytes),
                 payload,
             })
-            .map_err(|error| SaveError::MigrationFailed(error.to_string()))
+            .map_err(|error| SaveError::InvalidEncoding(error.to_string()))
         }
-        version if version == u64::from(CURRENT_SCHEMA_VERSION) => Ok(bytes.to_vec()),
+        version if version == u64::from(CURRENT_SCHEMA_VERSION) => {
+            validate_save_envelope_shape(&value, version)?;
+            let envelope: SaveEnvelope = serde_json::from_value(value)
+                .map_err(|error| SaveError::InvalidEncoding(error.to_string()))?;
+            if envelope.schema_version != CURRENT_SCHEMA_VERSION {
+                return Err(SaveError::UnsupportedVersion(u64::from(
+                    envelope.schema_version,
+                )));
+            }
+            if envelope.simulation_version != SIMULATION_VERSION {
+                return Err(SaveError::IncompatibleSimulationVersion);
+            }
+            validate(&envelope.payload)?;
+            Ok(bytes.to_vec())
+        }
         other => Err(SaveError::UnsupportedVersion(other)),
     }
-}
-
-fn checksum_without_autonomous_policy(value: &serde_json::Value) -> Result<u64, String> {
-    let mut payload = value.clone();
-    if let Some(context) = payload
-        .get_mut("context")
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        context.remove("autonomous_policy");
-        context.remove("autonomous_policy_requests");
-        context.remove("autonomous_mortality");
-    }
-    serde_json::to_vec(&payload)
-        .map(|bytes| checksum(&bytes))
-        .map_err(|error| error.to_string())
 }
 
 fn has_autonomous_policy_fields(value: &serde_json::Value) -> bool {
@@ -351,38 +641,31 @@ pub fn validate(payload: &SavePayload) -> Result<(), SaveError> {
             "context version is incompatible".to_owned(),
         ));
     }
+    // Validated above; build one context instead of cloning the snapshot for
+    // every domain validator.
+    let context = SimulationContext::from_snapshot(payload.context.clone());
+    if let Some(district) = &payload.district {
+        replatform_world::validate_district_layout(district).map_err(|error| {
+            SaveError::InvalidPayload(format!("invalid district topology: {error:?}"))
+        })?;
+    }
     let known_lots = payload
         .district
         .as_ref()
         .map(|district| district.lots.keys().copied().collect::<BTreeSet<_>>());
-    validate_work_state(
-        &payload.world,
-        &SimulationContext::from_snapshot(payload.context.clone()),
-    )
-    .map_err(|error| SaveError::InvalidPayload(error.to_owned()))?;
-    validate_economy_state(
-        &payload.world,
-        &SimulationContext::from_snapshot(payload.context.clone()),
-    )
-    .map_err(|error| SaveError::InvalidPayload(error.to_owned()))?;
-    validate_lifecycle_state(
-        &payload.world,
-        &SimulationContext::from_snapshot(payload.context.clone()),
-    )
-    .map_err(|error| SaveError::InvalidPayload(error.to_owned()))?;
-    validate_genealogy_state(
-        &payload.world,
-        &SimulationContext::from_snapshot(payload.context.clone()),
-    )
-    .map_err(|error| SaveError::InvalidPayload(error.to_owned()))?;
-    replatform_simulation::validate_estate_decisions(
-        &payload.world,
-        &SimulationContext::from_snapshot(payload.context.clone()),
-    )
-    .map_err(|error| SaveError::InvalidPayload(error.to_owned()))?;
+    validate_work_state(&payload.world, &context)
+        .map_err(|error| SaveError::InvalidPayload(error.to_owned()))?;
+    validate_economy_state(&payload.world, &context)
+        .map_err(|error| SaveError::InvalidPayload(error.to_owned()))?;
+    validate_lifecycle_state(&payload.world, &context)
+        .map_err(|error| SaveError::InvalidPayload(error.to_owned()))?;
+    validate_genealogy_state(&payload.world, &context)
+        .map_err(|error| SaveError::InvalidPayload(error.to_owned()))?;
+    replatform_simulation::validate_estate_decisions(&payload.world, &context)
+        .map_err(|error| SaveError::InvalidPayload(error.to_owned()))?;
     replatform_simulation::validate_population_with_known_lots(
         &payload.world,
-        &SimulationContext::from_snapshot(payload.context.clone()),
+        &context,
         known_lots.as_ref(),
     )
     .map_err(|error| SaveError::InvalidPayload(format!("invalid population state: {error:?}")))?;
@@ -416,6 +699,11 @@ pub fn validate(payload: &SavePayload) -> Result<(), SaveError> {
                 "social need state is outside its valid range".to_owned(),
             ));
         }
+        if sim.actions.len() > MAX_SAVED_ACTIONS {
+            return Err(SaveError::InvalidPayload(format!(
+                "action queue exceeds {MAX_SAVED_ACTIONS} entries"
+            )));
+        }
         let mut action_ids = BTreeSet::new();
         for action in &sim.actions {
             if !action_ids.insert(action.id) {
@@ -431,6 +719,18 @@ pub fn validate(payload: &SavePayload) -> Result<(), SaveError> {
             {
                 return Err(SaveError::InvalidPayload(
                     "active action has no remaining ticks".to_owned(),
+                ));
+            }
+            if action.effect_applied
+                && action.status != replatform_simulation::ActionStatus::Completed
+            {
+                return Err(SaveError::InvalidPayload(
+                    "action effect is applied but the action is not completed".to_owned(),
+                ));
+            }
+            if action.id.0 >= sim.next_action_id {
+                return Err(SaveError::InvalidPayload(
+                    "action ID is not below the Sim next action ID".to_owned(),
                 ));
             }
             if action.kind == ActionKind::UseObject {
@@ -508,11 +808,8 @@ pub fn validate(payload: &SavePayload) -> Result<(), SaveError> {
             ));
         }
     }
-    validate_social_state(
-        &payload.world,
-        &SimulationContext::from_snapshot(payload.context.clone()),
-    )
-    .map_err(|error| SaveError::InvalidPayload(error.to_owned()))?;
+    validate_social_state(&payload.world, &context)
+        .map_err(|error| SaveError::InvalidPayload(error.to_owned()))?;
     if payload.context.traits.values().any(|traits| {
         [
             traits.empathy,
@@ -540,7 +837,12 @@ pub fn validate(payload: &SavePayload) -> Result<(), SaveError> {
     for sim_ids_at_tick in payload.context.background_events.values() {
         validate_sim_map(&sim_ids, sim_ids_at_tick.iter(), "background event")?;
     }
-    if let (Some(district), Some(streaming)) = (&payload.district, &payload.streaming) {
+    if let Some(streaming) = &payload.streaming {
+        // Streaming is runtime state over a loaded topology: restoring it
+        // without a district would create region leases without an owner.
+        let district = payload.district.as_ref().ok_or_else(|| {
+            SaveError::InvalidPayload("streaming state requires a district layout".to_owned())
+        })?;
         if streaming
             .regions
             .keys()

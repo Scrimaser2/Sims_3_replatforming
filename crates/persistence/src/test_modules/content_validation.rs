@@ -217,6 +217,16 @@ fn validation_rejects_invalid_action_queue_and_motive_state() {
         Err(SaveError::InvalidPayload(message))
             if message.contains("motive state is outside its valid range")
     ));
+
+    // Both f32-carrying motive fields are validated, which is the invariant
+    // that makes the manual `Eq` impls on population types sound (M-S-08).
+    let mut payload = snapshot(&world, &context, None, None);
+    payload.world.sims[0].social_need.value = f32::NAN;
+    assert!(matches!(
+        encode(payload),
+        Err(SaveError::InvalidPayload(message))
+            if message.contains("social need state is outside its valid range")
+    ));
 }
 
 #[test]

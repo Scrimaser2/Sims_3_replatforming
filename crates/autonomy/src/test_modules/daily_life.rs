@@ -243,3 +243,178 @@ fn missing_food_object_has_a_typed_candidate_and_decision_reason() {
         .rejection_reasons
         .contains(&"no_food_object"));
 }
+
+#[test]
+fn legacy_daily_decision_recovers_interrupted_front_action() {
+    // I-18: the non-diagnostic entrypoint used by the daily step must not
+    // bypass Interrupted recovery behind no new plans or another decision.
+    let mut world = world_at(0, 0.1, WorldObjectKind::Fridge);
+    let mut action = Action::new(ActionId(7), ActionKind::Eat, 2);
+    action.status = ActionStatus::Interrupted;
+    world.sims[0].actions.push_back(action);
+    let context = SimulationContext::new(SimulationSeed(42));
+
+    assert!(matches!(
+        Planner.choose_daily_decision(&world, SimId(1), &context),
+        Some(DailyDecision::RecoverInterrupted { .. })
+    ));
+}
+
+#[test]
+fn legacy_daily_decision_bounds_full_and_overflowing_action_queues() {
+    let context = SimulationContext::new(SimulationSeed(42));
+
+    let mut full = world_at(0, 0.1, WorldObjectKind::Fridge);
+    full.sims[0].actions = (1..=MAX_ACTION_QUEUE_LENGTH)
+        .map(|id| {
+            let mut action = Action::new(ActionId(id as u64), ActionKind::Eat, 1);
+            action.status = ActionStatus::Failed;
+            action
+        })
+        .collect();
+    assert!(matches!(
+        Planner.choose_daily_decision(&full, SimId(1), &context),
+        Some(DailyDecision::Idle { .. })
+    ));
+    let explained = Planner
+        .choose_daily_decision_with_diagnostic(&full, SimId(1), &context)
+        .unwrap();
+    assert_eq!(explained.diagnostic.reason, DecisionReason::ActionQueueFull);
+
+    // Negative control for the plan-admission bound: one queued action plus a
+    // fresh three-step hunger plan would exceed the cap, so no Action plan is
+    // admitted on either entrypoint.
+    let mut partial = world_at(0, 0.1, WorldObjectKind::Fridge);
+    let mut existing = Action::new(ActionId(7), ActionKind::Eat, 2);
+    existing.status = ActionStatus::Failed;
+    partial.sims[0].actions.push_back(existing);
+    assert!(matches!(
+        Planner.choose_daily_decision(&partial, SimId(1), &context),
+        Some(DailyDecision::Idle { .. })
+    ));
+}
+
+fn emotion(
+    kind: replatform_simulation::EmotionKind,
+    intensity: i16,
+) -> replatform_simulation::EmotionState {
+    replatform_simulation::EmotionState {
+        kind,
+        intensity,
+        updated_at: Tick(0),
+        expires_at: None,
+    }
+}
+
+#[test]
+fn diagnostic_emotion_pressure_matches_hunger_decision_input() {
+    use replatform_simulation::EmotionKind;
+
+    let mut world = world_at(0, 0.45, WorldObjectKind::Fridge);
+    let mut context = SimulationContext::new(SimulationSeed(42));
+    // Per-kind maxima: anger 50, fear 20, joy 40 -> pressure 70 - 40 = 30,
+    // so the hunger threshold is 0.43 and hunger 0.45 earns no food plan.
+    context.emotions.insert(
+        SimId(1),
+        vec![
+            emotion(EmotionKind::Anger, 30),
+            emotion(EmotionKind::Anger, 50),
+            emotion(EmotionKind::Fear, 20),
+            emotion(EmotionKind::Joy, 10),
+            emotion(EmotionKind::Joy, 40),
+            emotion(EmotionKind::Sadness, 90),
+        ],
+    );
+    let pressured = Planner
+        .choose_daily_decision_with_diagnostic(&world, SimId(1), &context)
+        .unwrap();
+    assert_eq!(pressured.diagnostic.emotion_pressure, 30);
+    assert_ne!(
+        pressured.diagnostic.reason,
+        DecisionReason::HungerNeed,
+        "diagnostic pressure must be the value feeding the hunger threshold"
+    );
+
+    // Negative control: without Joy the same maxima give pressure 70, the
+    // threshold rises to 0.47, and the same hunger value earns the plan.
+    world.sims[0].hunger = Motive::new(0.45, 0.0, world.time);
+    context.emotions.insert(
+        SimId(1),
+        vec![
+            emotion(EmotionKind::Anger, 30),
+            emotion(EmotionKind::Anger, 50),
+            emotion(EmotionKind::Fear, 20),
+        ],
+    );
+    let control = Planner
+        .choose_daily_decision_with_diagnostic(&world, SimId(1), &context)
+        .unwrap();
+    assert_eq!(control.diagnostic.emotion_pressure, 70);
+    assert_eq!(control.diagnostic.reason, DecisionReason::HungerNeed);
+}
+
+#[test]
+fn stale_plans_are_rejected_typed_without_mutation() {
+    let context = SimulationContext::new(SimulationSeed(42));
+
+    // Positive control: a freshly planned hunger plan revalidates.
+    let hunger_world = world_at(0, 0.1, WorldObjectKind::Fridge);
+    let hunger_plan = Planner
+        .choose_plan(&hunger_world, SimId(1), &context)
+        .expect("hunger plan");
+    assert_eq!(
+        revalidate_action_plan(&hunger_world, SimId(1), &hunger_plan),
+        Ok(())
+    );
+
+    // Fridge removed between planning and execution.
+    let mut stale = hunger_world.clone();
+    stale.objects.clear();
+    let before = stale.clone();
+    assert_eq!(
+        revalidate_action_plan(&stale, SimId(1), &hunger_plan),
+        Err(PlanRevalidationFailure::MissingFoodObject)
+    );
+    assert_eq!(stale, before);
+
+    // Participant removed between planning and execution.
+    let mut orphaned = hunger_world;
+    orphaned.sims.retain(|sim| sim.id != SimId(1));
+    assert_eq!(
+        revalidate_action_plan(&orphaned, SimId(1), &hunger_plan),
+        Err(PlanRevalidationFailure::MissingSim)
+    );
+
+    // Rest plan: bed object removed, then bed kind changed under the plan.
+    let mut rest_world = world_at(0, 0.9, WorldObjectKind::Fridge);
+    rest_world.objects.push(WorldObject {
+        id: ObjectId(2),
+        kind: WorldObjectKind::Bed,
+    });
+    let rest_plan = Planner
+        .choose_plan(&rest_world, SimId(1), &context)
+        .expect("rest plan");
+    assert_eq!(
+        revalidate_action_plan(&rest_world, SimId(1), &rest_plan),
+        Ok(())
+    );
+
+    let mut bed_gone = rest_world.clone();
+    bed_gone.objects.retain(|object| object.id != ObjectId(2));
+    assert_eq!(
+        revalidate_action_plan(&bed_gone, SimId(1), &rest_plan),
+        Err(PlanRevalidationFailure::MissingTargetObject)
+    );
+
+    let mut bed_changed = rest_world;
+    bed_changed
+        .objects
+        .iter_mut()
+        .find(|object| object.id == ObjectId(2))
+        .expect("bed fixture")
+        .kind = WorldObjectKind::Fridge;
+    assert_eq!(
+        revalidate_action_plan(&bed_changed, SimId(1), &rest_plan),
+        Err(PlanRevalidationFailure::MissingBedObject)
+    );
+}

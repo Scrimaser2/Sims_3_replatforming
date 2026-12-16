@@ -8,6 +8,8 @@ pub const SOCIAL_HOSTILE_NEGATIVE_THRESHOLD: i16 = -60;
 pub const SOCIAL_NEED_INTENT_THRESHOLD: f32 = 0.6;
 pub const SOCIAL_DECAY_DEFAULT_INTERVAL_TICKS: u64 = TICKS_PER_SECOND * 60 * 10;
 pub const SOCIAL_DECAY_DEFAULT_STEP: i16 = 1;
+/// Per-Sim bound enforced by `add_emotion` (oldest entry evicted).
+pub const EMOTION_CAPACITY_PER_SIM: usize = 4;
 
 pub fn sync_social_need(sim: &mut Sim, time: GameTime) {
     sim.social_need.sync_to(time);
@@ -179,7 +181,45 @@ pub fn validate_social_state(
         &context.social_decay_last,
         &context.applied_interactions,
         &context.applied_interaction_order,
-    )
+    )?;
+    validate_emotions(world.time.tick, &active_ids, &context.emotions)
+}
+
+/// Validates emotion state against the invariants `add_emotion` maintains:
+/// active Sim, non-empty list within per-Sim capacity, unique kinds,
+/// intensity within the clamped range, and a coherent expiry window
+/// (`updated_at <= now < expires_at` when an expiry is set; `None` is a
+/// persistent emotion, as `expire_social_state` retains it).
+pub fn validate_emotions(
+    tick: Tick,
+    active_ids: &BTreeSet<SimId>,
+    emotions: &BTreeMap<SimId, Vec<EmotionState>>,
+) -> Result<(), &'static str> {
+    for (sim_id, sim_emotions) in emotions {
+        if !active_ids.contains(sim_id)
+            || sim_emotions.is_empty()
+            || sim_emotions.len() > EMOTION_CAPACITY_PER_SIM
+        {
+            return Err("invalid social emotion state");
+        }
+        let mut seen_kinds: Vec<EmotionKind> = Vec::new();
+        for emotion in sim_emotions {
+            if !(-100..=100).contains(&emotion.intensity)
+                || seen_kinds.contains(&emotion.kind)
+                || emotion.updated_at > tick
+                // Expired-but-coherent entries are inert (removed by the next
+                // expire_social_state maintenance); incoherent expiry
+                // (expires_at <= updated_at) is still rejected.
+                || emotion
+                    .expires_at
+                    .is_some_and(|expires| expires <= emotion.updated_at)
+            {
+                return Err("invalid social emotion state");
+            }
+            seen_kinds.push(emotion.kind);
+        }
+    }
+    Ok(())
 }
 
 /// Validates compacted social state, whose transient applied-interaction
@@ -269,13 +309,13 @@ pub fn apply_social_interaction(
             return Err(SocialInteractionFailure::UnavailableParticipant);
         }
     }
-    expire_social_state(context, request.context.tick);
     if context
         .applied_interactions
         .contains(&request.interaction_id)
     {
         return Err(SocialInteractionFailure::DuplicateInteraction);
     }
+    expire_social_state(context, request.context.tick);
 
     let actor_traits = context
         .traits
@@ -322,7 +362,11 @@ pub fn apply_social_interaction(
             .map(|(candidate_key, _)| *candidate_key);
         if let Some(eviction_key) = eviction_key {
             context.relationships.remove(&eviction_key);
+            context.social_decay_last.remove(&eviction_key);
         }
+        context
+            .social_decay_last
+            .retain(|decay_key, _| context.relationships.contains_key(decay_key));
     }
     let relationship = context.relationships.entry(key).or_default();
     relationship.affinity = clamp_social(relationship.affinity + affinity_delta);
@@ -494,7 +538,7 @@ pub(crate) fn add_emotion(
         emotion.updated_at = tick;
         emotion.expires_at = Some(Tick(tick.0.saturating_add(20)));
     } else {
-        if emotions.len() >= 4 {
+        if emotions.len() >= EMOTION_CAPACITY_PER_SIM {
             emotions.remove(0);
         }
         emotions.push(EmotionState {

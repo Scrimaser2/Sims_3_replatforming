@@ -232,5 +232,360 @@ fn estate_distinguishes_pending_and_settled_work() {
         EconomicTransactionId(1),
     );
     let settled = plan_estate(&world, &context, SimId(1)).unwrap();
-    assert_eq!(settled.disposition, EstateDisposition::SettledWork);
+    // Settled terminal work is reclaimable at death, so the household
+    // disposition (with its beneficiary) governs instead of SettledWork.
+    assert_eq!(
+        settled.disposition,
+        EstateDisposition::RetainHouseholdAssets
+    );
+    assert_eq!(settled.beneficiary, Some(SimId(2)));
+}
+
+fn completed_schedule(context: &mut SimulationContext, completion_tick: Tick) {
+    let schedule = WorkSchedule {
+        id: ScheduleId(1),
+        sim_id: SimId(1),
+        career_id: CareerId(1),
+        work_unit_id: WorkUnitId(1),
+        start_tick: Tick(0),
+        completion_tick,
+        status: WorkStatus::Completed,
+    };
+    context.work_schedules.insert(schedule.id, schedule);
+    let key = WorkTransitionKey {
+        schedule_id: ScheduleId(1),
+        transition: WorkTransition::WorkCompleted,
+    };
+    context.applied_work_transitions.insert(key);
+    context.work_effects.insert(
+        key,
+        WorkEffect::Completed {
+            schedule_id: ScheduleId(1),
+            at: completion_tick,
+        },
+    );
+}
+
+#[test]
+fn beneficiary_second_death_keeps_estate_decisions_valid() {
+    let (mut world, mut context) = two_member_household();
+    // Keep the fixture's Adult stages coherent with the lifecycle policy.
+    context.lifecycle.policy.newborn_ticks = 0;
+    context.household_homes.insert(HouseholdId(1), LotId(7));
+    let mut trace = SimulationTrace::default();
+    let first = plan_estate(&world, &context, SimId(1)).unwrap();
+    assert_eq!(
+        apply_estate(
+            &mut world,
+            &mut context,
+            first,
+            DeathCause::Scenario,
+            Tick(0),
+            &mut trace,
+        )
+        .unwrap(),
+        EstateApplyResult::Applied
+    );
+    assert!(validate_estate_decisions(&world, &context).is_ok());
+    assert!(validate_lifecycle_state(&world, &context).is_ok());
+
+    let second = plan_estate(&world, &context, SimId(2)).unwrap();
+    assert_eq!(second.disposition, EstateDisposition::RetainEmptyHousehold);
+    assert_eq!(
+        apply_estate(
+            &mut world,
+            &mut context,
+            second,
+            DeathCause::Scenario,
+            Tick(0),
+            &mut trace,
+        )
+        .unwrap(),
+        EstateApplyResult::Applied
+    );
+
+    // The first decision is historical: its beneficiary is now dead, which
+    // is recorded by a terminal lifecycle record and must not invalidate it.
+    assert_eq!(context.estate_decisions.get(&SimId(1)), Some(&first));
+    assert_eq!(context.estate_decisions.get(&SimId(2)), Some(&second));
+    assert!(validate_estate_decisions(&world, &context).is_ok());
+    assert!(validate_lifecycle_state(&world, &context).is_ok());
+}
+
+#[test]
+fn beneficiary_household_split_and_join_keeps_estate_decision_valid() {
+    let (mut world, mut context) = two_member_household();
+    context.lifecycle.policy.newborn_ticks = 0;
+    context.population.policy.topology_epoch = Some(7);
+    world.sims.push(Sim {
+        id: SimId(3),
+        household: HouseholdId(1),
+        hunger: Motive::default(),
+        social_need: Motive::default(),
+        actions: VecDeque::new(),
+        next_action_id: 1,
+    });
+    context.lifecycle.records.insert(
+        SimId(3),
+        SimLifecycle {
+            birth_tick: Tick(0),
+            stage: LifeStage::Adult,
+            death_tick: None,
+            death_cause: None,
+        },
+    );
+    open_account(&world, &mut context, HouseholdId(1), Money(25)).unwrap();
+    context.household_homes.insert(HouseholdId(1), LotId(7));
+    let mut trace = SimulationTrace::default();
+    let decision = plan_estate(&world, &context, SimId(1)).unwrap();
+    assert_eq!(decision.beneficiary, Some(SimId(2)));
+    apply_estate(
+        &mut world,
+        &mut context,
+        decision,
+        DeathCause::Scenario,
+        Tick(0),
+        &mut trace,
+    )
+    .unwrap();
+
+    split_household(
+        &mut world,
+        &mut context,
+        &HouseholdSplitRequest {
+            source_household: HouseholdId(1),
+            member_ids: vec![SimId(2)],
+            destination_household: HouseholdId(2),
+            destination_home: LotId(8),
+            topology_epoch: 7,
+        },
+        Some(&BTreeSet::from([LotId(8)])),
+    )
+    .unwrap();
+    assert_eq!(
+        world
+            .sims
+            .iter()
+            .find(|sim| sim.id == SimId(2))
+            .unwrap()
+            .household,
+        HouseholdId(2)
+    );
+    assert_eq!(context.estate_decisions.get(&SimId(1)), Some(&decision));
+    assert!(validate_estate_decisions(&world, &context).is_ok());
+    assert!(validate_lifecycle_state(&world, &context).is_ok());
+
+    world.households.push(Household { id: HouseholdId(3) });
+    context.household_homes.insert(HouseholdId(3), LotId(9));
+    join_household(
+        &mut world,
+        &mut context,
+        &HouseholdJoinRequest {
+            source_household: HouseholdId(2),
+            destination_household: HouseholdId(3),
+            member_id: SimId(2),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        world
+            .sims
+            .iter()
+            .find(|sim| sim.id == SimId(2))
+            .unwrap()
+            .household,
+        HouseholdId(3)
+    );
+    assert_eq!(context.estate_decisions.get(&SimId(1)), Some(&decision));
+    assert!(validate_estate_decisions(&world, &context).is_ok());
+    assert!(validate_lifecycle_state(&world, &context).is_ok());
+}
+
+#[test]
+fn pending_income_must_settle_before_death_then_estate_applies() {
+    let (mut world, mut context) = two_member_household();
+    context.lifecycle.policy.newborn_ticks = 0;
+    open_account(&world, &mut context, HouseholdId(1), Money(10)).unwrap();
+    completed_schedule(&mut context, Tick(0));
+    let mut trace = SimulationTrace::default();
+
+    let pending = plan_estate(&world, &context, SimId(1)).unwrap();
+    assert_eq!(pending.disposition, EstateDisposition::PendingIncome);
+    assert_eq!(
+        apply_estate(
+            &mut world,
+            &mut context,
+            pending,
+            DeathCause::Scenario,
+            Tick(0),
+            &mut trace,
+        ),
+        Err(EstateApplyError::Rejected(EstateDisposition::PendingIncome))
+    );
+    assert!(world.sims.iter().any(|sim| sim.id == SimId(1)));
+    assert!(context.estate_decisions.is_empty());
+
+    assert_eq!(
+        apply_work_income(
+            &world,
+            &mut context,
+            ScheduleId(1),
+            EconomicTransactionId(1),
+            Money(7),
+        )
+        .unwrap(),
+        EconomicApplyResult::Applied { balance: Money(17) }
+    );
+    let settled = plan_estate(&world, &context, SimId(1)).unwrap();
+    assert_eq!(
+        settled.disposition,
+        EstateDisposition::RetainHouseholdAssets
+    );
+    assert_eq!(
+        apply_estate(
+            &mut world,
+            &mut context,
+            settled,
+            DeathCause::Scenario,
+            Tick(0),
+            &mut trace,
+        )
+        .unwrap(),
+        EstateApplyResult::Applied
+    );
+    assert!(!world.sims.iter().any(|sim| sim.id == SimId(1)));
+    assert_eq!(account_balance(&context, HouseholdId(1)), Money(17));
+    assert_eq!(
+        context.work_schedules[&ScheduleId(1)].status,
+        WorkStatus::Completed
+    );
+    assert!(validate_estate_decisions(&world, &context).is_ok());
+    assert!(validate_lifecycle_state(&world, &context).is_ok());
+    assert!(validate_economy_state(&world, &context).is_ok());
+}
+
+#[test]
+fn employed_elder_dies_after_completed_settled_schedule() {
+    let (mut world, mut context) = two_member_household();
+    world.time = GameTime::new(Tick(5));
+    context.lifecycle.policy = LifeStagePolicy {
+        newborn_ticks: 0,
+        elder_ticks: 5,
+    };
+    for sim_id in [SimId(1), SimId(2)] {
+        context.lifecycle.records.get_mut(&sim_id).unwrap().stage = LifeStage::Elder;
+    }
+    open_account(&world, &mut context, HouseholdId(1), Money(10)).unwrap();
+    completed_schedule(&mut context, Tick(4));
+    assert_eq!(
+        apply_work_income(
+            &world,
+            &mut context,
+            ScheduleId(1),
+            EconomicTransactionId(1),
+            Money(7),
+        )
+        .unwrap(),
+        EconomicApplyResult::Applied { balance: Money(17) }
+    );
+
+    let decision = plan_estate(&world, &context, SimId(1)).unwrap();
+    assert_eq!(
+        decision.disposition,
+        EstateDisposition::RetainHouseholdAssets
+    );
+    assert_eq!(decision.beneficiary, Some(SimId(2)));
+    let mut trace = SimulationTrace::default();
+    assert_eq!(
+        apply_estate(
+            &mut world,
+            &mut context,
+            decision,
+            DeathCause::Scenario,
+            Tick(5),
+            &mut trace,
+        )
+        .unwrap(),
+        EstateApplyResult::Applied
+    );
+    assert!(!world.sims.iter().any(|sim| sim.id == SimId(1)));
+    assert_eq!(account_balance(&context, HouseholdId(1)), Money(17));
+    assert_eq!(context.estate_decisions.get(&SimId(1)), Some(&decision));
+    assert!(validate_estate_decisions(&world, &context).is_ok());
+    assert!(validate_lifecycle_state(&world, &context).is_ok());
+    assert!(validate_economy_state(&world, &context).is_ok());
+}
+
+#[test]
+fn terminal_missed_and_interrupted_schedules_do_not_block_estate() {
+    let (mut world, mut context) = two_member_household();
+    context.lifecycle.policy.newborn_ticks = 0;
+    for (id, status, transition) in [
+        (
+            ScheduleId(1),
+            WorkStatus::Missed,
+            WorkTransition::WorkMissed,
+        ),
+        (
+            ScheduleId(2),
+            WorkStatus::Interrupted,
+            WorkTransition::WorkInterrupted,
+        ),
+    ] {
+        context.work_schedules.insert(
+            id,
+            WorkSchedule {
+                id,
+                sim_id: SimId(1),
+                career_id: CareerId(1),
+                work_unit_id: WorkUnitId(1),
+                start_tick: Tick(0),
+                completion_tick: Tick(0),
+                status,
+            },
+        );
+        let key = WorkTransitionKey {
+            schedule_id: id,
+            transition,
+        };
+        context.applied_work_transitions.insert(key);
+        context.work_effects.insert(
+            key,
+            match transition {
+                WorkTransition::WorkMissed => WorkEffect::Missed {
+                    schedule_id: id,
+                    at: Tick(0),
+                },
+                WorkTransition::WorkInterrupted => WorkEffect::Interrupted {
+                    schedule_id: id,
+                    at: Tick(0),
+                },
+                _ => unreachable!("fixture only uses terminal transitions"),
+            },
+        );
+    }
+
+    let decision = plan_estate(&world, &context, SimId(1)).unwrap();
+    assert_eq!(
+        decision.disposition,
+        EstateDisposition::RetainHouseholdAssets
+    );
+    let mut trace = SimulationTrace::default();
+    assert_eq!(
+        apply_estate(
+            &mut world,
+            &mut context,
+            decision,
+            DeathCause::Scenario,
+            Tick(0),
+            &mut trace,
+        )
+        .unwrap(),
+        EstateApplyResult::Applied
+    );
+    assert!(!world.sims.iter().any(|sim| sim.id == SimId(1)));
+    assert_eq!(context.work_schedules.len(), 2);
+    assert!(validate_estate_decisions(&world, &context).is_ok());
+    assert!(validate_lifecycle_state(&world, &context).is_ok());
+    assert!(validate_economy_state(&world, &context).is_ok());
 }

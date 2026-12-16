@@ -1,746 +1,47 @@
+#![forbid(unsafe_code)]
+
+#[path = "headless/cli.rs"]
+mod cli;
+#[path = "headless/default_scenario.rs"]
+mod default_scenario;
+
+use default_scenario::{digest_fixture, run_headless_scenario};
+
+use cli::{read_concurrency_worker_config, validate_arguments, USAGE};
+
 use replatform_app::{
-    advance_daily_step_with_scheduler, run_aging_story_household_continuation,
-    run_autonomous_birth_risk_scenario, run_autonomous_career_risk_scenario,
-    run_autonomous_century_scenario, run_autonomous_death_estate_scenario,
-    run_autonomous_family_formation_scenario, run_autonomous_generational_scenario,
-    run_autonomous_household_scenario, run_autonomous_joined_generational_scenario,
-    run_autonomous_mortality_characterization, run_autonomous_relationship_scenario,
-    run_autonomous_remote_social_scenario, run_autonomous_society_characterization,
-    run_birth_residual_risk_scenario, run_career_economy_alpha_scenario,
-    run_cross_lot_navigation_evidence, run_demographic_characterization_with_diagnostics,
-    run_demographic_positive_cohort_fixture, run_gameplay_balance_characterization,
-    run_generational_concurrency_evidence, run_generational_concurrency_worker,
-    run_household_routine_alpha, run_integrated_alpha_day, run_needs_traits_emotions_alpha,
-    run_playable_save_load_alpha, run_story_progression_characterization,
-    story_progression_has_repeated_chain, AutonomousCenturyManifest,
-    DemographicCharacterizationManifest, GameplayBalanceDisposition, GameplayBalanceManifest,
-    GenerationalGuiBoundaryDisposition, IntegratedAlphaDayManifest, InteractionCoordinator,
+    run_aging_story_household_continuation, run_autonomous_birth_risk_scenario,
+    run_autonomous_career_risk_scenario, run_autonomous_century_scenario,
+    run_autonomous_death_estate_scenario, run_autonomous_family_formation_scenario,
+    run_autonomous_generational_scenario, run_autonomous_household_scenario,
+    run_autonomous_joined_generational_scenario, run_autonomous_mortality_characterization,
+    run_autonomous_relationship_scenario, run_autonomous_remote_social_scenario,
+    run_autonomous_society_characterization, run_birth_residual_risk_scenario,
+    run_career_economy_alpha_scenario, run_cross_lot_navigation_evidence,
+    run_demographic_characterization_with_diagnostics, run_demographic_positive_cohort_fixture,
+    run_gameplay_balance_characterization, run_generational_concurrency_evidence,
+    run_generational_concurrency_worker, run_household_routine_alpha, run_integrated_alpha_day,
+    run_needs_traits_emotions_alpha, run_playable_save_load_alpha,
+    run_story_progression_characterization, story_progression_has_repeated_chain,
+    AutonomousCenturyManifest, DemographicCharacterizationManifest, GameplayBalanceDisposition,
+    GameplayBalanceManifest, GenerationalGuiBoundaryDisposition, IntegratedAlphaDayManifest,
     BIRTH_RISK_FIXTURE_SEED, CAREER_RISK_MAX_SIMS,
 };
-use replatform_autonomy::Planner;
-use replatform_navigation::{
-    advance_reserved_movement, find_macro_route, find_route, start_macro_movement,
-    start_reserved_movement, MacroRouteRequest, ReservationTable, RouteRequest,
-};
-use replatform_persistence::{
-    decode_replay_fixture, encode_replay_fixture, ReplayFixture, CURRENT_REPLAY_FIXTURE_VERSION,
-};
-use replatform_simulation::WorldState;
-use replatform_simulation::{
-    advance_action_queues, demo_world, set_sim_position, trace_tick, HouseholdId, ReplayDigest,
-    ReplayExternalEvent, ReplayInteractionCleanup, ReplayInteractionOutcome,
-    ReplayNavigationOutcome, ReplayRecord, ReplayStreamingTransition, ReplayTerminalOutcome, SimId,
-    SimulationContextSnapshot, SimulationPhase, SimulationSeed, SimulationTrace, Tick,
-    SIMULATION_VERSION, TICKS_PER_DAY,
-};
-use replatform_world::{
-    Building, BuildingId, CellId, DistrictLayout, HouseLayout, Lot, MacroLink, MacroLinkId,
-    ObjectId, Portal, PortalId, PublicPlaceId, RegionId, RegionSnapshot, StreamingState,
-    WorldObject, WorldObjectKind, Zone, ZoneId, ZoneKind,
-};
-
-struct HeadlessRun {
-    world: WorldState,
-    context: SimulationContextSnapshot,
-    district: DistrictLayout,
-    streaming: StreamingState,
-    fixture: ReplayFixture,
-    digest: u64,
-    trace_hash: u64,
-}
-
-fn digest_fixture(fixture: &ReplayFixture) -> u64 {
-    let mut digest = ReplayDigest::new();
-    digest
-        .record(&ReplayRecord::InitialState {
-            schema_version: fixture.schema_version,
-            simulation_version: fixture.simulation_version.clone(),
-            world: fixture.world.clone(),
-            context: fixture.context.clone(),
-            district: fixture.district.clone(),
-            streaming: fixture.streaming.clone(),
-        })
-        .expect("validated fixture initial state should be digestible");
-    for event in &fixture.events {
-        digest
-            .record(&ReplayRecord::External(event.clone()))
-            .expect("validated fixture event should be digestible");
-    }
-    digest
-        .value()
-        .expect("fixture digest should be initialized by its initial state")
-}
-
-fn run_headless_scenario() -> HeadlessRun {
-    let mut world = demo_world();
-    let mut context = replatform_simulation::SimulationContext::new(SimulationSeed(42));
-    let mut trace = SimulationTrace::default();
-    world.sims[0].hunger.value = 0.2;
-    let district = DistrictLayout {
-        regions: [
-            (
-                RegionId(1),
-                RegionSnapshot {
-                    id: RegionId(1),
-                    lot_ids: vec![replatform_world::LotId(1)],
-                    macro_link_ids: vec![MacroLinkId(1)],
-                },
-            ),
-            (
-                RegionId(2),
-                RegionSnapshot {
-                    id: RegionId(2),
-                    lot_ids: vec![replatform_world::LotId(2)],
-                    macro_link_ids: vec![MacroLinkId(1)],
-                },
-            ),
-        ]
-        .into_iter()
-        .collect(),
-        lots: [
-            (
-                replatform_world::LotId(1),
-                Lot {
-                    id: replatform_world::LotId(1),
-                    region_id: RegionId(1),
-                    building_id: Some(BuildingId(1)),
-                    public_place_id: None,
-                    zone_id: ZoneId(1),
-                },
-            ),
-            (
-                replatform_world::LotId(2),
-                Lot {
-                    id: replatform_world::LotId(2),
-                    region_id: RegionId(2),
-                    building_id: None,
-                    public_place_id: Some(PublicPlaceId(1)),
-                    zone_id: ZoneId(2),
-                },
-            ),
-        ]
-        .into_iter()
-        .collect(),
-        zones: [
-            (
-                ZoneId(1),
-                Zone {
-                    id: ZoneId(1),
-                    kind: ZoneKind::Residential,
-                },
-            ),
-            (
-                ZoneId(2),
-                Zone {
-                    id: ZoneId(2),
-                    kind: ZoneKind::Public,
-                },
-            ),
-        ]
-        .into_iter()
-        .collect(),
-        macro_links: vec![MacroLink {
-            id: MacroLinkId(1),
-            from_lot: replatform_world::LotId(1),
-            to_lot: replatform_world::LotId(2),
-            traversal_ticks: 4,
-            open: true,
-            bidirectional: true,
-            region_id: RegionId(1),
-        }],
-        buildings: [(
-            BuildingId(1),
-            Building {
-                id: BuildingId(1),
-                lot_id: replatform_world::LotId(1),
-                layout: HouseLayout::default(),
-            },
-        )]
-        .into_iter()
-        .collect(),
-        ..DistrictLayout::default()
-    };
-    let mut streaming = StreamingState {
-        budget: 2,
-        ..StreamingState::default()
-    };
-    let mut replay_events = Vec::new();
-    streaming
-        .acquire_interest(&district, RegionId(1), 0)
-        .expect("origin region should load");
-    replay_events.push(ReplayExternalEvent::StreamingTransition {
-        tick: Tick(0),
-        region_id: RegionId(1),
-        transition: ReplayStreamingTransition::Loaded,
-    });
-    streaming
-        .acquire_interest(&district, RegionId(2), 0)
-        .expect("public-place region should load");
-    replay_events.push(ReplayExternalEvent::StreamingTransition {
-        tick: Tick(0),
-        region_id: RegionId(2),
-        transition: ReplayStreamingTransition::Loaded,
-    });
-    let initial_world = world.clone();
-    let initial_context = context.snapshot();
-    let initial_district = district.clone();
-    let initial_streaming = streaming.clone();
-    let macro_route = find_macro_route(
-        &district,
-        &streaming,
-        MacroRouteRequest {
-            origin: replatform_world::LotId(1),
-            target: replatform_world::LotId(2),
-            request_tick: Tick(0),
-        },
-    )
-    .expect("headless macro route should reach public place");
-    let macro_route_lots = macro_route.lots.len();
-    let macro_route_cost = macro_route.total_cost;
-    let mut macro_movement = start_macro_movement(
-        &district,
-        &mut streaming,
-        macro_route.clone(),
-        SimId(1),
-        0,
-        &mut context,
-    )
-    .expect("macro route should be a valid movement plan");
-    let mut macro_lot = macro_movement.current_lot();
-    while let Some(next_lot) = macro_movement.advance(&mut context, 1) {
-        macro_lot = next_lot;
-    }
-    drop(macro_movement);
-    let mut second_macro_movement = start_macro_movement(
-        &district,
-        &mut streaming,
-        macro_route,
-        SimId(2),
-        2,
-        &mut context,
-    )
-    .expect("second Sim macro route should be valid");
-    while second_macro_movement.advance(&mut context, 3).is_some() {}
-    let second_macro_lot = second_macro_movement.current_lot();
-    drop(second_macro_movement);
-    context
-        .sim_lots
-        .insert(SimId(1), replatform_world::LotId(2));
-    context
-        .sim_lots
-        .insert(SimId(2), replatform_world::LotId(2));
-    tracing::info!(
-        macro_route_cost,
-        macro_route_lots,
-        first_macro_lot = macro_lot.0,
-        second_macro_lot = second_macro_lot.0,
-        "headless district route completed"
-    );
-    world.objects.push(WorldObject {
-        id: ObjectId(1),
-        kind: WorldObjectKind::Fridge,
-    });
-    world.objects.push(WorldObject {
-        id: ObjectId(2),
-        kind: WorldObjectKind::Bed,
-    });
-    world.layout = HouseLayout {
-        portals: vec![
-            Portal {
-                id: PortalId(1),
-                from: CellId(1),
-                to: CellId(2),
-                traversal_ticks: 1,
-                open: true,
-                bidirectional: true,
-            },
-            Portal {
-                id: PortalId(2),
-                from: CellId(2),
-                to: CellId(3),
-                traversal_ticks: 1,
-                open: true,
-                bidirectional: true,
-            },
-        ],
-        object_cells: [(ObjectId(1), CellId(1)), (ObjectId(2), CellId(3))]
-            .into_iter()
-            .collect(),
-    };
-    let mut second_sim = world.sims[0].clone();
-    second_sim.id = SimId(2);
-    world.sims.push(second_sim);
-    context.traits.insert(
-        SimId(1),
-        replatform_simulation::Traits::new(70, 20, 60, 50, 10),
-    );
-    context.traits.insert(
-        SimId(2),
-        replatform_simulation::Traits::new(20, 70, 30, 40, 80),
-    );
-    for request in [
-        replatform_simulation::SocialInteractionRequest {
-            interaction_id: replatform_simulation::InteractionId(2),
-            actor: SimId(1),
-            target: SimId(2),
-            kind: replatform_simulation::SocialInteractionKind::Help,
-            context: replatform_simulation::SocialContext {
-                tick: Tick(0),
-                lot_id: Some(replatform_world::LotId(2)),
-            },
-        },
-        replatform_simulation::SocialInteractionRequest {
-            interaction_id: replatform_simulation::InteractionId(3),
-            actor: SimId(2),
-            target: SimId(1),
-            kind: replatform_simulation::SocialInteractionKind::Insult,
-            context: replatform_simulation::SocialContext {
-                tick: Tick(0),
-                lot_id: Some(replatform_world::LotId(2)),
-            },
-        },
-    ] {
-        let outcome = replatform_simulation::apply_social_interaction(
-            &world,
-            &mut context,
-            &mut trace,
-            request,
-        )
-        .expect("headless social interaction should be valid");
-        tracing::info!(
-            conflict = outcome.conflict,
-            affinity = outcome.relationship.affinity,
-            tension = outcome.relationship.tension,
-            "headless social interaction completed"
-        );
-    }
-    set_sim_position(&mut world, SimId(1), CellId(1));
-    set_sim_position(&mut world, SimId(2), CellId(3));
-    world.sims[0].social_need.value = 0.2;
-    let planner = Planner;
-    let interaction_intent = planner
-        .choose_social_intent(&world, &context, SimId(1))
-        .expect("headless social intent should be selected");
-    let interaction_id = replatform_simulation::InteractionId(1);
-    replay_events.push(ReplayExternalEvent::InteractionIntent {
-        tick: world.time.tick,
-        interaction_id,
-        actor: interaction_intent.actor,
-        target: interaction_intent.target,
-        kind: interaction_intent.kind,
-    });
-    let mut interaction_coordinator = InteractionCoordinator::new();
-    let mut interaction_reservations = ReservationTable::default();
-    interaction_coordinator
-        .start(
-            &mut world,
-            &context,
-            &mut interaction_reservations,
-            &mut trace,
-            interaction_intent,
-        )
-        .expect("headless coordinator should start local greet");
-    replay_events.push(ReplayExternalEvent::InteractionReservation {
-        tick: world.time.tick,
-        interaction_id,
-        actor: interaction_intent.actor,
-        target: interaction_intent.target,
-    });
-    let interaction_scheduler = replatform_simulation::Scheduler::default()
-        .with_phase_system(SimulationPhase::Time, trace_tick);
-    let mut interaction_completed = false;
-    for _ in 0..4 {
-        interaction_scheduler.step_with_external(
-            &mut world,
-            &mut context,
-            &mut trace,
-            &mut |phase, world, context, trace| {
-                if phase == SimulationPhase::Movement {
-                    interaction_completed |= interaction_coordinator
-                        .advance(world, context, &mut interaction_reservations, trace)
-                        .expect("headless coordinator movement should be valid")
-                        .is_some();
-                }
-            },
-        );
-        if !interaction_coordinator.is_active() {
-            break;
-        }
-    }
-    assert!(interaction_completed);
-    assert!(!interaction_coordinator.is_active());
-    assert!(interaction_reservations.reservations().is_empty());
-    replay_events.push(ReplayExternalEvent::InteractionOutcome {
-        tick: world.time.tick,
-        interaction_id,
-        actor: interaction_intent.actor,
-        target: interaction_intent.target,
-        outcome: ReplayInteractionOutcome::Completed,
-    });
-    replay_events.push(ReplayExternalEvent::InteractionCleanup {
-        tick: world.time.tick,
-        interaction_id,
-        actor: interaction_intent.actor,
-        target: interaction_intent.target,
-        reason: ReplayInteractionCleanup::Completed,
-    });
-
-    world.sims[0].social_need.value = 0.2;
-    let cleanup_intent = planner
-        .choose_social_intent(&world, &context, SimId(1))
-        .expect("headless cleanup intent should be selected");
-    interaction_coordinator
-        .start(
-            &mut world,
-            &context,
-            &mut interaction_reservations,
-            &mut trace,
-            cleanup_intent,
-        )
-        .expect("headless cleanup interaction should start");
-    let cleanup_interaction_id = replatform_simulation::InteractionId(2);
-    replay_events.push(ReplayExternalEvent::InteractionIntent {
-        tick: world.time.tick,
-        interaction_id: cleanup_interaction_id,
-        actor: cleanup_intent.actor,
-        target: cleanup_intent.target,
-        kind: cleanup_intent.kind,
-    });
-    replay_events.push(ReplayExternalEvent::InteractionReservation {
-        tick: world.time.tick,
-        interaction_id: cleanup_interaction_id,
-        actor: cleanup_intent.actor,
-        target: cleanup_intent.target,
-    });
-    let cleanup_scheduler = replatform_simulation::Scheduler::default();
-    let cleanup_target =
-        replatform_simulation::GameTime::new(Tick(world.time.tick.0.saturating_add(10)));
-    cleanup_scheduler
-        .advance_to_with_external(
-            &mut world,
-            &mut context,
-            &mut trace,
-            cleanup_target,
-            &mut |phase, world, _, trace| {
-                if phase == SimulationPhase::FastForwardCleanup {
-                    let _ = interaction_coordinator.interrupt(
-                        world,
-                        world.time.tick,
-                        &mut interaction_reservations,
-                        trace,
-                    );
-                }
-            },
-        )
-        .expect("headless fast-forward cleanup should complete");
-    assert!(!interaction_coordinator.is_active());
-    assert!(interaction_reservations.reservations().is_empty());
-    replay_events.push(ReplayExternalEvent::InteractionOutcome {
-        tick: world.time.tick,
-        interaction_id: cleanup_interaction_id,
-        actor: cleanup_intent.actor,
-        target: cleanup_intent.target,
-        outcome: ReplayInteractionOutcome::Interrupted,
-    });
-    replay_events.push(ReplayExternalEvent::InteractionCleanup {
-        tick: world.time.tick,
-        interaction_id: cleanup_interaction_id,
-        actor: cleanup_intent.actor,
-        target: cleanup_intent.target,
-        reason: ReplayInteractionCleanup::FastForward,
-    });
-    set_sim_position(&mut world, SimId(1), CellId(1));
-    set_sim_position(&mut world, SimId(2), CellId(3));
-    let route_request = RouteRequest {
-        sim_id: SimId(1),
-        origin: CellId(1),
-        target: CellId(3),
-        object_id: Some(ObjectId(2)),
-        action_id: None,
-        request_tick: world.time.tick,
-        request_sequence: 0,
-    };
-    let route = find_route(&world, route_request).expect("headless route should exist");
-    let mut reservations = ReservationTable::default();
-    replay_events.push(ReplayExternalEvent::NavigationRequest {
-        tick: world.time.tick,
-        sim_id: route_request.sim_id,
-        origin: route_request.origin,
-        target: route_request.target,
-        request_tick: route_request.request_tick,
-        request_sequence: route_request.request_sequence,
-        action_id: route_request.action_id,
-    });
-    let grant = start_reserved_movement(
-        &mut world,
-        &mut reservations,
-        route_request,
-        &route,
-        &mut trace,
-    )
-    .expect("headless route should reserve");
-    replay_events.push(ReplayExternalEvent::ReservationDecision {
-        tick: world.time.tick,
-        winner: route_request.sim_id,
-        preempted: grant.preempted,
-    });
-    let conflict_request = RouteRequest {
-        sim_id: SimId(2),
-        origin: CellId(3),
-        target: CellId(1),
-        object_id: Some(ObjectId(1)),
-        action_id: None,
-        request_tick: world.time.tick,
-        request_sequence: 0,
-    };
-    let conflict_route = find_route(&world, conflict_request).expect("conflict route should exist");
-    replay_events.push(ReplayExternalEvent::NavigationRequest {
-        tick: world.time.tick,
-        sim_id: conflict_request.sim_id,
-        origin: conflict_request.origin,
-        target: conflict_request.target,
-        request_tick: conflict_request.request_tick,
-        request_sequence: conflict_request.request_sequence,
-        action_id: conflict_request.action_id,
-    });
-    let conflict = start_reserved_movement(
-        &mut world,
-        &mut reservations,
-        conflict_request,
-        &conflict_route,
-        &mut trace,
-    );
-    if conflict.is_err() {
-        replay_events.push(ReplayExternalEvent::NavigationOutcome {
-            tick: world.time.tick,
-            sim_id: conflict_request.sim_id,
-            outcome: ReplayNavigationOutcome::Failed,
-        });
-    }
-    let navigation_step_count = route.cells.len().saturating_sub(1);
-    let mut navigation_steps = 0;
-    let mut evicted = Vec::new();
-    let navigation_scheduler = replatform_simulation::Scheduler::default()
-        .with_phase_system(SimulationPhase::Time, trace_tick);
-    for _ in 0..navigation_step_count {
-        navigation_scheduler.step_with_external(
-            &mut world,
-            &mut context,
-            &mut trace,
-            &mut |phase, world, _, trace| {
-                if phase == SimulationPhase::Movement {
-                    advance_reserved_movement(world, &mut reservations, SimId(1), trace);
-                    navigation_steps += 1;
-                }
-                if phase == SimulationPhase::FastForwardCleanup {
-                    reservations.release_sim(SimId(1));
-                    reservations.release_sim(SimId(2));
-                }
-                if phase == SimulationPhase::Streaming && navigation_steps == navigation_step_count
-                {
-                    streaming.release_interest(RegionId(1), world.time.tick.0);
-                    streaming.release_interest(RegionId(2), world.time.tick.0);
-                    streaming.budget = 1;
-                    evicted = streaming.evict_unused(world.time.tick.0);
-                    for region_id in &evicted {
-                        replay_events.push(ReplayExternalEvent::StreamingTransition {
-                            tick: world.time.tick,
-                            region_id: *region_id,
-                            transition: ReplayStreamingTransition::Evicted,
-                        });
-                    }
-                }
-            },
-        );
-    }
-    replay_events.push(ReplayExternalEvent::NavigationOutcome {
-        tick: world.time.tick,
-        sim_id: SimId(1),
-        outcome: ReplayNavigationOutcome::Completed,
-    });
-    tracing::info!(
-        route_cost = route.total_cost,
-        reservation_count = reservations.reservations().len(),
-        macro_destination_lot = macro_lot.0,
-        conflict = ?conflict,
-        "headless navigation completed"
-    );
-
-    replatform_simulation::set_activity_level(
-        &world,
-        &mut context,
-        &mut trace,
-        SimId(1),
-        replatform_simulation::ActivityLevel::NearBackground,
-        replatform_simulation::ActivityTransitionReason::Travel,
-    );
-    replatform_simulation::set_activity_level(
-        &world,
-        &mut context,
-        &mut trace,
-        SimId(2),
-        replatform_simulation::ActivityLevel::Background,
-        replatform_simulation::ActivityTransitionReason::Interest,
-    );
-    replatform_simulation::schedule_background_event(
-        &world,
-        &mut context,
-        SimId(2),
-        world.time.tick,
-    );
-    context.population.policy.known_lots = Some(district.lots.keys().copied().collect());
-    let background_scheduler = replatform_simulation::Scheduler::default()
-        .with_phase_system(
-            SimulationPhase::Background,
-            replatform_simulation::advance_activity_system,
-        )
-        .with_phase_system(
-            SimulationPhase::Background,
-            replatform_simulation::advance_work_system,
-        );
-    let background_scheduler = background_scheduler.with_phase_system(
-        SimulationPhase::Background,
-        replatform_simulation::advance_population_system,
-    );
-    background_scheduler.step(&mut world, &mut context, &mut trace);
-    tracing::info!(
-        evicted_regions = evicted.len(),
-        "headless streaming completed"
-    );
-    context
-        .household_homes
-        .insert(HouseholdId(1), replatform_world::LotId(1));
-    streaming.budget = 2;
-    streaming
-        .acquire_interest(&district, RegionId(1), world.time.tick.0)
-        .expect("daily home region should load");
-    streaming
-        .acquire_interest(&district, RegionId(2), world.time.tick.0)
-        .expect("daily current region should load");
-    set_sim_position(&mut world, SimId(2), CellId(1));
-    replatform_simulation::set_activity_level(
-        &world,
-        &mut context,
-        &mut trace,
-        SimId(1),
-        replatform_simulation::ActivityLevel::Active,
-        replatform_simulation::ActivityTransitionReason::Scenario,
-    );
-    replatform_simulation::set_activity_level(
-        &world,
-        &mut context,
-        &mut trace,
-        SimId(2),
-        replatform_simulation::ActivityLevel::Active,
-        replatform_simulation::ActivityTransitionReason::Scenario,
-    );
-    let scheduler = replatform_simulation::Scheduler::default()
-        .with_phase_system(SimulationPhase::Time, trace_tick)
-        .with_phase_system(
-            SimulationPhase::Autonomy,
-            replatform_simulation::advance_autonomous_policy_system,
-        )
-        .with_phase_system(
-            SimulationPhase::Autonomy,
-            replatform_simulation::advance_autonomous_career_system,
-        )
-        .with_phase_system(
-            SimulationPhase::Background,
-            replatform_simulation::advance_activity_system,
-        )
-        .with_phase_system(
-            SimulationPhase::Background,
-            replatform_simulation::advance_work_system,
-        )
-        .with_phase_system(
-            SimulationPhase::Background,
-            replatform_simulation::advance_population_system,
-        )
-        .with_phase_system(SimulationPhase::Actions, advance_action_queues);
-    let mut daily_decisions = 0_u32;
-    let mut daily_actions = 0_u32;
-    let mut daily_home_steps = 0_u32;
-    let mut daily_social_started = 0_u32;
-    let mut daily_failures = 0_u32;
-    for _ in 0..TICKS_PER_DAY {
-        let report = advance_daily_step_with_scheduler(
-            &scheduler,
-            &mut world,
-            &mut context,
-            Some(&district),
-            Some(&mut streaming),
-            &mut reservations,
-            &mut interaction_coordinator,
-            &mut trace,
-        );
-        daily_decisions = daily_decisions.saturating_add(report.decisions);
-        daily_actions = daily_actions.saturating_add(report.actions_enqueued);
-        daily_home_steps = daily_home_steps.saturating_add(report.home_steps);
-        daily_social_started = daily_social_started.saturating_add(report.social_started);
-        daily_failures = daily_failures.saturating_add(report.failures);
-        assert!(world.sims.iter().all(|sim| sim.actions.len() <= 3));
-    }
-    assert!(
-        !interaction_coordinator.is_active(),
-        "daily interaction coordinator must be inactive after the bounded loop"
-    );
-    assert!(
-        reservations.reservations().is_empty(),
-        "daily reservations must be released after the bounded loop"
-    );
-    assert!(
-        world.movements.is_empty(),
-        "daily movement state must not remain stale after the bounded loop"
-    );
-    tracing::info!(
-        daily_decisions,
-        daily_actions,
-        daily_home_steps,
-        daily_social_started,
-        daily_failures,
-        "headless daily-life loop completed"
-    );
-
-    let final_tick = world.time.tick;
-    replay_events.push(ReplayExternalEvent::TerminalOutcome {
-        tick: final_tick,
-        sim_id: SimId(1),
-        outcome: ReplayTerminalOutcome::Success,
-    });
-    let fixture = ReplayFixture {
-        schema_version: CURRENT_REPLAY_FIXTURE_VERSION,
-        simulation_version: SIMULATION_VERSION.to_owned(),
-        world: initial_world,
-        context: initial_context,
-        district: Some(initial_district),
-        streaming: Some(initial_streaming),
-        events: replay_events,
-    };
-    let encoded = encode_replay_fixture(&fixture).expect("headless fixture should encode");
-    let fixture = decode_replay_fixture(&encoded).expect("headless fixture should decode");
-    let digest = digest_fixture(&fixture);
-    let trace_hash = trace.replay_hash();
-
-    tracing::info!(
-        tick = world.time.tick.0,
-        replay_hash = trace_hash,
-        replay_digest = digest,
-        "headless simulation completed"
-    );
-    HeadlessRun {
-        world,
-        context: context.snapshot(),
-        district,
-        streaming,
-        fixture,
-        digest,
-        trace_hash,
-    }
-}
+use replatform_persistence::{decode_replay_fixture, encode_replay_fixture};
+use replatform_simulation::{HouseholdId, SimId};
 
 fn main() {
     tracing_subscriber::fmt::init();
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if arguments.iter().any(|argument| argument == "--help") {
+        println!("{USAGE}");
+        return;
+    }
+    if let Err(error) = validate_arguments(&arguments) {
+        eprintln!("{error}");
+        eprintln!("{USAGE}");
+        std::process::exit(2);
+    }
     if let Some(index) = arguments
         .iter()
         .position(|argument| argument == "--save-load-alpha")
@@ -770,6 +71,65 @@ fn main() {
                 eprintln!("playable save/load alpha failed: {error:?}");
                 std::process::exit(1);
             }
+        }
+        return;
+    }
+    if arguments.iter().any(|arg| arg == "--beta-autonomy") {
+        let mut reports = Vec::new();
+        for seed in replatform_app::BETA_AUTONOMY_SEEDS {
+            let started = std::time::Instant::now();
+            match replatform_app::run_beta_autonomy_seed(seed, replatform_app::BETA_AUTONOMY_DAYS) {
+                Ok(report) => {
+                    // Host-local elapsed labelling only; excluded from
+                    // canonical equality (TASK-092 spec).
+                    println!(
+                        "Beta autonomy seed={} elapsed_ms_host={}",
+                        seed,
+                        started.elapsed().as_millis()
+                    );
+                    println!(
+                        "Beta autonomy seed={} days={} ticks={} sims_with_effects={} work_completions={} income={} social={} aging={} failures={} invariants={} restore_equal={} replay_equal={} repeated_equal={} threshold_met={}",
+                        report.seed,
+                        report.days,
+                        report.ticks,
+                        report.sims_with_action_effects,
+                        report.work_completions,
+                        report.income.0,
+                        report.social_events,
+                        report.aging_events,
+                        report.daily_failures + report.trace_failures,
+                        report.invariant_violations,
+                        report.restore_equal,
+                        report.replay_equal,
+                        report.repeated_equal,
+                        report.threshold_met,
+                    );
+                    reports.push(report);
+                }
+                Err(error) => {
+                    eprintln!("Beta autonomy seed={seed} failed: {error:?}");
+                }
+            }
+        }
+        let summary = replatform_app::summarize_beta_workload(&reports);
+        let passes = replatform_app::beta_workload_passes(&summary);
+        println!(
+            "Beta workload summary: seeds_run={} seeds_passed={} total_ticks={} total_decisions={} min_sims_with_effects={} total_work={} total_income={} total_social={} total_aging={} total_failures={} total_invariants={} passes={}",
+            summary.seeds_run,
+            summary.seeds_passed,
+            summary.total_ticks,
+            summary.total_autonomy_decisions,
+            summary.min_sims_with_action_effects,
+            summary.total_work_completions,
+            summary.total_income.0,
+            summary.total_social_events,
+            summary.total_aging_events,
+            summary.total_daily_failures + summary.total_trace_failures,
+            summary.total_invariant_violations,
+            passes,
+        );
+        if !passes {
+            std::process::exit(1);
         }
         return;
     }
@@ -1001,17 +361,14 @@ fn main() {
         .skip(1)
         .any(|arg| arg == "--generational-concurrency-worker")
     {
-        let root = std::env::var("REPLATFORM_CONCURRENCY_ROOT")
-            .expect("concurrency worker root should be provided");
-        let seed = std::env::var("REPLATFORM_CONCURRENCY_SEED")
-            .expect("concurrency worker seed should be provided")
-            .parse()
-            .expect("concurrency worker seed should parse");
-        let tick = std::env::var("REPLATFORM_CONCURRENCY_TICK")
-            .expect("concurrency worker tick should be provided")
-            .parse()
-            .expect("concurrency worker tick should parse");
-        match run_generational_concurrency_worker(std::path::Path::new(&root), seed, tick) {
+        let config = match read_concurrency_worker_config(|name| std::env::var(name).ok()) {
+            Ok(config) => config,
+            Err(error) => {
+                eprintln!("concurrency worker configuration error: {error}");
+                std::process::exit(2);
+            }
+        };
+        match run_generational_concurrency_worker(&config.root, config.seed, config.tick) {
             Ok(()) => return,
             Err(replatform_persistence::StorageError::ConcurrentWriterUnsupported { .. }) => {
                 std::process::exit(17)
@@ -1470,7 +827,7 @@ fn main() {
     {
         let (_, _, report) = run_birth_residual_risk_scenario(42)
             .expect("birth residual-risk fixture should complete");
-        assert_eq!(report.births_requested, 3);
+        assert_eq!(report.births_requested, 4);
         assert_eq!(report.births_applied, 3);
         assert_eq!(report.children, vec![SimId(3), SimId(4), SimId(5)]);
         assert_eq!(report.genealogy_edges, 6);
@@ -1821,9 +1178,127 @@ fn main() {
         repeat.digest, capture.digest,
         "repeat run must preserve whole-run digest"
     );
+    assert_eq!(
+        repeat.trace_hash, capture.trace_hash,
+        "repeat run must preserve trace hash"
+    );
 
     println!("Simulation completed");
     println!("Tick: {}", capture.world.time.tick.0);
     println!("Replay hash: {}", capture.trace_hash);
     println!("Replay digest: {}", capture.digest);
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::cli::{
+        read_concurrency_worker_config, validate_arguments, CliError, ConcurrencyWorkerConfig,
+        ConcurrencyWorkerConfigError, BOOLEAN_FLAGS, USAGE,
+    };
+
+    fn arguments(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn every_documented_flag_is_accepted() {
+        for flag in BOOLEAN_FLAGS {
+            assert_eq!(validate_arguments(&arguments(&[flag])), Ok(()), "{flag}");
+        }
+        assert_eq!(
+            validate_arguments(&arguments(&["--save-load-alpha", "saves"])),
+            Ok(())
+        );
+        assert_eq!(validate_arguments(&arguments(&["--help"])), Ok(()));
+    }
+
+    #[test]
+    fn unknown_flags_are_rejected() {
+        assert_eq!(
+            validate_arguments(&arguments(&["--save-laod-alpha", "saves"])),
+            Err(CliError::UnknownArgument("--save-laod-alpha".to_owned()))
+        );
+        assert_eq!(
+            validate_arguments(&arguments(&["--autonomy-alpha", "extra"])),
+            Err(CliError::UnknownArgument("extra".to_owned()))
+        );
+    }
+
+    #[test]
+    fn save_load_alpha_requires_a_path_value() {
+        assert_eq!(
+            validate_arguments(&arguments(&["--save-load-alpha"])),
+            Err(CliError::MissingValue {
+                flag: "--save-load-alpha"
+            })
+        );
+        assert_eq!(
+            validate_arguments(&arguments(&["--save-load-alpha", "--autonomy-alpha"])),
+            Err(CliError::InvalidValue {
+                flag: "--save-load-alpha",
+                value: "--autonomy-alpha".to_owned(),
+                expected: "a save directory path",
+            })
+        );
+    }
+
+    #[test]
+    fn usage_lists_every_accepted_flag() {
+        for flag in BOOLEAN_FLAGS {
+            assert!(USAGE.contains(flag), "usage is missing {flag}");
+        }
+        assert!(USAGE.contains("--save-load-alpha"));
+        assert!(USAGE.contains("--help"));
+    }
+
+    #[test]
+    fn concurrency_worker_config_is_typed_and_total() {
+        assert_eq!(
+            read_concurrency_worker_config(|_| None),
+            Err(ConcurrencyWorkerConfigError::Missing {
+                variable: "REPLATFORM_CONCURRENCY_ROOT"
+            })
+        );
+        assert_eq!(
+            read_concurrency_worker_config(|name| match name {
+                "REPLATFORM_CONCURRENCY_ROOT" => Some(String::new()),
+                _ => None,
+            }),
+            Err(ConcurrencyWorkerConfigError::Invalid {
+                variable: "REPLATFORM_CONCURRENCY_ROOT",
+                value: String::new(),
+            })
+        );
+        assert_eq!(
+            read_concurrency_worker_config(|name| match name {
+                "REPLATFORM_CONCURRENCY_ROOT" => Some("worker-root".to_owned()),
+                "REPLATFORM_CONCURRENCY_SEED" => Some("seven".to_owned()),
+                "REPLATFORM_CONCURRENCY_TICK" => Some("11".to_owned()),
+                _ => None,
+            }),
+            Err(ConcurrencyWorkerConfigError::Invalid {
+                variable: "REPLATFORM_CONCURRENCY_SEED",
+                value: "seven".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn concurrency_worker_config_parses_environment_values() {
+        let config = read_concurrency_worker_config(|name| match name {
+            "REPLATFORM_CONCURRENCY_ROOT" => Some("worker-root".to_owned()),
+            "REPLATFORM_CONCURRENCY_SEED" => Some("7".to_owned()),
+            "REPLATFORM_CONCURRENCY_TICK" => Some("11".to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(
+            config,
+            ConcurrencyWorkerConfig {
+                root: "worker-root".into(),
+                seed: 7,
+                tick: 11,
+            }
+        );
+    }
 }

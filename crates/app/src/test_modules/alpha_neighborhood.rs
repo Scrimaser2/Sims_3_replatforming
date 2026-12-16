@@ -278,7 +278,7 @@ fn neighborhood_digest_tracks_seed_but_ignores_streaming_lease_metadata() {
 
     let mut changed_residency =
         build_alpha_neighborhood(AlphaNeighborhoodManifest::default()).unwrap();
-    changed_residency
+    let _ = changed_residency
         .streaming
         .release_interest(RegionId(1), 20);
     assert_eq!(
@@ -302,7 +302,15 @@ fn neighborhood_save_restore_preserves_topology_placement_and_residency() {
     assert_eq!(restored.world, fixture.world);
     assert_eq!(restored.context.snapshot(), fixture.context.snapshot());
     assert_eq!(restored.district, Some(fixture.district.clone()));
-    assert_eq!(restored.streaming, Some(fixture.streaming.clone()));
+    // Leases are runtime-only (I-12): restore normalizes counts to zero.
+    let expected_streaming = {
+        let mut normalized = fixture.streaming.clone();
+        for lease in normalized.regions.values_mut() {
+            lease.lease_count = 0;
+        }
+        normalized
+    };
+    assert_eq!(restored.streaming, Some(expected_streaming));
     let restored_fixture = AlphaNeighborhoodFixture {
         manifest: fixture.manifest,
         world: restored.world,

@@ -9,4 +9,3 @@ rust-version.workspace = true
 bevy.workspace = true
 replatform-simulation = { path = "../simulation" }
 replatform-world = { path = "../world" }
-tracing.workspace = true

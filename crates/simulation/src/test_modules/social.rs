@@ -395,3 +395,203 @@ fn social_outcome_uses_existing_state_and_location_context() {
         second_outcome.relationship.affinity
     );
 }
+
+#[test]
+fn duplicate_social_interaction_does_not_expire_or_mutate_state() {
+    let mut world = social_world();
+    let duplicate_tick = Tick(SOCIAL_INTERACTION_WINDOW_TICKS + 1);
+    world.time = GameTime::new(duplicate_tick);
+    let mut context = SimulationContext::new(SimulationSeed(42));
+    context.emotions.insert(
+        SimId(1),
+        vec![EmotionState {
+            kind: EmotionKind::Joy,
+            intensity: 10,
+            updated_at: Tick(0),
+            expires_at: Some(Tick(20)),
+        }],
+    );
+    context.applied_interactions.insert(InteractionId(1));
+    context
+        .applied_interaction_order
+        .push_back((Tick(0), InteractionId(1)));
+    let before = context.snapshot();
+    let mut trace = SimulationTrace::default();
+    let mut duplicate = social_request(1, SimId(1), SimId(2), SocialInteractionKind::Greet);
+    duplicate.context.tick = duplicate_tick;
+
+    assert_eq!(
+        apply_social_interaction(&world, &mut context, &mut trace, duplicate),
+        Err(SocialInteractionFailure::DuplicateInteraction)
+    );
+    assert_eq!(context.snapshot(), before);
+    assert!(trace.events().next().is_none());
+
+    // Positive control: a fresh interaction at the same tick still expires
+    // the stale emotion window and applied-interaction history.
+    let mut fresh = social_request(2, SimId(1), SimId(2), SocialInteractionKind::Greet);
+    fresh.context.tick = duplicate_tick;
+    apply_social_interaction(&world, &mut context, &mut trace, fresh).unwrap();
+    assert_ne!(context.snapshot(), before);
+    assert!(!context.applied_interactions.contains(&InteractionId(1)));
+    assert!(context.applied_interactions.contains(&InteractionId(2)));
+}
+
+#[test]
+fn social_eviction_with_decay_records_keeps_state_valid_and_restorable() {
+    let mut world = social_world();
+    for index in 0..SOCIAL_RELATIONSHIP_CAPACITY as u64 {
+        for sim_id in [SimId(index + 10), SimId(index + 10_000)] {
+            world.sims.push(Sim {
+                id: sim_id,
+                household: HouseholdId(1),
+                hunger: Motive::default(),
+                social_need: Motive::default(),
+                actions: ActionQueue::new(),
+                next_action_id: 1,
+            });
+        }
+    }
+    let mut context = SimulationContext::new(SimulationSeed(42));
+    for index in 0..SOCIAL_RELATIONSHIP_CAPACITY as u64 {
+        let key = RelationshipKey::new(SimId(index + 10), SimId(index + 10_000)).unwrap();
+        context
+            .relationships
+            .insert(key, RelationshipState::default());
+        context.social_decay_last.insert(key, Tick(0));
+    }
+    let orphan_key = RelationshipKey::new(SimId(20_000), SimId(20_001)).unwrap();
+    context.social_decay_last.insert(orphan_key, Tick(0));
+    // Negative control: the pre-eviction fixture (orphan decay entry over
+    // capacity) is rejected by the validator.
+    assert!(validate_social_state(&world, &context).is_err());
+
+    let mut trace = SimulationTrace::default();
+    apply_social_interaction(
+        &world,
+        &mut context,
+        &mut trace,
+        social_request(1, SimId(1), SimId(2), SocialInteractionKind::Greet),
+    )
+    .unwrap();
+
+    let evicted_key = RelationshipKey::new(SimId(10), SimId(10_000)).unwrap();
+    let new_key = RelationshipKey::new(SimId(1), SimId(2)).unwrap();
+    assert_eq!(context.relationships.len(), SOCIAL_RELATIONSHIP_CAPACITY);
+    assert!(context.social_decay_last.len() <= SOCIAL_RELATIONSHIP_CAPACITY);
+    assert!(!context.relationships.contains_key(&evicted_key));
+    assert!(!context.social_decay_last.contains_key(&evicted_key));
+    assert!(!context.social_decay_last.contains_key(&orphan_key));
+    assert!(context.relationships.contains_key(&new_key));
+    assert!(!context.social_decay_last.contains_key(&new_key));
+    assert!(validate_social_state(&world, &context).is_ok());
+
+    let snapshot = context.snapshot();
+    let restored = SimulationContext::from_snapshot(snapshot.clone());
+    assert_eq!(restored.snapshot(), snapshot);
+    assert_eq!(restored.relationships.len(), SOCIAL_RELATIONSHIP_CAPACITY);
+    assert!(restored.social_decay_last.len() <= SOCIAL_RELATIONSHIP_CAPACITY);
+    assert!(!restored.social_decay_last.contains_key(&evicted_key));
+    assert!(!restored.social_decay_last.contains_key(&orphan_key));
+    assert!(validate_social_state(&world, &restored).is_ok());
+}
+
+#[test]
+fn social_validation_rejects_invalid_emotions_and_accepts_live_ones() {
+    fn emotion(
+        kind: EmotionKind,
+        intensity: i16,
+        updated_at: u64,
+        expires_at: Option<u64>,
+    ) -> EmotionState {
+        EmotionState {
+            kind,
+            intensity,
+            updated_at: Tick(updated_at),
+            expires_at: expires_at.map(Tick),
+        }
+    }
+
+    let world = social_world();
+    let valid = |emotions: Vec<EmotionState>| {
+        let mut context = SimulationContext::new(SimulationSeed(42));
+        context.emotions.insert(SimId(1), emotions);
+        validate_social_state(&world, &context)
+    };
+
+    // Positive controls: clamp boundaries, a persistent (no-expiry) emotion,
+    // exactly capacity-many distinct kinds, and add_emotion output all pass.
+    assert_eq!(
+        valid(vec![emotion(EmotionKind::Joy, 100, 0, Some(20))]),
+        Ok(())
+    );
+    assert_eq!(
+        valid(vec![emotion(EmotionKind::Anger, -100, 0, None)]),
+        Ok(())
+    );
+    assert_eq!(
+        valid(vec![
+            emotion(EmotionKind::Joy, 10, 0, Some(20)),
+            emotion(EmotionKind::Anger, 10, 0, Some(20)),
+            emotion(EmotionKind::Sadness, 10, 0, Some(20)),
+            emotion(EmotionKind::Fear, 10, 0, Some(20)),
+        ]),
+        Ok(())
+    );
+    let mut produced = SimulationContext::new(SimulationSeed(42));
+    add_emotion(&mut produced, SimId(1), EmotionKind::Joy, 10, Tick(0));
+    assert_eq!(validate_social_state(&world, &produced), Ok(()));
+
+    let invalid_cases: Vec<Vec<EmotionState>> = vec![
+        // Intensity outside the clamped range.
+        vec![emotion(EmotionKind::Joy, 101, 0, Some(20))],
+        vec![emotion(EmotionKind::Joy, -101, 0, Some(20))],
+        // Expiry not after the update, and expiry already reached at now.
+        vec![emotion(EmotionKind::Joy, 10, 0, Some(0))],
+        // Updated in the future.
+        vec![emotion(EmotionKind::Joy, 10, 5, Some(25))],
+        // Duplicate kind for one Sim.
+        vec![
+            emotion(EmotionKind::Joy, 10, 0, Some(20)),
+            emotion(EmotionKind::Joy, 20, 0, Some(20)),
+        ],
+        // Five distinct kinds exceed the per-Sim capacity of four.
+        vec![
+            emotion(EmotionKind::Joy, 10, 0, Some(20)),
+            emotion(EmotionKind::Anger, 10, 0, Some(20)),
+            emotion(EmotionKind::Sadness, 10, 0, Some(20)),
+            emotion(EmotionKind::Fear, 10, 0, Some(20)),
+            emotion(EmotionKind::Embarrassment, 10, 0, Some(20)),
+        ],
+        // Empty stored list.
+        vec![],
+    ];
+    for emotions in invalid_cases {
+        assert_eq!(valid(emotions), Err("invalid social emotion state"));
+    }
+
+    // Unknown Sim key.
+    let mut unknown = SimulationContext::new(SimulationSeed(42));
+    unknown
+        .emotions
+        .insert(SimId(999), vec![emotion(EmotionKind::Joy, 10, 0, Some(20))]);
+    assert_eq!(
+        validate_social_state(&world, &unknown),
+        Err("invalid social emotion state")
+    );
+
+    // Expired-but-coherent emotion at a later validation tick is inert and
+    // tolerated (maintenance removes it); incoherent expiry stays rejected.
+    let mut later_world = social_world();
+    later_world.time = GameTime::new(Tick(30));
+    let mut expired = SimulationContext::new(SimulationSeed(42));
+    expired
+        .emotions
+        .insert(SimId(1), vec![emotion(EmotionKind::Joy, 10, 0, Some(20))]);
+    assert_eq!(validate_social_state(&later_world, &expired), Ok(()));
+    // Positive control at the same later tick: still-live emotion passes.
+    let mut live = SimulationContext::new(SimulationSeed(42));
+    live.emotions
+        .insert(SimId(1), vec![emotion(EmotionKind::Joy, 10, 25, Some(45))]);
+    assert_eq!(validate_social_state(&later_world, &live), Ok(()));
+}

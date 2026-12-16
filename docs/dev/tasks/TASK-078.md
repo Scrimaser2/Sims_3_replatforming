@@ -1,10 +1,10 @@
 ---
 id: TASK-078
 title: "Household and Multi-Lot Routine"
-status: in_progress
-current_step: test
+status: done
+current_step: done
 step_status: completed
-updated: 2026-10-05
+updated: 2026-10-06
 ---
 
 # Цель
@@ -84,12 +84,12 @@ TASK-075..077.
 | Этап | Готово | Состояние | Дата | Результат / основание |
 |---|---|---|---|---|
 | spec | - [x] | completed | 2026-10-05 | Зафиксированы текущий runtime boundary, opt-in home/public/home contract, recovery/compatibility acceptance и recommendation по lot-local topology; product code/tests не менялись. |
-| impl | - [x] | completed | 2026-10-05 | После review добавлены monotonic progress-specific reservation IDs и conditional release; stale cancel больше не снимает claims нового route. App orchestration вынесена в retained `HouseholdRoutineSession` с one-tick `step`, retry/exhaustion, typed interruption/failure, report/cleanup и fixture mutation seam для failure-path tests. Scoped rustfmt, workspace fmt check, workspace all-target check и diff check прошли; tests не менялись/не запускались. Предыдущие test receipts устарели; ожидается явный `test`. |
-| test | - [x] | completed | 2026-10-05 | `cargo test -p replatform-navigation` — 26/26 + doc-tests; `cargo test -p replatform-persistence household` — 10/10; `cargo test -p replatform-app --test household_routine` — 4/4, включая transient no-route retry, typed retry exhaustion cleanup и interruption cleanup; `cargo run -p replatform-app --bin replatform-headless -- --household-routine-alpha` — home→public→home, complete=true, reservations_released=true, leases_released=true. `cargo fmt --all -- --check` и `git diff --check` прошли. Полный workspace, GUI и production runtime не проверялись. Ожидается явный переход к `review`. |
-| review | - [ ] | pending | 2026-10-05 | Previous candidate review `CHANGES REQUESTED` сохранён ниже; нужен новый независимый review после corrective test. |
-| quality | - [ ] | pending | - | Установленный workspace quality workflow. |
-| docs | - [ ] | pending | - | Зафиксировать фактический результат/evidence/residuals. |
-| done | - [ ] | pending | - | Отдельный явный переход. |
+| impl | - [x] | completed | 2026-10-05 | В `start_macro_route_progress` добавлен локальный ownership-обоснованный allow без public API/callsite changes; `validate_macro_plan` predicate заменён на `is_none_or(|cells| cells.is_empty())`. Scoped rustfmt, `cargo check -p replatform-app --all-targets`, full workspace Clippy `-D warnings`, diff check прошли. Test files не менялись/не запускались. |
+| test | - [x] | completed | 2026-10-05 | `cargo test -p replatform-world` — 4/4, включая BudgetExceeded/retry regression; `cargo test -p replatform-navigation` — 26/26 + doc-tests; `cargo test -p replatform-app --test household_routine` — 4/4. `git diff --check` прошёл. Full workspace tests остаются частью следующего quality gate; GUI/production не проверялись. Ожидается отдельный переход к `review`. |
+| review | - [x] | completed | 2026-10-06 | Два свежих independent `gpt-6-luna high` blind review commit `2499c6db071df446c01fff4c7bb1b2d17a803750` одобрили без findings; затем провели reciprocal critique и согласились. Подробный binding и evidence limits записаны ниже. |
+| quality | - [x] | completed | 2026-10-06 | На exact commit `2499c6db071df446c01fff4c7bb1b2d17a803750` прошли `cargo fmt --all -- --check`, `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, serial `cargo test --workspace --quiet -- --test-threads=1`, default и TASK-078 opt-in headless smokes, `git diff --check`. Полный Clippy больше не находит findings. Workspace tests: app 117/117 (544.32s), performance 9/9, navigation 26/26, simulation 131/131 и остальные suites passed. Default replay: Tick 1728015, hash 4934821821064291360, digest 628143981352285991; opt-in home→public→home complete, reservations/leases released. GUI/production runtime не проверялись. Ожидается отдельный переход к `docs`. |
+| docs | - [x] | completed | 2026-10-06 | Итог implementation, final review/quality candidate, точные проверки и unverified boundaries записаны ниже и в project snapshot. Следующий явный переход — `done`. |
+| done | - [x] | completed | 2026-10-06 | TASK-078 закрыта после завершения всех workflow stages; verified boundary и residuals остаются ограниченными записанными headless/test evidence. |
 
 ## Workflow
 
@@ -98,10 +98,10 @@ TASK-075..077.
 | spec | completed |
 | impl | completed |
 | test | completed |
-| review | pending |
-| quality | pending |
-| docs | pending |
-| done | pending |
+| review | completed |
+| quality | completed |
+| docs | completed |
+| done | completed |
 
 ## Corrective implementation receipt (2026-10-05)
 
@@ -123,6 +123,80 @@ TASK-075..077.
 - Изменены только production files `crates/navigation/src/macro_routes.rs`, `crates/app/src/household_routine.rs`, `crates/app/src/lib.rs`; tests не менялись и не запускались.
 - Evidence: scoped rustfmt, `cargo fmt --all -- --check`, `cargo check --workspace --all-targets`, `git diff --check` — успешно. Behavioral evidence ожидает явного перехода к `test`.
 
+### Corrective implementation round 3 (2026-10-05)
+
+- `StreamingState::acquire_interest` после собственного успешного `begin_load` при ошибке `complete_load` переводит оставшийся `Loading` обратно в `Requested` и возвращает исходный `StreamFailure`. Это закрывает stuck-state при `BudgetExceeded` и позволяет следующему acquisition повторить переход.
+- Изменён только production file `crates/world/src/lib.rs`; tests не редактировались и не запускались.
+- Evidence: `rustfmt --edition 2021 crates/world/src/lib.rs`, `cargo check -p replatform-world`, `git diff --check` — успешно. Behavioral regression ожидает явного перехода к `test`.
+
+## Corrective test round 3 (2026-10-05)
+
+- Добавлен regression `failed_budgeted_acquisition_can_be_retried_after_capacity_is_freed` в `crates/world/src/lib.rs`. Он воспроизводит budget exhaustion на второй streaming region, проверяет typed `BudgetExceeded`, retryable `Requested`, нулевой lease и успешный retry после освобождения/eviction первой region. Предыдущая реализация оставляла бы `Loading` и провалила status/retry assertions.
+- `cargo test -p replatform-world` — 4/4; `cargo test -p replatform-navigation` — 26/26; `cargo test -p replatform-app --test household_routine` — 4/4.
+- `cargo run -p replatform-app --bin replatform-headless -- --household-routine-alpha` успешно завершился: visited `[LotId(1), LotId(4), LotId(1)]`, `complete=true`, `reservations_released=true`, `leases_released=true`.
+- `rustfmt --edition 2021 --check crates/world/src/lib.rs` и `git diff --check` прошли. Household persistence 10/10 из предыдущего test receipt не повторялся: persistence/serialization код этим исправлением не менялся. Workspace-wide tests, GUI и production runtime не проверялись. Следующий этап `review` требует отдельного подтверждения.
+
+## Candidate-bound independent review round 4 (2026-10-05)
+
+- Candidate: commit `7ebb272e1bced512b6d927620b29e3224db61bb2`; tree `83faeaccd510c608b4386bc42083808248e8d186`; parent `bef30cea6f74407e39674be3663d04928a719a3c`. Review scope: committed diff only (`crates/world/src/lib.rs`) and the bounded retry contract; uncommitted task/roadmap bookkeeping plus `.DS_Store`/`target` excluded.
+- Formal pass использовал двух свежих независимых `gpt-6-luna high` агентов, которым contract был передан напрямую; им было указано не читать task/roadmap/review history. Оба blind verdict: **APPROVED**, findings нет. После чтения отчётов друг друга оба повторно подтвердили вердикт; технических разногласий нет.
+- Оба проверили, что acquisition восстанавливает только собственный `Loading` в `Requested`, возвращает исходный `StreamFailure`, не увеличивает lease count на ошибке, а regression провалился бы на parent commit из-за оставшегося `Loading`. Прямые navigation callers освобождают ранее приобретённые ресурсы.
+- Ранее запущенные exploratory reports не включены в независимый итог: их исполнители обнаружили в TASK-078 исторические review entries. Чистый formal pass не использовал task/history file.
+- Reviewers не запускали tests/build и не редактировали файлы. Test evidence данного candidate ранее зафиксировано отдельно: world 4/4, navigation 26/26, app integration 4/4, opt-in headless smoke; full workspace, GUI и production runtime не проверялись.
+- Итог round 4: **APPROVED**. Текущий этап `review` завершён; следующий переход к `quality` требует отдельного подтверждения.
+
+## Quality run (2026-10-05)
+
+- `cargo fmt --all -- --check` — passed.
+- `cargo check --workspace --all-targets` — passed.
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings` — failed: `crates/navigation/src/macro_routes.rs:174` `clippy::too_many_arguments` on `start_macro_route_progress` and `:372` `clippy::nonminimal_bool` in `validate_macro_plan`. `git blame` shows both spans introduced by TASK-078 commit `6122e283`; therefore these are in-scope quality findings, not unrelated baseline warnings.
+- `cargo clippy -p replatform-world --all-targets --all-features -- -D warnings` — passed for the directly changed crate.
+- `cargo test --workspace --quiet -- --test-threads=1` — passed; app library 117/117 in 535.59s, performance 9/9, navigation 26/26, simulation 131/131 and all remaining workspace unit/integration/doc test processes reported success.
+- Default headless `cargo run -p replatform-app --bin replatform-headless` — passed: Tick `1728015`, replay hash `4934821821064291360`, digest `628143981352285991`.
+- `cargo run -p replatform-app --bin replatform-headless -- --household-routine-alpha` — passed: visited `[LotId(1), LotId(4), LotId(1)]`, `complete=true`, reservations/leases released.
+- `git diff --check` — passed. Full workspace Clippy is the remaining failed gate. No quality-stage source changes were made; requested lint corrections require an explicit backward transition to `impl`. If approved, affected tests, review, and quality evidence must be refreshed.
+
+## Corrective implementation round 4 (2026-10-05)
+
+- Начат после quality Clippy findings и явного возврата к `impl`. `start_macro_route_progress` сохраняет established explicit-owner API: локальный `clippy::too_many_arguments` allow обоснован независимыми topology/streaming/reservation/world/context ownership boundaries и route identity/timing inputs; это соответствует существующим app adapter patterns и не вводит искусственный публичный request wrapper.
+- `validate_macro_plan` использует `is_none_or(|cells| cells.is_empty())` для явного отсутствующего/пустого cell-list predicate.
+- Public signature и callsites сохранены; test sources не изменялись. Evidence: `rustfmt --edition 2021 --check crates/navigation/src/macro_routes.rs crates/app/src/household_routine.rs crates/navigation/src/test_modules/macro_progress.rs`, `cargo check -p replatform-app --all-targets`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `git diff --check` — passed. Tests не запускались на impl этапе. Предыдущие test/review/quality receipts сохранены как история; повторная behavioral verification требует отдельного `test`.
+
+## Corrective test round 4 (2026-10-05)
+
+- `cargo test -p replatform-world` — 4/4 + doc-tests (0), включая `failed_budgeted_acquisition_can_be_retried_after_capacity_is_freed`.
+- `cargo test -p replatform-navigation` — 26/26 + doc-tests (0).
+- `cargo test -p replatform-app --test household_routine` — 4/4, включая retry, exhaustion cleanup, interruption cleanup и deterministic round trip.
+- `git diff --check` прошёл. Полный workspace tests и default/opt-in headless smokes входят в следующий `quality`; GUI/production runtime не проверялись. Следующий этап `review` требует отдельного подтверждения.
+
+## Candidate-bound independent review round 5 (2026-10-06)
+
+- Candidate: commit `2499c6db071df446c01fff4c7bb1b2d17a803750`; tree `f28d636a8b12167b8d2ce0168496d34cf6c1bc21`; parent `7ebb272e1bced512b6d927620b29e3224db61bb2`. Review scope: committed diff in `crates/navigation/src/macro_routes.rs`, surrounding validator/callers and workspace MSRV; no task/roadmap/history files in blind prompts.
+- Два свежих независимых `gpt-6-luna high` агента провели blind passes, затем обменялись отчётами и выполнили reciprocal critique. Оба initial и final verdict: **APPROVED**, findings и разногласий нет.
+- Confirmed: `Option::is_none_or` доступен на Rust MSRV 1.94; predicate по-прежнему отклоняет отсутствующий/пустой `lot_cells` и принимает непустой список; `start_macro_route_progress` public signature и owner boundaries неизменны; scoped lint allowance сопровождается ownership rationale.
+- Reviewers не запускали tests/build и не меняли файлы. Предыдущие test receipts принадлежат этому candidate; full workspace tests/default+opt-in headless smokes ожидают quality retry. GUI/production runtime не проверялись.
+- Итог round 5: **APPROVED**. Этап review завершён; следующий переход к `quality` требует отдельного подтверждения.
+
+## Quality retry (2026-10-06)
+
+- Candidate binding: `2499c6db071df446c01fff4c7bb1b2d17a803750`, tree `f28d636a8b12167b8d2ce0168496d34cf6c1bc21`.
+- `cargo fmt --all -- --check` — passed.
+- `cargo check --workspace --all-targets` — passed.
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings` — passed; prior `too_many_arguments` is covered by documented local owner-boundary rationale, and `nonminimal_bool` is resolved.
+- `cargo test --workspace --quiet -- --test-threads=1` — passed. App 117/117 in 544.32s, performance 9/9, navigation 26/26, simulation 131/131; all remaining workspace unit/integration/doc test processes reported success.
+- Default headless `cargo run -p replatform-app --bin replatform-headless` — passed: Tick `1728015`, replay hash `4934821821064291360`, digest `628143981352285991`.
+- Opt-in `cargo run -p replatform-app --bin replatform-headless -- --household-routine-alpha` — passed: home→public→home, `complete=true`, reservations/leases released.
+- `git diff --check` — passed. GUI and production runtime remain unverified. Следующий этап `docs` требует отдельного подтверждения.
+
+## Итог docs (2026-10-06)
+
+- TASK-078 добавляет opt-in bounded household routine home→назначенный public lot→home. App-owned session удерживает route progress между ticks, выполняет bounded retry/exhaustion и cleanup при success, interruption и terminal failure. Navigation владеет validated macro traversal, эксклюзивными reservation claims, movement progress и region leases; world topology содержит backward-compatible lot-local cell topology. Ошибка budgeted streaming acquisition возвращает собственное состояние в retryable `Requested`.
+- Изменённые product modules за реализацию и corrective rounds: `crates/app/src/household_routine.rs`, `crates/app/src/lib.rs`, `crates/navigation/src/macro_routes.rs`, `crates/world/src/lib.rs`; regression coverage включает `crates/app/tests/household_routine.rs`, `crates/navigation/src/test_modules/macro_progress.rs` и world streaming tests в `crates/world/src/lib.rs`. `DistrictLayout::lot_cells` использует serde default и опускает пустое значение, сохраняя legacy serialized representation; schema version не менялась.
+- Финальная независимая candidate-bound review round 5 одобрена двумя `gpt-6-luna high` reviewers после blind passes и reciprocal critique, без findings и разногласий. Approval относится к commit `2499c6db071df446c01fff4c7bb1b2d17a803750`; reviewers не запускали проверки.
+- На этом commit прошли fmt, workspace all-target check, full workspace Clippy `-D warnings`, serial workspace tests и оба headless runs. Полный workspace: app 117/117, performance 9/9, navigation 26/26, simulation 131/131 и остальные suites passed. Default replay: Tick 1728015, hash `4934821821064291360`, digest `628143981352285991`. Opt-in smoke завершил home→public→home и подтвердил освобождение reservations/leases. Полный список команд и receipts сохранён в `Quality retry` выше.
+- Verified boundary — локальная deterministic opt-in/headless alpha slice и перечисленные тестовые сценарии. GUI/player flow, production runtime, asynchronous streaming, production-scale workload и общий scheduler auto-dispatch для outbound trip не подтверждены. Полный транспорт, свободный выбор leisure destination и cross-district routing вне scope.
+- Документационный этап завершён; task остаётся `in_progress`. Следующий шаг — отдельное подтверждение `done`.
+
 ## Candidate-bound independent review (2026-10-05)
 
 - Candidate: commit `54703dd60cf23d0bffc428318a03b1c5674de5f2`; tree `e38c12b77e17aff4e39410804840e93f5ff85b24`; parent `6122e2831cc8664cfccab2b0c4b03c92fb0638e8`. Scope был ограничен committed diff и acceptance TASK-078; uncommitted task/roadmap bookkeeping и untracked `.DS_Store`/`target` исключены. SHA-256 изменённых файлов в candidate: app `acd53db373f4f1d4745dc4c8053001c5bc56dc17ea7524ab4bb8fbcd0c0d0e70`; navigation `abf999c05e06e69c09ae1a216bb7b3e374e5c1c966b8a81760e02c0b288397c4`; nav tests `b0e213f8da98dee322755a1e591b319014de545d002acd12d30c364162f04744`; persistence tests `14e90edddaa6ff032cdb36a39af08a76f7a141821976341e3311673692f92d1f`; world `335419e29deedc1380f1c6f99df9acc471c15e84d02db2bc82143698af1bb730`; task/roadmap hashes относятся к commit snapshot до этого review receipt.
@@ -132,6 +206,14 @@ TASK-075..077.
 - Strengths подтверждены обоими: пустой `lot_cells` опускается при serialization; progress non-cloneable и exclusive per Sim; reservation ownership сверяется перед advance; duration и intermediate-region leases соблюдаются; alpha fixture согласует region references и валидируется; final edge regression покрыта.
 - Reviewers не запускали tests/build и не редактировали файлы. Верификация относится к orchestration test receipts TASK-078, не к работе reviewers. GUI, production runtime и injected app failure/exhaustion остаются unverified.
 - Overall verdict: **CHANGES REQUESTED**. Требуется явный corrective `impl`; после этого повторить затронутые tests и заново провести candidate-bound review.
+
+## Candidate-bound independent review round 3 (2026-10-05)
+
+- Candidate: commit `bef30cea6f74407e39674be3663d04928a719a3c`; parent `54703dd60cf23d0bffc428318a03b1c5674de5f2`; tree `86174572b40b15cb72c15e7c0b0e2a46315fc910`. Review scope ограничен committed candidate и acceptance TASK-078; task/roadmap bookkeeping, `.DS_Store` и `target/` исключены.
+- Два свежих независимых агента `gpt-6-luna high` выполнили blind review, затем взаимно изучили отчёты и провели critique. Reviewer A сначала одобрил candidate, Critic B вынес `CHANGES REQUESTED`; после проверки finding A изменил verdict на `CHANGES REQUESTED`. Critic B подтвердил P2 и отсутствие remaining disagreement.
+- **[P2] Failed region acquisition can strand streaming status at `Loading`.** `acquire_interest` переводит `Requested` в `Loading`, затем `complete_load` может вернуть `BudgetExceeded` до завершения перехода; lease не выдаётся. В `start_macro_route_progress` cleanup освобождает только ранее успешно собранные регионы, поэтому не очищает failing region. Повторная попытка не может вызвать `begin_load` для `Loading` и получает `InvalidTransition` (`crates/world/src/lib.rs:242-295`; `crates/navigation/src/macro_routes.rs:197-205`). Route discovery фильтрует незагруженные регионы, поэтому сценарий относится к ставшему stale плану/изменению residency между публичными find и start boundaries, а не к обычному немедленному старту свежего плана. Рецензенты согласны с дефектом и P2 severity; фиксация acquisition как transactional либо возврат failing region в retryable state и regression на BudgetExceeded/retry рекомендованы.
+- Reviewers не запускали tests/build и не редактировали файлы. Зафиксированный ранее test evidence остаётся orchestration evidence для этого candidate; review сам по себе не добавляет behavioral verification. Production runtime и GUI не проверялись.
+- Итог round 3: **CHANGES REQUESTED (P2)**. Текущий шаг `review` завершён; corrective `impl` требует отдельного явного перехода пользователя.
 
 ## Candidate-bound independent review
 

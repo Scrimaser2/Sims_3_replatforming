@@ -779,7 +779,9 @@ fn birth_policy_aligns_sorted_candidates_with_generic_budget() {
 }
 
 #[test]
-fn birth_policy_rejects_non_canonical_world_order_without_planning() {
+fn birth_policy_is_deterministic_for_non_canonical_world_order() {
+    // M-S-05: stored order must not silently disable policy; builders sort
+    // a borrowed view by SimId, so reversed order yields the canonical plan.
     let mut world = demo_world();
     world.sims.push(Sim {
         id: SimId(2),
@@ -789,16 +791,21 @@ fn birth_policy_rejects_non_canonical_world_order_without_planning() {
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
-    world.sims.swap(0, 1);
     let context = SimulationContext::new(SimulationSeed(42));
     let config = AutonomousPolicyConfig {
         enabled_stages: [AutonomousPolicyStage::Birth].into_iter().collect(),
         ..AutonomousPolicyConfig::default()
     };
+    let canonical_plan = build_autonomous_policy_plan(&world, &context, &config);
+    let canonical_births = build_autonomous_birth_requests(&world, &context);
 
+    world.sims.swap(0, 1);
     let plan = build_autonomous_policy_plan(&world, &context, &config);
-    assert!(plan.candidates.is_empty());
-    assert!(build_autonomous_birth_requests(&world, &context).is_empty());
+    assert_eq!(plan, canonical_plan);
+    assert_eq!(
+        build_autonomous_birth_requests(&world, &context),
+        canonical_births
+    );
 }
 
 #[test]
@@ -926,5 +933,297 @@ fn successful_birth_records_cooldown_but_failed_birth_does_not() {
     assert_eq!(
         context.population.failed[&PopulationEventId(1)].code,
         PopulationFailureCode::PolicyBoundExceeded
+    );
+}
+
+fn birth_clamp_fixture(
+    sim_count: u64,
+    positive_pairs: &[(u64, u64)],
+    max_parent_candidates: usize,
+    max_pairs_per_step: usize,
+    max_births_per_step: usize,
+    max_candidates_per_stage: usize,
+) -> (WorldState, SimulationContext) {
+    let world = WorldState {
+        time: GameTime::new(Tick(10)),
+        sims: (1..=sim_count)
+            .map(|id| Sim {
+                id: SimId(id),
+                household: HouseholdId(1),
+                hunger: Motive::default(),
+                social_need: Motive::default(),
+                actions: ActionQueue::new(),
+                next_action_id: 1,
+            })
+            .collect(),
+        households: vec![Household { id: HouseholdId(1) }],
+        ..WorldState::default()
+    };
+    let mut context = SimulationContext::new(SimulationSeed(99));
+    context.lifecycle.policy = LifeStagePolicy {
+        newborn_ticks: 0,
+        elder_ticks: u64::MAX,
+    };
+    for sim in &world.sims {
+        context.lifecycle.records.insert(
+            sim.id,
+            SimLifecycle {
+                birth_tick: Tick(0),
+                stage: LifeStage::Adult,
+                death_tick: None,
+                death_cause: None,
+            },
+        );
+    }
+    for &(first, second) in positive_pairs {
+        context.relationships.insert(
+            RelationshipKey::new(SimId(first), SimId(second)).expect("distinct parents"),
+            RelationshipState {
+                affinity: SOCIAL_POSITIVE_THRESHOLD,
+                ..RelationshipState::default()
+            },
+        );
+    }
+    context.autonomous_policy.max_candidates_per_stage = max_candidates_per_stage;
+    context
+        .autonomous_policy
+        .enabled_stages
+        .insert(AutonomousPolicyStage::Birth);
+    context.autonomous_birth = AutonomousBirthConfig {
+        max_parent_candidates,
+        max_pairs_per_step,
+        max_births_per_step,
+        cooldown_ticks: 1,
+        max_household_members: None,
+    };
+    (world, context)
+}
+
+#[test]
+fn autonomous_birth_external_limits_are_clamped_to_canonical_caps() {
+    // Generated-request cap: even (1, x) for every x plus (2, 3) yields
+    // exactly the policy request capacity, not more.
+    let mut abundant_pairs: Vec<(u64, u64)> = (2..=300).map(|second| (1, second)).collect();
+    abundant_pairs.push((2, 3));
+    let (world, context) = birth_clamp_fixture(
+        300,
+        &abundant_pairs,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+    );
+    let requests = build_autonomous_birth_requests(&world, &context);
+    assert_eq!(requests.len(), AUTONOMOUS_POLICY_REQUEST_CAPACITY);
+    assert_eq!(
+        requests.last().map(|request| &request.kind),
+        Some(&PopulationEventKind::BirthRequest {
+            parents: vec![SimId(2), SimId(3)],
+            household_id: HouseholdId(1),
+            birth_tick: Tick(10),
+        })
+    );
+
+    // Candidate-window cap: a pair wholly beyond the examined window is
+    // invisible, while the same setup inside the window still works.
+    let (world, context) = birth_clamp_fixture(
+        300,
+        &[(299, 300)],
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+    );
+    assert!(build_autonomous_birth_requests(&world, &context).is_empty());
+    let (world, context) = birth_clamp_fixture(
+        300,
+        &[(1, 2)],
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+    );
+    assert_eq!(build_autonomous_birth_requests(&world, &context).len(), 1);
+
+    // Pair-enumeration cap: the final pair of 100 candidates is the
+    // 4_950th considered pair, beyond AUTONOMOUS_BIRTH_PAIR_CAPACITY, so
+    // enumeration stops before reaching it.
+    let (world, context) = birth_clamp_fixture(
+        100,
+        &[(99, 100)],
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+    );
+    assert!(build_autonomous_birth_requests(&world, &context).is_empty());
+    let (world, context) = birth_clamp_fixture(
+        100,
+        &[(1, 2)],
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+    );
+    assert_eq!(build_autonomous_birth_requests(&world, &context).len(), 1);
+
+    // Zero pair budget is a legitimate configuration yielding nothing.
+    let (world, context) = birth_clamp_fixture(2, &[(1, 2)], usize::MAX, 0, usize::MAX, usize::MAX);
+    assert!(build_autonomous_birth_requests(&world, &context).is_empty());
+}
+
+#[test]
+fn cross_tick_death_duplicate_does_not_consume_event_id() {
+    let mut world = demo_world();
+    world.time.tick = Tick(20);
+    world.sims.push(Sim {
+        id: SimId(2),
+        household: HouseholdId(1),
+        hunger: Motive::default(),
+        social_need: Motive::default(),
+        actions: ActionQueue::new(),
+        next_action_id: 1,
+    });
+    let mut context = SimulationContext::new(SimulationSeed(61));
+    context.lifecycle.policy = LifeStagePolicy {
+        newborn_ticks: 0,
+        elder_ticks: 10,
+    };
+    for id in [SimId(1), SimId(2)] {
+        context.lifecycle.records.insert(
+            id,
+            SimLifecycle {
+                birth_tick: Tick(0),
+                stage: LifeStage::Elder,
+                death_tick: None,
+                death_cause: None,
+            },
+        );
+    }
+    let config = AutonomousPolicyConfig {
+        enabled_stages: [AutonomousPolicyStage::Mortality].into_iter().collect(),
+        ..AutonomousPolicyConfig::default()
+    };
+    let plan = build_autonomous_policy_plan(&world, &context, &config);
+    let death = |sim_id: u64, tick: u64, cause: DeathCause| AutonomousPolicyRequest {
+        stage: AutonomousPolicyStage::Mortality,
+        due_tick: Tick(tick),
+        kind: PopulationEventKind::Death {
+            sim_id: SimId(sim_id),
+            cause,
+            death_tick: Tick(tick),
+        },
+    };
+
+    let first = enqueue_autonomous_policy_requests(
+        &mut context,
+        &config,
+        &plan,
+        std::slice::from_ref(&death(1, 20, DeathCause::Natural)),
+    );
+    assert_eq!(
+        first.outcomes,
+        [AutonomousPolicyRequestOutcome::Queued(PopulationEventId(0))]
+    );
+    assert_eq!(context.population.next_event_id, 1);
+
+    // Cross-tick, cross-cause duplicate for the same subject: already
+    // present, and crucially no event id is burned.
+    let duplicate = enqueue_autonomous_policy_requests(
+        &mut context,
+        &config,
+        &plan,
+        std::slice::from_ref(&death(1, 25, DeathCause::Scenario)),
+    );
+    assert_eq!(
+        duplicate.outcomes,
+        [AutonomousPolicyRequestOutcome::AlreadyPresent]
+    );
+    assert_eq!(context.population.next_event_id, 1);
+    assert_eq!(context.population.pending.len(), 1);
+
+    // Positive control: a fresh Death for another subject still allocates
+    // the very next id.
+    let fresh = enqueue_autonomous_policy_requests(
+        &mut context,
+        &config,
+        &plan,
+        std::slice::from_ref(&death(2, 25, DeathCause::Natural)),
+    );
+    assert_eq!(
+        fresh.outcomes,
+        [AutonomousPolicyRequestOutcome::Queued(PopulationEventId(1))]
+    );
+    assert_eq!(context.population.next_event_id, 2);
+    assert_eq!(context.population.pending.len(), 2);
+}
+
+#[test]
+fn policy_capacity_rejection_does_not_consume_event_id() {
+    let world = demo_world();
+    let mut context = SimulationContext::new(SimulationSeed(62));
+    let config = career_config();
+    let plan = build_autonomous_policy_plan(&world, &context, &config);
+    context.population.policy.event_capacity = 0;
+
+    let rejected = enqueue_autonomous_policy_requests(
+        &mut context,
+        &config,
+        &plan,
+        std::slice::from_ref(&career_request(1, 0)),
+    );
+    assert_eq!(
+        rejected.outcomes,
+        [AutonomousPolicyRequestOutcome::Rejected(
+            AutonomousPolicyRequestError::Enqueue(PopulationEnqueueError::CapacityExceeded)
+        )]
+    );
+    assert_eq!(context.population.next_event_id, 0);
+    assert!(context.population.pending.is_empty());
+
+    // Positive control: freed capacity queues with the unconsumed id 0.
+    context.population.policy.event_capacity = 1;
+    let queued = enqueue_autonomous_policy_requests(
+        &mut context,
+        &config,
+        &plan,
+        std::slice::from_ref(&career_request(1, 0)),
+    );
+    assert_eq!(
+        queued.outcomes,
+        [AutonomousPolicyRequestOutcome::Queued(PopulationEventId(0))]
+    );
+    assert_eq!(context.population.next_event_id, 1);
+}
+
+#[test]
+fn policy_builders_are_deterministic_for_non_canonical_sim_order() {
+    // M-S-05: reversed stored order must not silently disable policy.
+    let mut world = demo_world();
+    world.sims.push(Sim {
+        id: SimId(2),
+        household: HouseholdId(1),
+        hunger: Motive::default(),
+        social_need: Motive::default(),
+        actions: ActionQueue::new(),
+        next_action_id: 1,
+    });
+    let context = SimulationContext::new(SimulationSeed(7));
+    let config = career_config();
+    let canonical_plan = build_autonomous_policy_plan(&world, &context, &config);
+    assert!(!canonical_plan.candidates.is_empty());
+    let canonical_births = build_autonomous_birth_requests(&world, &context);
+    let canonical_mortality = build_autonomous_mortality_requests(&world, &context);
+
+    world.sims.reverse();
+    let reversed_plan = build_autonomous_policy_plan(&world, &context, &config);
+    assert_eq!(reversed_plan, canonical_plan);
+    assert_eq!(
+        build_autonomous_birth_requests(&world, &context),
+        canonical_births
+    );
+    assert_eq!(
+        build_autonomous_mortality_requests(&world, &context),
+        canonical_mortality
     );
 }

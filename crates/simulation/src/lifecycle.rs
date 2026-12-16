@@ -1,6 +1,6 @@
 use super::{
-    prune_social_state, GameTime, HouseholdId, Sim, SimId, SimulationContext, Tick, TraceEvent,
-    WorldState, TICKS_PER_DAY,
+    prune_social_state, EconomicEventKey, GameTime, HouseholdId, Sim, SimId, SimulationContext,
+    Tick, TraceEvent, WorkStatus, WorkTransition, WorkTransitionKey, WorldState, TICKS_PER_DAY,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -161,6 +161,7 @@ pub enum LifecycleError {
     InvalidDeathTick,
     AlreadyDead(SimId),
     ActiveWorkReference(SimId),
+    PendingWorkIncome(SimId),
     EconomyReferenceRequiresPolicy(HouseholdId),
 }
 
@@ -258,6 +259,49 @@ pub fn advance_lifecycle(
     changed
 }
 
+/// Why a Sim's work schedules still block retirement, if they do.
+///
+/// This is the single classification shared by `retire_sim` and estate
+/// planning so both paths reclaim terminal work identically: only
+/// `Scheduled`/`Running` schedules are active work, and a `Completed`
+/// schedule whose income has not been applied yet is pending income that
+/// must be settled before death. Every other terminal schedule (settled
+/// `Completed`, `Missed`, `Interrupted`, `Unavailable`) does not block.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RetirementWorkBlock {
+    Active,
+    PendingIncome,
+}
+
+pub(crate) fn retirement_work_block(
+    context: &SimulationContext,
+    sim_id: SimId,
+) -> Option<RetirementWorkBlock> {
+    let mut pending_income = false;
+    for schedule in context
+        .work_schedules
+        .values()
+        .filter(|schedule| schedule.sim_id == sim_id)
+    {
+        match schedule.status {
+            WorkStatus::Scheduled | WorkStatus::Running => {
+                return Some(RetirementWorkBlock::Active);
+            }
+            WorkStatus::Completed => {
+                let key = EconomicEventKey::WorkCompletion(WorkTransitionKey {
+                    schedule_id: schedule.id,
+                    transition: WorkTransition::WorkCompleted,
+                });
+                if !context.economy.applied_events.contains_key(&key) {
+                    pending_income = true;
+                }
+            }
+            WorkStatus::Missed | WorkStatus::Interrupted | WorkStatus::Unavailable => {}
+        }
+    }
+    pending_income.then_some(RetirementWorkBlock::PendingIncome)
+}
+
 pub fn retire_sim(
     world: &mut WorldState,
     context: &mut SimulationContext,
@@ -282,13 +326,16 @@ pub fn retire_sim(
     if context.lifecycle.events.len() >= LIFECYCLE_EVENT_CAPACITY {
         return Err(LifecycleError::CapacityExceeded);
     }
-    if context
-        .work_schedules
-        .values()
-        .any(|schedule| schedule.sim_id == sim_id)
-    {
-        return Err(LifecycleError::ActiveWorkReference(sim_id));
+    match retirement_work_block(context, sim_id) {
+        Some(RetirementWorkBlock::Active) => {
+            return Err(LifecycleError::ActiveWorkReference(sim_id));
+        }
+        Some(RetirementWorkBlock::PendingIncome) => {
+            return Err(LifecycleError::PendingWorkIncome(sim_id));
+        }
+        None => {}
     }
+    let birth_tick = record.birth_tick;
     let household = world
         .sims
         .iter()
@@ -310,9 +357,19 @@ pub fn retire_sim(
     {
         return Err(LifecycleError::EconomyReferenceRequiresPolicy(household));
     }
+    // Reclaim: terminal schedules stay as historical records (settled income
+    // transactions reference them) but must not remain due for dead Sims.
+    let terminal_schedule_ids = context
+        .work_schedules
+        .values()
+        .filter(|schedule| schedule.sim_id == sim_id)
+        .map(|schedule| schedule.id)
+        .collect::<Vec<_>>();
+    let frozen_stage = context.lifecycle.policy.stage_at(birth_tick, death_tick);
     let Some(record) = context.lifecycle.records.get_mut(&sim_id) else {
         return Err(LifecycleError::UnknownSim(sim_id));
     };
+    record.stage = frozen_stage;
     record.death_tick = Some(death_tick);
     record.death_cause = Some(cause);
     context.lifecycle.events.insert(key, death_tick);
@@ -324,6 +381,14 @@ pub fn retire_sim(
     context.traits.remove(&sim_id);
     context.emotions.remove(&sim_id);
     context.work_assignments.remove(&sim_id);
+    if !terminal_schedule_ids.is_empty() {
+        context.due_work.retain(|_, ids| {
+            for schedule_id in &terminal_schedule_ids {
+                ids.remove(schedule_id);
+            }
+            !ids.is_empty()
+        });
+    }
     context.due_activities.retain(|_, ids| {
         ids.remove(&sim_id);
         !ids.is_empty()
@@ -362,6 +427,35 @@ pub fn validate_lifecycle_state(
             .is_some_and(|tick| tick < record.birth_tick)
         {
             return Err("lifecycle death precedes birth");
+        }
+        if record.death_tick.is_some_and(|tick| tick > world.time.tick) {
+            return Err("lifecycle death tick is in the future");
+        }
+        if record.death_tick.is_none() != record.death_cause.is_none() {
+            return Err("lifecycle death cause disagrees with death tick");
+        }
+        let stage_reference_tick = record.death_tick.unwrap_or(world.time.tick);
+        let expected_stage = context
+            .lifecycle
+            .policy
+            .stage_at(record.birth_tick, stage_reference_tick);
+        // Live records may lag one step: the scheduler increments world time
+        // after all phases (including Diagnostics), so between steps the
+        // stored stage is as of the previous tick. Dead records are frozen
+        // at death_tick by retire_sim and must match exactly.
+        let lagging_stage =
+            if record.death_tick.is_none() && world.time.tick.0 > record.birth_tick.0 {
+                Some(
+                    context
+                        .lifecycle
+                        .policy
+                        .stage_at(record.birth_tick, Tick(stage_reference_tick.0 - 1)),
+                )
+            } else {
+                None
+            };
+        if record.stage != expected_stage && Some(record.stage) != lagging_stage {
+            return Err("lifecycle stage disagrees with policy");
         }
         if record.death_tick.is_none() && !active_ids.contains(sim_id) {
             return Err("live lifecycle record has no active Sim");

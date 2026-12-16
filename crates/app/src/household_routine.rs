@@ -348,7 +348,8 @@ impl HouseholdRoutineSession {
             .copied()
             .collect::<Vec<_>>();
         for region in baseline_regions {
-            self.fixture
+            let _ = self
+                .fixture
                 .streaming
                 .release_interest(region, self.fixture.world.time.tick.0);
         }

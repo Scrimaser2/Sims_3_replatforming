@@ -1,4 +1,22 @@
 use super::*;
+use replatform_world::Portal;
+
+/// Unified traversal duration for cost, heuristic and reservation windows:
+/// a portal always occupies at least one tick (TASK-101 M-N-04).
+pub(crate) fn traversal_duration(traversal_ticks: u32) -> u32 {
+    traversal_ticks.max(1)
+}
+
+/// Request priority (TASK-101 M-N-08): smaller is higher priority.
+/// Order is `(request_tick, request_sequence, sim_id)` — earlier tick first,
+/// then earlier sequence across Sims at the same tick, then lower `sim_id`.
+pub(crate) fn request_priority(
+    request_tick: Tick,
+    request_sequence: u64,
+    sim_id: SimId,
+) -> (Tick, u64, SimId) {
+    (request_tick, request_sequence, sim_id)
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReservationGrant {
@@ -51,6 +69,14 @@ pub fn find_route(
     while !open.is_empty() {
         open.sort_by_key(|node| (node.estimate, node.cost, node.cell));
         let current = open.remove(0);
+        // Stale open entries (a cheaper entry for this cell was pushed
+        // later) must not consume the expansion bound (TASK-101 M-N-02).
+        if best_cost
+            .get(&current.cell)
+            .is_some_and(|known| current.cost > *known)
+        {
+            continue;
+        }
         expanded_nodes += 1;
         if expanded_nodes > DEFAULT_EXPANSION_BOUND {
             return Err(explanation_for_failure(
@@ -76,9 +102,9 @@ pub fn find_route(
         neighbors.sort_by_key(|portal| portal.id);
         for portal in neighbors {
             let (next, portal_cost) = if portal.from == current.cell {
-                (portal.to, portal.traversal_ticks)
+                (portal.to, traversal_duration(portal.traversal_ticks))
             } else {
-                (portal.from, portal.traversal_ticks)
+                (portal.from, traversal_duration(portal.traversal_ticks))
             };
             let next_cost = current.cost.saturating_add(portal_cost);
             if best_cost
@@ -105,35 +131,76 @@ pub fn find_route(
 }
 
 fn reverse_costs(world: &WorldState, target: CellId) -> BTreeMap<CellId, u32> {
-    let mut distances = BTreeMap::from([(target, 0_u32)]);
+    reverse_costs_with_limit(world, target, MAX_REVERSE_COST_EXPANSIONS)
+}
+
+/// Exact reverse distances to `target` for at most `limit` settled cells.
+///
+/// Only settled (expanded) cells are returned; reaching the bound leaves the
+/// remaining cells without a heuristic entry, which `find_route` treats as
+/// `0`. The heuristic therefore bounds its work (TASK-101 M-N-03) while the
+/// A* search itself still decides the route.
+pub(crate) fn reverse_costs_with_limit(
+    world: &WorldState,
+    target: CellId,
+    limit: usize,
+) -> BTreeMap<CellId, u32> {
+    // Predecessor adjacency is built once per call instead of scanning every
+    // portal for every settled cell.
+    let mut predecessors = BTreeMap::<CellId, Vec<Portal>>::new();
+    for portal in world
+        .layout
+        .portals
+        .iter()
+        .copied()
+        .filter(|portal| portal.open)
+    {
+        predecessors.entry(portal.to).or_default().push(portal);
+        if portal.bidirectional {
+            predecessors.entry(portal.from).or_default().push(portal);
+        }
+    }
+    for portal_list in predecessors.values_mut() {
+        portal_list.sort_by_key(|portal| portal.id);
+    }
+
+    let mut tentative = BTreeMap::from([(target, 0_u32)]);
+    let mut settled = BTreeMap::new();
     let mut frontier = vec![(0_u32, target)];
     while !frontier.is_empty() {
         frontier.sort_by_key(|(cost, cell)| (*cost, *cell));
         let (cost, current) = frontier.remove(0);
-        if distances.get(&current).is_some_and(|known| *known < cost) {
+        if settled.contains_key(&current) {
             continue;
         }
-        for portal in world.layout.portals.iter().copied().filter(|portal| {
-            portal.open
-                && (portal.to == current || (portal.bidirectional && portal.from == current))
-        }) {
+        if tentative.get(&current).is_some_and(|known| *known < cost) {
+            continue;
+        }
+        if settled.len() >= limit {
+            break;
+        }
+        settled.insert(current, cost);
+        let Some(previous_portals) = predecessors.get(&current) else {
+            continue;
+        };
+        for portal in previous_portals {
             let previous = if portal.to == current {
                 portal.from
             } else {
                 portal.to
             };
-            let next_cost = cost.saturating_add(portal.traversal_ticks);
-            if distances
+            let next_cost = cost.saturating_add(traversal_duration(portal.traversal_ticks));
+            if tentative
                 .get(&previous)
                 .is_some_and(|known| *known <= next_cost)
             {
                 continue;
             }
-            distances.insert(previous, next_cost);
+            tentative.insert(previous, next_cost);
             frontier.push((next_cost, previous));
         }
     }
-    distances
+    settled
 }
 
 fn build_route(
@@ -162,7 +229,7 @@ fn build_route(
                 .portals
                 .iter()
                 .find(|portal| portal.id == *portal_id)
-                .map_or(1, |portal| portal.traversal_ticks.max(1))
+                .map_or(1, |portal| traversal_duration(portal.traversal_ticks))
         })
         .collect::<Vec<_>>();
     RoutePlan {
@@ -226,12 +293,34 @@ struct OccupancyReservation {
     request_sequence: u64,
 }
 
+/// Portal and occupancy reservations owned per Sim.
+///
+/// Occupancy model (TASK-101 M-N-05): a moving Sim claims its origin cell at
+/// the departure tick and each entered cell at its arrival tick, exclusively
+/// against other moving Sims at the same tick. Portal reservations claim a
+/// specific `PortalId` for every traversal tick, so parallel portals between
+/// the same cells never alias. Standing Sims (no active route) hold no table
+/// entry: this table has no world-position input, and entering a standing
+/// Sim's cell is an allowed interaction pattern — standing occupancy is
+/// therefore explicitly outside this table's contract.
+///
+/// Lifecycle: `release_sim` (idempotent) and preemption in `try_reserve`
+/// clear *all* state of a Sim (portal/occupancy reservations, active
+/// request, portal plan, replan budget/generation). `expire_before` prunes
+/// time-expired entries; the movement entrypoints additionally release
+/// active requests whose Sim has neither a movement nor any reservation.
 #[derive(Clone, Debug, Eq, PartialEq, Default)]
 pub struct ReservationTable {
     reservations: Vec<Reservation>,
     occupancy: Vec<OccupancyReservation>,
     pub(crate) active_requests: BTreeMap<SimId, RouteRequest>,
-    pub(crate) replan_attempts: BTreeMap<SimId, u32>,
+    /// `(generation, attempts)`; attempts from an older generation are stale.
+    pub(crate) replan_attempts: BTreeMap<SimId, (u64, u32)>,
+    pub(crate) request_generations: BTreeMap<SimId, u64>,
+    /// Planned `PortalId` per step index for each active movement. This is
+    /// the navigation-side equivalent of carrying a `PortalId` in
+    /// `MovementState` for reserved movement (TASK-101 M-N-05).
+    pub(crate) active_portals: BTreeMap<SimId, Vec<PortalId>>,
 }
 
 impl ReservationTable {
@@ -256,12 +345,76 @@ impl ReservationTable {
         })
     }
 
+    pub(crate) fn has_any_reservation(&self, sim_id: SimId) -> bool {
+        self.reservations
+            .iter()
+            .any(|reservation| reservation.sim_id == sim_id)
+            || self
+                .occupancy
+                .iter()
+                .any(|reservation| reservation.sim_id == sim_id)
+    }
+
+    pub(crate) fn active_portal(&self, sim_id: SimId, step_index: usize) -> Option<PortalId> {
+        self.active_portals
+            .get(&sim_id)
+            .and_then(|portals| portals.get(step_index).copied())
+    }
+
     pub(crate) fn active_request(&self, sim_id: SimId) -> Option<RouteRequest> {
         self.active_requests.get(&sim_id).copied()
     }
 
+    /// Replan attempts for the Sim's current request generation. Attempts
+    /// recorded under an older generation (previous request) count as zero.
     pub(crate) fn replan_attempts(&self, sim_id: SimId) -> u32 {
-        self.replan_attempts.get(&sim_id).copied().unwrap_or(0)
+        let generation = self.request_generations.get(&sim_id).copied().unwrap_or(0);
+        self.replan_attempts
+            .get(&sim_id)
+            .and_then(|(tagged, attempts)| (*tagged == generation).then_some(*attempts))
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn set_replan_attempts(&mut self, sim_id: SimId, attempts: u32) {
+        let generation = self.request_generations.get(&sim_id).copied().unwrap_or(0);
+        self.replan_attempts.insert(sim_id, (generation, attempts));
+    }
+
+    /// Starts a new request generation with a full replan budget
+    /// (TASK-101 M-N-01).
+    pub(crate) fn begin_request_generation(&mut self, sim_id: SimId) {
+        let generation = self
+            .request_generations
+            .get(&sim_id)
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(1);
+        self.request_generations.insert(sim_id, generation);
+        self.replan_attempts.insert(sim_id, (generation, 0));
+    }
+
+    fn clear_sim_state(&mut self, sim_id: SimId) {
+        self.reservations
+            .retain(|reservation| reservation.sim_id != sim_id);
+        self.occupancy
+            .retain(|reservation| reservation.sim_id != sim_id);
+        self.active_requests.remove(&sim_id);
+        self.replan_attempts.remove(&sim_id);
+        self.request_generations.remove(&sim_id);
+        self.active_portals.remove(&sim_id);
+    }
+
+    /// Removes portal/occupancy entries with `tick < before` and returns how
+    /// many entries were removed. Active requests are left in place; the
+    /// movement entrypoints release requests left without any reservation or
+    /// movement. Repeated calls are harmless.
+    pub fn expire_before(&mut self, before: Tick) -> usize {
+        let total_before = self.reservations.len() + self.occupancy.len();
+        self.reservations
+            .retain(|reservation| reservation.tick >= before);
+        self.occupancy
+            .retain(|reservation| reservation.tick >= before);
+        total_before - (self.reservations.len() + self.occupancy.len())
     }
 
     pub fn try_reserve(
@@ -275,47 +428,64 @@ impl ReservationTable {
         {
             return Err(RouteFailure::InvalidRoute);
         }
+        // Build the complete request with checked tick arithmetic first, so
+        // an overflowing route fails typedly without mutating the table
+        // (TASK-101 M-N-04).
         let mut requested = Vec::with_capacity(route.portals.len());
         let mut reservation_tick = start_tick;
         for (index, portal_id) in route.portals.iter().copied().enumerate() {
             let from = route.cells[index];
             let to = route.cells[index + 1];
-            let duration = route.traversal_ticks[index].max(1);
+            let duration = traversal_duration(route.traversal_ticks[index]);
             for offset in 0..duration {
+                let tick = reservation_tick
+                    .0
+                    .checked_add(u64::from(offset))
+                    .ok_or(RouteFailure::InvalidRoute)?;
                 requested.push(Reservation {
                     sim_id: request.sim_id,
                     portal_id,
                     from,
                     to,
-                    tick: Tick(reservation_tick.0 + u64::from(offset)),
+                    tick: Tick(tick),
                     request_tick: request.request_tick,
                     request_sequence: request.request_sequence,
                 });
             }
-            reservation_tick = Tick(reservation_tick.0 + u64::from(duration));
+            reservation_tick = Tick(
+                reservation_tick
+                    .0
+                    .checked_add(u64::from(duration))
+                    .ok_or(RouteFailure::InvalidRoute)?,
+            );
         }
-        let requested_occupancy = route
-            .cells
-            .iter()
-            .copied()
-            .skip(1)
-            .enumerate()
-            .scan(start_tick, |arrival_tick, (index, cell)| {
-                let duration = route.traversal_ticks[index].max(1);
-                *arrival_tick = Tick(arrival_tick.0 + u64::from(duration));
-                Some(OccupancyReservation {
-                    sim_id: request.sim_id,
-                    cell,
-                    tick: *arrival_tick,
-                    request_tick: request.request_tick,
-                    request_sequence: request.request_sequence,
-                })
-            })
-            .collect::<Vec<_>>();
-        let incoming_priority = (
+        // Occupancy: origin cell at the departure tick, then each entered
+        // cell at its arrival tick (TASK-101 M-N-05).
+        let mut requested_occupancy = Vec::with_capacity(route.cells.len());
+        let mut arrival_tick = start_tick;
+        for (index, cell) in route.cells.iter().copied().enumerate() {
+            if index > 0 {
+                arrival_tick = Tick(
+                    arrival_tick
+                        .0
+                        .checked_add(u64::from(traversal_duration(
+                            route.traversal_ticks[index - 1],
+                        )))
+                        .ok_or(RouteFailure::InvalidRoute)?,
+                );
+            }
+            requested_occupancy.push(OccupancyReservation {
+                sim_id: request.sim_id,
+                cell,
+                tick: arrival_tick,
+                request_tick: request.request_tick,
+                request_sequence: request.request_sequence,
+            });
+        }
+        let incoming_priority = request_priority(
             request.request_tick,
-            request.sim_id,
             request.request_sequence,
+            request.sim_id,
         );
         let conflicting_reservations = self
             .reservations
@@ -327,10 +497,10 @@ impl ReservationTable {
                     })
             })
             .any(|existing| {
-                (
+                request_priority(
                     existing.request_tick,
-                    existing.sim_id,
                     existing.request_sequence,
+                    existing.sim_id,
                 ) <= incoming_priority
             });
         let conflicting_occupancy = self
@@ -343,10 +513,10 @@ impl ReservationTable {
                     })
             })
             .any(|existing| {
-                (
+                request_priority(
                     existing.request_tick,
-                    existing.sim_id,
                     existing.request_sequence,
+                    existing.sim_id,
                 ) <= incoming_priority
             });
         if conflicting_reservations || conflicting_occupancy {
@@ -371,18 +541,17 @@ impl ReservationTable {
                 preempted.push(existing.sim_id);
             }
         }
-        self.reservations.retain(|existing| {
-            existing.sim_id == request.sim_id
-                || !requested.iter().any(|candidate| {
-                    candidate.tick == existing.tick && candidate.portal_id == existing.portal_id
-                })
-        });
-        self.occupancy.retain(|existing| {
-            existing.sim_id == request.sim_id
-                || !requested_occupancy.iter().any(|candidate| {
-                    candidate.tick == existing.tick && candidate.cell == existing.cell
-                })
-        });
+        // Preemption clears ALL reservation/request/replan state of each
+        // preempted Sim, not only the exact conflicting entries, so no
+        // participant stays busy forever (TASK-101 I-10).
+        for sim_id in &preempted {
+            self.clear_sim_state(*sim_id);
+        }
+        // A new grant also replaces the requesting Sim's own previous plan.
+        self.reservations
+            .retain(|existing| existing.sim_id != request.sim_id);
+        self.occupancy
+            .retain(|existing| existing.sim_id != request.sim_id);
         self.reservations.extend(requested);
         self.occupancy.extend(requested_occupancy);
         self.reservations.sort_by_key(|reservation| {
@@ -392,12 +561,9 @@ impl ReservationTable {
         Ok(ReservationGrant { preempted })
     }
 
+    /// Releases every reservation-table resource owned by `sim_id`.
+    /// Repeated release (including for unknown Sims) is harmless.
     pub fn release_sim(&mut self, sim_id: SimId) {
-        self.reservations
-            .retain(|reservation| reservation.sim_id != sim_id);
-        self.occupancy
-            .retain(|reservation| reservation.sim_id != sim_id);
-        self.active_requests.remove(&sim_id);
-        self.replan_attempts.remove(&sim_id);
+        self.clear_sim_state(sim_id);
     }
 }

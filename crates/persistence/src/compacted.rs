@@ -105,8 +105,26 @@ pub enum CompactionError {
     InvalidEncoding(String),
     UnsupportedVersion(u16),
     IncompatibleSimulationVersion,
+    /// The stored checksum does not match the canonical encoding and the
+    /// snapshot has no autonomous-policy fields, so it may have been written
+    /// by a pre-policy legacy writer. No authentic legacy fixture proves that
+    /// format, so it is rejected instead of being accepted through a
+    /// self-derived fallback. The value is the schema version that was read.
+    ///
+    /// Supported artifacts are listed by
+    /// [`SUPPORTED_COMPACTED_SCHEMA_VERSIONS`]: their checksum must match the
+    /// canonical encoding.
+    LegacyChecksumUnverified(u16),
     InvalidSnapshot(String),
 }
+
+/// Compacted schema versions this crate can read.
+///
+/// Only the current version is supported, and only when its stored checksum
+/// matches the canonical encoding. Artifacts that predate later snapshot fields
+/// are rejected as [`CompactionError::LegacyChecksumUnverified`] because their
+/// checksum cannot be verified without an authentic historical fixture.
+pub const SUPPORTED_COMPACTED_SCHEMA_VERSIONS: &[u16] = &[CURRENT_COMPACTED_SCHEMA_VERSION];
 
 /// Raw continuation and compacted encoded byte sizes for one compaction comparison.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -208,9 +226,13 @@ pub fn encode_compacted(snapshot: &CompactedSnapshot) -> Result<Vec<u8>, Compact
 }
 
 /// Decodes and validates a compacted artifact before returning it to callers.
+///
+/// The envelope is a positional tuple, so the version-scoped unknown-field
+/// policy of the save envelope does not apply here. Duplicate object keys are
+/// still rejected before serde can collapse them, and fields inside the
+/// snapshot remain open for forward compatibility.
 pub fn decode_compacted(bytes: &[u8]) -> Result<CompactedSnapshot, CompactionError> {
-    let envelope_value: serde_json::Value = serde_json::from_slice(bytes)
-        .map_err(|error| CompactionError::InvalidEncoding(error.to_string()))?;
+    let envelope_value = parse_json_unique(bytes).map_err(CompactionError::InvalidEncoding)?;
     let (version, simulation_version, expected_checksum, snapshot): (
         u16,
         String,
@@ -236,29 +258,21 @@ pub fn decode_compacted(bytes: &[u8]) -> Result<CompactedSnapshot, CompactionErr
     let snapshot_value = envelope_value
         .get(3)
         .ok_or_else(|| CompactionError::InvalidEncoding("missing snapshot".to_owned()))?;
-    let legacy_checksum = checksum_without_autonomous_policy(snapshot_value)
-        .map_err(CompactionError::InvalidEncoding)?;
-    if current_checksum != expected_checksum
-        && (has_autonomous_policy_fields(snapshot_value) || legacy_checksum != expected_checksum)
-    {
-        return Err(CompactionError::InvalidSnapshot(
-            "compacted checksum mismatch".to_owned(),
-        ));
+    if current_checksum != expected_checksum {
+        // A snapshot with autonomous-policy fields cannot predate them, so a
+        // mismatch there is tampering. Without those fields the artifact could
+        // be an older writer whose exact bytes are unknown; guessing its
+        // checksum would hide real corruption.
+        if has_autonomous_policy_fields(snapshot_value) {
+            return Err(CompactionError::InvalidSnapshot(
+                "compacted checksum mismatch".to_owned(),
+            ));
+        }
+        return Err(CompactionError::LegacyChecksumUnverified(version));
     }
     let sim_ids = snapshot.sims.iter().map(|sim| sim.id).collect();
     validate_compacted(&snapshot, &sim_ids)?;
     Ok(snapshot)
-}
-
-fn checksum_without_autonomous_policy(value: &serde_json::Value) -> Result<u64, String> {
-    let mut snapshot = value.clone();
-    if let Some(snapshot) = snapshot.as_object_mut() {
-        snapshot.remove("autonomous_policy");
-        snapshot.remove("autonomous_policy_requests");
-    }
-    serde_json::to_vec(&snapshot)
-        .map(|bytes| checksum(&bytes))
-        .map_err(|error| error.to_string())
 }
 
 fn has_autonomous_policy_fields(value: &serde_json::Value) -> bool {
@@ -337,6 +351,7 @@ pub fn materialize_compacted(snapshot: &CompactedSnapshot) -> Result<SavePayload
             autonomous_mortality: snapshot.autonomous_mortality.clone(),
             autonomous_birth_last: snapshot.autonomous_birth_last.clone(),
             estate_decisions: snapshot.estate_decisions.clone(),
+            autonomous_decision_tick: None,
         },
         district: snapshot.district.clone(),
         streaming: None,
@@ -369,6 +384,13 @@ fn validate_compacted(
     }
     if snapshot.simulation_version != SIMULATION_VERSION {
         return Err(CompactionError::IncompatibleSimulationVersion);
+    }
+    if let Some(district) = &snapshot.district {
+        replatform_world::validate_district_layout(district).map_err(|error| {
+            CompactionError::InvalidSnapshot(format!(
+                "invalid compacted district topology: {error:?}"
+            ))
+        })?;
     }
     if snapshot.autonomous_policy_requests.len()
         > replatform_simulation::AUTONOMOUS_POLICY_REQUEST_CAPACITY
@@ -412,37 +434,24 @@ fn validate_compacted(
         }
         match decision.disposition {
             replatform_simulation::EstateDisposition::RetainHouseholdAssets => {
+                // Stable-facts policy (I-4): the beneficiary must be a known
+                // Sim (active or with a lifecycle record, e.g. later deceased),
+                // but current household membership is application-time only.
                 let Some(beneficiary) = decision.beneficiary else {
                     return Err(CompactionError::InvalidSnapshot(
                         "estate decision is missing a beneficiary".to_owned(),
                     ));
                 };
-                if beneficiary == *deceased
-                    || !sim_ids.contains(&beneficiary)
-                    || snapshot
-                        .sims
-                        .iter()
-                        .find(|sim| sim.id == beneficiary)
-                        .is_none_or(|sim| sim.household != decision.household)
-                {
+                let known = sim_ids.contains(&beneficiary)
+                    || snapshot.lifecycle.records.contains_key(&beneficiary);
+                if beneficiary == *deceased || !known {
                     return Err(CompactionError::InvalidSnapshot(
                         "invalid estate decision beneficiary".to_owned(),
                     ));
                 }
             }
             replatform_simulation::EstateDisposition::RetainEmptyHousehold => {
-                let has_active_member = snapshot
-                    .sims
-                    .iter()
-                    .any(|sim| sim.household == decision.household);
-                let has_economy_reference =
-                    snapshot.economy.accounts.contains_key(&decision.household)
-                        || snapshot
-                            .economy
-                            .ownership
-                            .values()
-                            .any(|owner| *owner == decision.household);
-                if decision.beneficiary.is_some() || has_active_member || has_economy_reference {
+                if decision.beneficiary.is_some() {
                     return Err(CompactionError::InvalidSnapshot(
                         "invalid empty-household estate decision".to_owned(),
                     ));
@@ -624,10 +633,25 @@ fn validate_compacted(
         .work_assignments
         .keys()
         .any(|id| !sim_ids.contains(id))
-        || snapshot
-            .work_schedules
-            .values()
-            .any(|schedule| !sim_ids.contains(&schedule.sim_id))
+        || snapshot.work_schedules.values().any(|schedule| {
+            // Terminal schedules of deceased Sims are retained history (S2);
+            // materialization revalidates them through validate_work_state.
+            if sim_ids.contains(&schedule.sim_id) {
+                return false;
+            }
+            let retained_terminal = matches!(
+                schedule.status,
+                replatform_simulation::WorkStatus::Completed
+                    | replatform_simulation::WorkStatus::Missed
+                    | replatform_simulation::WorkStatus::Interrupted
+                    | replatform_simulation::WorkStatus::Unavailable
+            ) && snapshot
+                .lifecycle
+                .records
+                .get(&schedule.sim_id)
+                .is_some_and(|record| record.death_tick.is_some());
+            !retained_terminal
+        })
     {
         return Err(CompactionError::InvalidSnapshot(
             "compacted work state references unknown Sim".to_owned(),

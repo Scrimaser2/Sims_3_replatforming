@@ -206,3 +206,141 @@ fn enqueue_allocates_unique_owner_scoped_action_ids() {
         .collect::<Vec<_>>();
     assert_eq!(ids, vec![ActionId(10), ActionId(11)]);
 }
+
+#[test]
+fn enqueue_actions_is_bounded_by_queue_capacity_without_consuming_extra_ids() {
+    let mut sim = Sim {
+        id: SimId(1),
+        household: HouseholdId(1),
+        hunger: Motive::default(),
+        social_need: Motive::default(),
+        actions: (0..MAX_SIM_ACTION_QUEUE_LENGTH as u64)
+            .map(|id| Action::new(ActionId(id), ActionKind::Sleep, 1))
+            .collect(),
+        next_action_id: MAX_SIM_ACTION_QUEUE_LENGTH as u64,
+    };
+    let next_before = sim.next_action_id;
+
+    enqueue_actions(
+        &mut sim,
+        [
+            Action::new(ActionId(0), ActionKind::Eat, 1),
+            Action::new(ActionId(0), ActionKind::Sleep, 1),
+        ],
+    );
+
+    assert_eq!(sim.actions.len(), MAX_SIM_ACTION_QUEUE_LENGTH);
+    assert_eq!(sim.next_action_id, next_before);
+    assert_eq!(
+        sim.actions.back().map(|action| action.id),
+        Some(ActionId(MAX_SIM_ACTION_QUEUE_LENGTH as u64 - 1))
+    );
+
+    // Positive control: one free slot admits exactly one action.
+    sim.actions.pop_front();
+    enqueue_actions(
+        &mut sim,
+        [
+            Action::new(ActionId(0), ActionKind::Eat, 1),
+            Action::new(ActionId(0), ActionKind::Sleep, 1),
+        ],
+    );
+    assert_eq!(sim.actions.len(), MAX_SIM_ACTION_QUEUE_LENGTH);
+    assert_eq!(sim.next_action_id, next_before + 1);
+    assert_eq!(
+        sim.actions.back().map(|action| action.id),
+        Some(ActionId(next_before))
+    );
+}
+
+#[test]
+fn enqueue_actions_at_id_exhaustion_never_wraps() {
+    let mut sim = Sim {
+        id: SimId(1),
+        household: HouseholdId(1),
+        hunger: Motive::default(),
+        social_need: Motive::default(),
+        actions: ActionQueue::new(),
+        next_action_id: u64::MAX - 1,
+    };
+
+    enqueue_actions(
+        &mut sim,
+        [
+            Action::new(ActionId(0), ActionKind::Sleep, 1),
+            Action::new(ActionId(0), ActionKind::Eat, 1),
+        ],
+    );
+
+    // Only the pre-sentinel id is allocated; the next action is dropped
+    // instead of wrapping `next_action_id` to 0.
+    assert_eq!(sim.actions.len(), 1);
+    assert_eq!(
+        sim.actions.front().map(|action| action.id),
+        Some(ActionId(u64::MAX - 1))
+    );
+    assert_eq!(sim.next_action_id, u64::MAX);
+
+    enqueue_actions(&mut sim, [Action::new(ActionId(0), ActionKind::Sleep, 1)]);
+    assert_eq!(sim.actions.len(), 1);
+    assert_eq!(sim.next_action_id, u64::MAX);
+}
+
+#[test]
+fn try_enqueue_actions_reports_truncation_without_consuming_ids() {
+    let mut sim = Sim {
+        id: SimId(1),
+        household: HouseholdId(1),
+        hunger: Motive::default(),
+        social_need: Motive::default(),
+        actions: (0..MAX_SIM_ACTION_QUEUE_LENGTH as u64)
+            .map(|id| Action::new(ActionId(id), ActionKind::Sleep, 1))
+            .collect(),
+        next_action_id: MAX_SIM_ACTION_QUEUE_LENGTH as u64,
+    };
+    let next_before = sim.next_action_id;
+    let outcome = try_enqueue_actions(
+        &mut sim,
+        [
+            Action::new(ActionId(0), ActionKind::Eat, 1),
+            Action::new(ActionId(0), ActionKind::Sleep, 1),
+        ],
+    );
+    assert_eq!(
+        outcome,
+        EnqueueActionsOutcome {
+            enqueued: 0,
+            truncated: true
+        }
+    );
+    assert_eq!(sim.next_action_id, next_before);
+
+    // One free slot: exactly one action admitted, truncation still reported.
+    sim.actions.pop_front();
+    let outcome = try_enqueue_actions(
+        &mut sim,
+        [
+            Action::new(ActionId(0), ActionKind::Eat, 1),
+            Action::new(ActionId(0), ActionKind::Sleep, 1),
+        ],
+    );
+    assert_eq!(
+        outcome,
+        EnqueueActionsOutcome {
+            enqueued: 1,
+            truncated: true
+        }
+    );
+    assert_eq!(sim.next_action_id, next_before + 1);
+
+    // No truncation when everything fits.
+    sim.actions.clear();
+    let outcome = try_enqueue_actions(&mut sim, [Action::new(ActionId(0), ActionKind::Eat, 1)]);
+    assert_eq!(
+        outcome,
+        EnqueueActionsOutcome {
+            enqueued: 1,
+            truncated: false
+        }
+    );
+}

@@ -1,9 +1,11 @@
 //! Cross-crate application orchestration boundaries.
+#![forbid(unsafe_code)]
 
 pub mod aging_story;
 pub mod alpha_neighborhood;
 pub mod autonomous_century;
 pub mod autonomy_alpha;
+pub mod beta_autonomy;
 pub mod birth_residual_risk;
 pub mod birth_risk;
 pub mod career_economy_alpha;
@@ -117,6 +119,12 @@ pub use integrated_society::{
 pub use integrated_alpha_day::{
     run_integrated_alpha_day, IntegratedAlphaDayError, IntegratedAlphaDayManifest,
     IntegratedAlphaDayReport, INTEGRATED_ALPHA_DAY_SCHEMA_VERSION,
+};
+
+pub use beta_autonomy::{
+    beta_autonomy_threshold_met, beta_workload_passes, run_beta_autonomy_seed,
+    run_beta_autonomy_workload, summarize_beta_workload, BetaAutonomySeedReport,
+    BetaWorkloadSummary, BETA_AUTONOMY_DAYS, BETA_AUTONOMY_SEEDS,
 };
 
 pub use household_policy::{

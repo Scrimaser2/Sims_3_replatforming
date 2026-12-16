@@ -19,6 +19,7 @@ const MAX_PROVENANCE_EVENTS: usize = 4_096;
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum InteractionFailure {
     InvalidActor,
+    MissingActor,
     InvalidTarget,
     SelfInteraction,
     SocialNeedSatisfied,
@@ -57,10 +58,19 @@ struct ActiveInteraction {
     relationship_before: RelationshipDisposition,
 }
 
+/// Bounded retry state for one pair: failure count plus the sequence of its
+/// last recorded failure, so eviction can drop the oldest entry (M-APP-01).
+#[derive(Clone, Copy, Debug, Default)]
+struct AttemptRecord {
+    count: u8,
+    sequence: u64,
+}
+
 #[derive(Default)]
 pub struct InteractionCoordinator {
     claims: BTreeSet<SimId>,
-    attempts: BTreeMap<(SimId, SimId), u8>,
+    attempts: BTreeMap<(SimId, SimId), AttemptRecord>,
+    next_attempt_sequence: u64,
     next_interaction_id: u64,
     active: Option<ActiveInteraction>,
     events: VecDeque<ReplayExternalEvent>,
@@ -85,7 +95,7 @@ impl InteractionCoordinator {
         self.active.is_none()
             && !self.claims.contains(&intent.actor)
             && !self.claims.contains(&intent.target)
-            && self.attempts.get(&pair).copied().unwrap_or_default() < MAX_INTERACTION_ATTEMPTS
+            && self.attempts.get(&pair).map_or(0, |record| record.count) < MAX_INTERACTION_ATTEMPTS
     }
 
     /// Captures the active interaction's policy context before it is advanced.
@@ -129,7 +139,7 @@ impl InteractionCoordinator {
         }
         self.validate_participants(world, context, reservations, intent)?;
         let pair = (intent.actor, intent.target);
-        let attempt = self.attempts.get(&pair).copied().unwrap_or(0);
+        let attempt = self.attempts.get(&pair).map_or(0, |record| record.count);
         if attempt >= MAX_INTERACTION_ATTEMPTS {
             return Err(InteractionFailure::RepeatedFailureExhausted);
         }
@@ -236,6 +246,18 @@ impl InteractionCoordinator {
         let Some(active) = self.active else {
             return Ok(None);
         };
+        // A removed actor must not be reported as a satisfied social need or
+        // as generically ineligible (M-APP-02); check existence first.
+        if !world.sims.iter().any(|sim| sim.id == active.actor) {
+            trace_interaction_failure(trace, world.time.tick, active.actor);
+            return Err(self.abort(
+                active,
+                world,
+                reservations,
+                trace,
+                InteractionFailure::MissingActor,
+            ));
+        }
         if !replatform_simulation::is_live_policy_eligible(world, context, active.actor)
             || !replatform_simulation::is_live_policy_eligible(world, context, active.target)
         {
@@ -263,7 +285,7 @@ impl InteractionCoordinator {
             .sims
             .iter()
             .find(|sim| sim.id == active.actor)
-            .is_none_or(|actor| {
+            .is_some_and(|actor| {
                 actor.social_need.value_at(world.time) >= SOCIAL_NEED_INTENT_THRESHOLD
             })
         {
@@ -578,13 +600,23 @@ impl InteractionCoordinator {
         failure: InteractionFailure,
     ) -> InteractionFailure {
         if !self.attempts.contains_key(&pair) && self.attempts.len() >= MAX_RETRY_ENTRIES {
-            if let Some(oldest) = self.attempts.keys().next().copied() {
+            // Evict the least recently failed pair (smallest sequence; pair
+            // key breaks ties deterministically), not the smallest key.
+            let oldest = self
+                .attempts
+                .iter()
+                .min_by_key(|(candidate, record)| (record.sequence, *candidate))
+                .map(|(candidate, _)| *candidate);
+            if let Some(oldest) = oldest {
                 self.attempts.remove(&oldest);
             }
         }
-        let attempts = self.attempts.entry(pair).or_default();
-        *attempts = attempts.saturating_add(1);
-        if *attempts >= MAX_INTERACTION_ATTEMPTS {
+        let sequence = self.next_attempt_sequence;
+        self.next_attempt_sequence = self.next_attempt_sequence.saturating_add(1);
+        let record = self.attempts.entry(pair).or_default();
+        record.count = record.count.saturating_add(1);
+        record.sequence = sequence;
+        if record.count >= MAX_INTERACTION_ATTEMPTS {
             InteractionFailure::RepeatedFailureExhausted
         } else {
             failure
@@ -616,4 +648,40 @@ fn trace_interaction_failure(trace: &mut SimulationTrace, tick: Tick, actor: Sim
         name: "interaction_failed",
         value: actor.0,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attempts_eviction_removes_oldest_sequence_not_smallest_key() {
+        let mut coordinator = InteractionCoordinator::new();
+        let refreshed = (SimId(9000), SimId(9001));
+        let oldest = (SimId(5000), SimId(5001));
+        let smallest_key = (SimId(1), SimId(2));
+        for pair in [refreshed, oldest, smallest_key] {
+            coordinator.record_failure(pair, InteractionFailure::NoRoute);
+        }
+        for index in 0..(MAX_RETRY_ENTRIES - 3) {
+            coordinator.record_failure(
+                (SimId(10_000 + index as u64), SimId(20_000 + index as u64)),
+                InteractionFailure::NoRoute,
+            );
+        }
+        assert_eq!(coordinator.attempts.len(), MAX_RETRY_ENTRIES);
+
+        // Refreshing the originally oldest pair makes `oldest` the least
+        // recently failed entry, even though `smallest_key` sorts first.
+        coordinator.record_failure(refreshed, InteractionFailure::NoRoute);
+        coordinator.record_failure((SimId(30_000), SimId(30_001)), InteractionFailure::NoRoute);
+
+        assert_eq!(coordinator.attempts.len(), MAX_RETRY_ENTRIES);
+        assert!(coordinator.attempts.contains_key(&refreshed));
+        assert!(coordinator.attempts.contains_key(&smallest_key));
+        assert!(!coordinator.attempts.contains_key(&oldest));
+        assert!(coordinator
+            .attempts
+            .contains_key(&(SimId(30_000), SimId(30_001))));
+    }
 }

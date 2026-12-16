@@ -1,11 +1,20 @@
 use super::{decode, encode, restore, RestoredState, SaveError, SavePayload};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 const CURRENT_FILE: &str = "current.save";
 const PREVIOUS_FILE: &str = "previous.save";
 const TEMP_FILE: &str = ".save.tmp";
+
+/// Upper bound for one persisted generation read by the storage adapter.
+///
+/// The limit is enforced twice: against file metadata before any allocation,
+/// and again while reading, so a file that grows after the metadata check is
+/// cut off at `MAX_SAVE_FILE_BYTES + 1` bytes. A full world snapshot is far
+/// smaller than this bound; it exists so that a corrupt, endless or
+/// deliberately huge file cannot exhaust memory.
+pub const MAX_SAVE_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RecoverySource {
@@ -45,21 +54,54 @@ pub enum StorageFailurePoint {
     RotateCurrent,
     PublishCurrent,
     SyncDirectory,
+    SyncCreatedSlotDirectory,
+    SyncRepairDirectory,
+}
+
+/// Why a generation path was rejected by the bounded input policy before its
+/// bytes were parsed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InputRejection {
+    /// The path is a symbolic link. Generation reads never follow links.
+    Symlink,
+    /// The path exists but is not a regular file: directory, FIFO, device or
+    /// socket.
+    NotRegularFile,
+    /// The input is larger than [`MAX_SAVE_FILE_BYTES`].
+    ///
+    /// `size` is the length from metadata, or the byte count observed by the
+    /// bounded read when the file grew after metadata inspection.
+    TooLarge { size: u64, limit: u64 },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CandidateFailure {
     Missing,
     Io(String),
+    /// The path was rejected by the bounded input policy; nothing was parsed.
+    InputRejected(InputRejection),
     Save(SaveError),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum StorageError {
     InvalidRoot(String),
     InvalidSlot(String),
     ConcurrentWriterUnsupported {
         slot: String,
+    },
+    /// The existing `current` generation is present but cannot be trusted
+    /// (`Invalid` or unreadable). The save was rejected without renaming or
+    /// removing `current` or `previous`.
+    CurrentGenerationRejected {
+        current: CandidateFailure,
+    },
+    /// The new generation is published, but syncing its directory entry failed.
+    /// The caller knows the generation is live but its durability is unconfirmed.
+    PublishedDurabilityUnconfirmed {
+        operation: &'static str,
+        message: String,
     },
     Io {
         operation: &'static str,
@@ -156,19 +198,80 @@ impl DurableSaveStore {
     /// Callers must serialize writes for a given slot. Same-slot concurrent or
     /// multi-process writes are unsupported by this MVP adapter. A pre-existing
     /// temporary generation must be repaired explicitly before retrying.
+    ///
+    /// Commit policy:
+    /// - `Missing` current: publish the new generation.
+    /// - `Valid` current: rotate it to `previous`, then publish.
+    /// - `Invalid`/unreadable current: reject with
+    ///   [`StorageError::CurrentGenerationRejected`]; neither `current` nor
+    ///   `previous` is renamed or removed and only this call's temp is discarded.
+    ///
+    /// The commit point is the successful rename of the temporary file over
+    /// `current`. A directory-sync failure after that point is reported as
+    /// [`StorageError::PublishedDurabilityUnconfirmed`]: the generation is
+    /// published but its durability is not confirmed.
     pub fn save(&self, slot: &str, payload: SavePayload) -> Result<(), StorageError> {
         validate_slot(slot)?;
         let directory = self.slot_directory(slot);
         fs::create_dir_all(&directory).map_err(|error| io_error("create slot directory", error))?;
+        // Persist the slot directory entry before writing anything inside it.
+        // This is a no-op cost when the directory already existed, and keeps a
+        // crash from losing the directory while a later generation sync would
+        // only cover its contents.
+        self.sync_directory_entry(
+            &self.root,
+            StorageFailurePoint::SyncCreatedSlotDirectory,
+            "sync created slot directory",
+        )?;
         if directory.join(TEMP_FILE).exists() {
             return Err(concurrent_writer_error(slot));
         }
         let bytes = encode(payload).map_err(StorageError::Encode)?;
         let temp = directory.join(TEMP_FILE);
+        self.write_temporary(slot, &temp, &bytes)?;
+
+        let current = directory.join(CURRENT_FILE);
+        let previous = directory.join(PREVIOUS_FILE);
+        match self.inspect_generation(&directory, CURRENT_FILE) {
+            GenerationStatus::Missing => {}
+            GenerationStatus::Valid => {
+                self.maybe_fail(StorageFailurePoint::RotateCurrent, "rotate current save")
+                    .map_err(|error| discard_temporary(&temp, error))?;
+                self.maybe_crash(StorageFailurePoint::RotateCurrent);
+                // Direct rename replaces `previous` atomically on the supported
+                // path. A failed rotation must leave both generations intact,
+                // so `previous` is never removed before this rename succeeds.
+                fs::rename(&current, &previous).map_err(|error| {
+                    discard_temporary(&temp, io_error("rotate current save", error))
+                })?;
+            }
+            GenerationStatus::Invalid(current) => {
+                return Err(discard_temporary(
+                    &temp,
+                    StorageError::CurrentGenerationRejected { current },
+                ));
+            }
+        }
+
+        self.maybe_fail(StorageFailurePoint::PublishCurrent, "publish current save")
+            .map_err(|error| discard_temporary(&temp, error))?;
+        self.maybe_crash(StorageFailurePoint::PublishCurrent);
+        fs::rename(&temp, &current)
+            .map_err(|error| discard_temporary(&temp, io_error("publish current save", error)))?;
+
+        self.sync_directory(&directory)
+    }
+
+    /// Creates, writes and syncs this call's temporary generation.
+    ///
+    /// A pre-existing temp is never removed: `create_new` failing with
+    /// `AlreadyExists` reports a concurrent writer instead. Once the temp is
+    /// ours, every later failure discards it before returning.
+    fn write_temporary(&self, slot: &str, temp: &Path, bytes: &[u8]) -> Result<(), StorageError> {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&temp)
+            .open(temp)
             .map_err(|error| {
                 if error.kind() == io::ErrorKind::AlreadyExists {
                     concurrent_writer_error(slot)
@@ -176,36 +279,19 @@ impl DurableSaveStore {
                     io_error("create temporary save", error)
                 }
             })?;
-        self.maybe_fail(StorageFailurePoint::WriteTemporary, "write temporary save")?;
-        self.maybe_crash(StorageFailurePoint::WriteTemporary);
-        file.write_all(&bytes)
-            .map_err(|error| io_error("write temporary save", error))?;
-        self.maybe_fail(StorageFailurePoint::SyncTemporary, "sync temporary save")?;
-        self.maybe_crash(StorageFailurePoint::SyncTemporary);
-        file.sync_all()
-            .map_err(|error| io_error("sync temporary save", error))?;
+        let result: Result<(), StorageError> = (|| {
+            self.maybe_fail(StorageFailurePoint::WriteTemporary, "write temporary save")?;
+            self.maybe_crash(StorageFailurePoint::WriteTemporary);
+            file.write_all(bytes)
+                .map_err(|error| io_error("write temporary save", error))?;
+            self.maybe_fail(StorageFailurePoint::SyncTemporary, "sync temporary save")?;
+            self.maybe_crash(StorageFailurePoint::SyncTemporary);
+            file.sync_all()
+                .map_err(|error| io_error("sync temporary save", error))?;
+            Ok(())
+        })();
         drop(file);
-
-        let current = directory.join(CURRENT_FILE);
-        let previous = directory.join(PREVIOUS_FILE);
-        if matches!(
-            self.inspect_generation(&directory, CURRENT_FILE),
-            GenerationStatus::Valid
-        ) {
-            self.maybe_fail(StorageFailurePoint::RotateCurrent, "rotate current save")?;
-            self.maybe_crash(StorageFailurePoint::RotateCurrent);
-            if previous.exists() {
-                fs::remove_file(&previous)
-                    .map_err(|error| io_error("remove previous save", error))?;
-            }
-            fs::rename(&current, &previous)
-                .map_err(|error| io_error("rotate current save", error))?;
-        }
-        self.maybe_fail(StorageFailurePoint::PublishCurrent, "publish current save")?;
-        self.maybe_crash(StorageFailurePoint::PublishCurrent);
-        fs::rename(&temp, &current).map_err(|error| io_error("publish current save", error))?;
-        self.sync_directory(&directory)?;
-        Ok(())
+        result.map_err(|error| discard_temporary(temp, error))
     }
 
     pub fn load(&self, slot: &str) -> Result<LoadedSave, StorageError> {
@@ -249,14 +335,24 @@ impl DurableSaveStore {
 
     pub fn repair(&self, slot: &str) -> Result<RepairReport, StorageError> {
         validate_slot(slot)?;
-        let temp = self.slot_directory(slot).join(TEMP_FILE);
-        match fs::remove_file(temp) {
-            Ok(()) => Ok(RepairReport { removed_temp: true }),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(RepairReport {
-                removed_temp: false,
-            }),
-            Err(error) => Err(io_error("remove temporary save", error)),
+        let directory = self.slot_directory(slot);
+        let temp = directory.join(TEMP_FILE);
+        let removed_temp = match fs::remove_file(&temp) {
+            Ok(()) => true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(io_error("remove temporary save", error)),
+        };
+        // The removal is only durable once the slot directory is synced. A
+        // retry after a failed sync finds no temp but still performs the sync,
+        // so the caller can make the earlier removal durable without a save.
+        if directory.is_dir() {
+            self.sync_directory_entry(
+                &directory,
+                StorageFailurePoint::SyncRepairDirectory,
+                "sync repaired slot directory",
+            )?;
         }
+        Ok(RepairReport { removed_temp })
     }
 
     fn slot_directory(&self, slot: &str) -> PathBuf {
@@ -268,12 +364,9 @@ impl DurableSaveStore {
         directory: &Path,
         filename: &str,
     ) -> (Option<RestoredState>, CandidateFailure) {
-        let bytes = match fs::read(directory.join(filename)) {
+        let bytes = match read_generation_bytes(directory, filename) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return (None, CandidateFailure::Missing)
-            }
-            Err(error) => return (None, CandidateFailure::Io(error.to_string())),
+            Err(failure) => return (None, failure),
         };
         match decode(&bytes).and_then(restore) {
             Ok(state) => (Some(state), CandidateFailure::Missing),
@@ -282,14 +375,10 @@ impl DurableSaveStore {
     }
 
     fn inspect_generation(&self, directory: &Path, filename: &str) -> GenerationStatus {
-        let bytes = match fs::read(directory.join(filename)) {
+        let bytes = match read_generation_bytes(directory, filename) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return GenerationStatus::Missing
-            }
-            Err(error) => {
-                return GenerationStatus::Invalid(CandidateFailure::Io(error.to_string()))
-            }
+            Err(CandidateFailure::Missing) => return GenerationStatus::Missing,
+            Err(failure) => return GenerationStatus::Invalid(failure),
         };
         match decode(&bytes).and_then(restore) {
             Ok(_) => GenerationStatus::Valid,
@@ -325,18 +414,54 @@ impl DurableSaveStore {
         let _ = point;
     }
 
+    /// Syncs the slot directory after publication.
+    ///
+    /// Every failure here happens past the commit point, so it is reported as
+    /// `PublishedDurabilityUnconfirmed` rather than as a plain IO error.
     fn sync_directory(&self, directory: &Path) -> Result<(), StorageError> {
-        self.maybe_fail(StorageFailurePoint::SyncDirectory, "sync storage directory")?;
+        if self.failure == Some(StorageFailurePoint::SyncDirectory) {
+            return Err(StorageError::PublishedDurabilityUnconfirmed {
+                operation: "sync storage directory",
+                message: "injected storage failure".to_owned(),
+            });
+        }
         self.maybe_crash(StorageFailurePoint::SyncDirectory);
         #[cfg(unix)]
         {
             File::open(directory)
-                .map_err(|error| io_error("open storage directory for sync", error))?
+                .map_err(|error| durability_unconfirmed("open storage directory for sync", error))?
                 .sync_all()
-                .map_err(|error| io_error("sync storage directory", error))?;
+                .map_err(|error| durability_unconfirmed("sync storage directory", error))?;
         }
         #[cfg(not(unix))]
         let _ = directory;
+        Ok(())
+    }
+
+    /// Makes a directory entry change (create or remove) durable.
+    ///
+    /// On Unix this fsyncs `directory` itself. Other platforms have no
+    /// portable directory fsync, so the durability boundary there is
+    /// unverified, matching [`DurableSaveStore::support_profile`]. Failures are
+    /// reported as [`StorageError::Io`] because callers only use this for
+    /// pre-publication metadata changes.
+    fn sync_directory_entry(
+        &self,
+        directory: &Path,
+        failure_point: StorageFailurePoint,
+        operation: &'static str,
+    ) -> Result<(), StorageError> {
+        #[cfg(unix)]
+        {
+            self.maybe_fail(failure_point, operation)?;
+            self.maybe_crash(failure_point);
+            File::open(directory)
+                .map_err(|error| io_error(operation, error))?
+                .sync_all()
+                .map_err(|error| io_error(operation, error))?;
+        }
+        #[cfg(not(unix))]
+        let _ = (directory, failure_point, operation);
         Ok(())
     }
 }
@@ -359,6 +484,8 @@ fn storage_failure_point_name(point: StorageFailurePoint) -> &'static str {
         StorageFailurePoint::RotateCurrent => "rotate-current",
         StorageFailurePoint::PublishCurrent => "publish-current",
         StorageFailurePoint::SyncDirectory => "sync-directory",
+        StorageFailurePoint::SyncCreatedSlotDirectory => "sync-created-slot-directory",
+        StorageFailurePoint::SyncRepairDirectory => "sync-repair-directory",
     }
 }
 
@@ -373,10 +500,106 @@ fn validate_slot(slot: &str) -> Result<(), StorageError> {
     Ok(())
 }
 
+/// Reads one generation through the bounded input policy.
+///
+/// The path is inspected with `symlink_metadata` before opening, so symlinks
+/// and special files are rejected without being followed, and the declared size
+/// is checked before any allocation. The opened handle is inspected again
+/// because the path could change between inspection and open. The read itself
+/// is bounded by [`MAX_SAVE_FILE_BYTES`], so a file that grows after the
+/// metadata check cannot exhaust memory.
+///
+/// Residual boundary: `std` has no portable `O_NOFOLLOW`/`O_NONBLOCK`, so a
+/// concurrent replacement of a regular file by a FIFO between inspection and
+/// open could still block. Slot directories are trusted local state; the
+/// deterministic cases (a FIFO, device, directory or symlink already on disk)
+/// are rejected before opening.
+fn read_generation_bytes(directory: &Path, filename: &str) -> Result<Vec<u8>, CandidateFailure> {
+    let path = directory.join(filename);
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(CandidateFailure::Missing)
+        }
+        Err(error) => return Err(CandidateFailure::Io(error.to_string())),
+    };
+    let file_type = metadata.file_type();
+    if file_type.is_symlink() {
+        return Err(CandidateFailure::InputRejected(InputRejection::Symlink));
+    }
+    if !file_type.is_file() {
+        return Err(CandidateFailure::InputRejected(
+            InputRejection::NotRegularFile,
+        ));
+    }
+    if metadata.len() > MAX_SAVE_FILE_BYTES {
+        return Err(CandidateFailure::InputRejected(InputRejection::TooLarge {
+            size: metadata.len(),
+            limit: MAX_SAVE_FILE_BYTES,
+        }));
+    }
+
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(CandidateFailure::Missing)
+        }
+        Err(error) => return Err(CandidateFailure::Io(error.to_string())),
+    };
+    let opened = file
+        .metadata()
+        .map_err(|error| CandidateFailure::Io(error.to_string()))?;
+    if !opened.is_file() {
+        return Err(CandidateFailure::InputRejected(
+            InputRejection::NotRegularFile,
+        ));
+    }
+    if opened.len() > MAX_SAVE_FILE_BYTES {
+        return Err(CandidateFailure::InputRejected(InputRejection::TooLarge {
+            size: opened.len(),
+            limit: MAX_SAVE_FILE_BYTES,
+        }));
+    }
+
+    let mut bytes = Vec::with_capacity(opened.len() as usize);
+    file.take(MAX_SAVE_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| CandidateFailure::Io(error.to_string()))?;
+    let read = bytes.len() as u64;
+    if read > MAX_SAVE_FILE_BYTES {
+        return Err(CandidateFailure::InputRejected(InputRejection::TooLarge {
+            size: read,
+            limit: MAX_SAVE_FILE_BYTES,
+        }));
+    }
+    Ok(bytes)
+}
+
 fn io_error(operation: &'static str, error: io::Error) -> StorageError {
     StorageError::Io {
         operation,
         message: error.to_string(),
+    }
+}
+
+fn durability_unconfirmed(operation: &'static str, error: io::Error) -> StorageError {
+    StorageError::PublishedDurabilityUnconfirmed {
+        operation,
+        message: error.to_string(),
+    }
+}
+
+/// Removes the temporary file owned by a failed call while preserving the
+/// original failure. A cleanup failure is not silent because a leftover temp
+/// would block every later save until an explicit repair.
+fn discard_temporary(temp: &Path, cause: StorageError) -> StorageError {
+    match fs::remove_file(temp) {
+        Ok(()) => cause,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => cause,
+        Err(error) => StorageError::Io {
+            operation: "remove temporary save",
+            message: format!("{error}; original failure: {cause:?}"),
+        },
     }
 }
 

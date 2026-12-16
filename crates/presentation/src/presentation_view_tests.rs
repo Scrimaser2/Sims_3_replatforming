@@ -25,6 +25,7 @@ fn input_app(cursor: Vec2) -> (App, Entity) {
     app.insert_resource(CurrentPresentation {
         snapshot: snapshot_at_cells(&[0, 66]),
         sims: Vec::new(),
+        version: 1,
     })
     .insert_resource(CameraFraming::default())
     .insert_resource(Time::<Real>::default())
@@ -67,6 +68,7 @@ fn camera_framing_keeps_all_rendered_sims_on_screen_and_out_of_panel() {
     app.insert_resource(CurrentPresentation {
         snapshot: snapshot_at_cells(&[0, 7, 14, 21, 28, 35, 42, 49, 56, 66]),
         sims: Vec::new(),
+        version: 1,
     })
     .insert_resource(CameraFraming::default())
     .add_systems(Update, fit_camera_to_scene);
@@ -159,6 +161,67 @@ fn pixel_wheel_scroll_is_normalized_to_logical_panel_pixels() {
         .world_mut()
         .query_filtered::<&ScrollPosition, With<ControlPanel>>();
     assert_eq!(panel_query.single(app.world()).offset_y, 32.0);
+}
+
+fn framing_app(cells: &[u32]) -> (App, Entity) {
+    let mut app = App::new();
+    app.insert_resource(CurrentPresentation {
+        snapshot: snapshot_at_cells(cells),
+        sims: Vec::new(),
+        version: 1,
+    })
+    .insert_resource(CameraFraming::default())
+    .add_systems(Update, fit_camera_to_scene);
+    let mut window = Window::default();
+    window.resolution.set(1280.0, 720.0);
+    app.world_mut().spawn((window, PrimaryWindow));
+    let camera = app
+        .world_mut()
+        .spawn((
+            Camera2d,
+            Transform::default(),
+            OrthographicProjection::default_2d(),
+        ))
+        .id();
+    (app, camera)
+}
+
+#[test]
+fn camera_refits_when_scene_bounds_change_without_viewport_change() {
+    let (mut app, camera) = framing_app(&[0]);
+    app.world_mut().run_schedule(Update);
+    let first_scale = app
+        .world()
+        .get::<OrthographicProjection>(camera)
+        .unwrap()
+        .scale;
+    let first_key = app.world().resource::<CameraFraming>().0.unwrap();
+    assert_eq!(first_scale, 1.0);
+
+    // Same viewport, wider scene: the old viewport-only cache kept the
+    // first framing; the fit key must now include the new bounds.
+    app.world_mut()
+        .resource_mut::<CurrentPresentation>()
+        .snapshot = snapshot_at_cells(&[0, 66]);
+    app.world_mut().run_schedule(Update);
+    let second_scale = app
+        .world()
+        .get::<OrthographicProjection>(camera)
+        .unwrap()
+        .scale;
+    let second_key = app.world().resource::<CameraFraming>().0.unwrap();
+    assert!(second_scale > first_scale);
+    assert_ne!(second_key.maximum, first_key.maximum);
+    assert_eq!(second_key.viewport, first_key.viewport);
+}
+
+#[test]
+fn single_cell_scene_fits_camera_without_panic() {
+    let (mut app, camera) = framing_app(&[0]);
+    app.world_mut().run_schedule(Update);
+    let projection = app.world().get::<OrthographicProjection>(camera).unwrap();
+    assert!(projection.scale.is_finite());
+    assert_eq!(projection.scale, 1.0);
 }
 
 #[test]

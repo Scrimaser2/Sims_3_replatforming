@@ -7,6 +7,16 @@ fn save_and_compaction_roundtrip_preserve_household_home_reference() {
     let (world, mut context) = fixture();
     context.household_homes.insert(HouseholdId(1), LotId(7));
     let district = DistrictLayout {
+        regions: [(
+            RegionId(1),
+            replatform_world::RegionSnapshot {
+                id: RegionId(1),
+                lot_ids: vec![LotId(7)],
+                macro_link_ids: Vec::new(),
+            },
+        )]
+        .into_iter()
+        .collect(),
         lots: [(
             LotId(7),
             Lot {
@@ -15,6 +25,15 @@ fn save_and_compaction_roundtrip_preserve_household_home_reference() {
                 building_id: None,
                 public_place_id: None,
                 zone_id: ZoneId(1),
+            },
+        )]
+        .into_iter()
+        .collect(),
+        zones: [(
+            ZoneId(1),
+            replatform_world::Zone {
+                id: ZoneId(1),
+                kind: replatform_world::ZoneKind::Residential,
             },
         )]
         .into_iter()

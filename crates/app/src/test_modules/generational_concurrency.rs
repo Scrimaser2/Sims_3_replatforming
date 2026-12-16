@@ -44,4 +44,8 @@ fn generational_concurrency_overlap_is_bounded_and_never_claims_unexpected_succe
         report.overlap_outcome,
         OverlapOutcome::TypedUnsupported | OverlapOutcome::BothCommitted
     ));
+    // Whichever bounded outcome occurred, a readable generation must remain
+    // and no temp file may be left blocking.
+    assert!(report.overlap_current_generation_valid);
+    assert!(!report.overlap_temp_present);
 }

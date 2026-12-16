@@ -13,6 +13,9 @@ fn cross_lot_report_verifies_continuation_and_recovery_boundaries() {
     assert_eq!(report.route_lots, 2);
     assert_eq!(report.required_regions, 2);
     assert_eq!(report.actor_arrived_lot, report.target_lot);
+    // I-19: macro arrival places the actor on the arrived lot's canonical
+    // cell (distinct from the origin lot's cell in this fixture).
+    assert!(report.actor_position_in_arrived_lot);
     assert!(report.interaction_completed);
     assert!(report.population_valid);
     assert!(report.leases_released);

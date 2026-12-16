@@ -1,4 +1,8 @@
 use super::*;
+use crate::household_policy::{
+    build_autonomous_family_formation_request_with_outcome,
+    build_autonomous_household_split_request_with_outcome, AutonomousHouseholdScanOutcome,
+};
 use replatform_persistence::{decode, encode, restore, snapshot};
 use replatform_simulation::{
     demo_world, enqueue_event, process_due_events, relationship_disposition, GameTime, HouseholdId,
@@ -560,4 +564,132 @@ fn family_formation_duplicate_delivery_is_idempotent() {
     assert_eq!(first.queued_event.map(|id| id.0), Some(0));
     assert!(second.already_present);
     assert_eq!(context.population.pending.len(), 1);
+}
+
+fn set_positive_relationship(
+    context: &mut SimulationContext,
+    first: SimId,
+    second: SimId,
+    last_interaction: Option<Tick>,
+) {
+    context.relationships.insert(
+        RelationshipKey::new(first, second).unwrap(),
+        RelationshipState {
+            affinity: replatform_simulation::SOCIAL_POSITIVE_THRESHOLD,
+            interaction_count: 1,
+            last_interaction,
+            ..RelationshipState::default()
+        },
+    );
+}
+
+#[test]
+fn family_formation_scan_continues_past_missing_last_interaction() {
+    // M-APP-03: the (1, 2) pair is positive but has no tick; the scan must
+    // continue to (1, 3) instead of aborting with None.
+    let (mut world, mut context) = family_fixture();
+    world.sims.push(Sim {
+        id: SimId(3),
+        household: HouseholdId(2),
+        ..world.sims[0].clone()
+    });
+    set_positive_relationship(&mut context, SimId(1), SimId(2), None);
+    set_positive_relationship(&mut context, SimId(1), SimId(3), Some(Tick(5)));
+
+    let (request, outcome) =
+        build_autonomous_family_formation_request_with_outcome(&world, &context);
+
+    assert_eq!(outcome, AutonomousHouseholdScanOutcome::NoPair);
+    let request = request.expect("later pair must still be found");
+    assert!(matches!(
+        request.kind,
+        PopulationEventKind::HouseholdJoin {
+            member_id: SimId(3),
+            relationship_pair,
+            relationship_tick: Tick(5),
+            ..
+        } if relationship_pair == RelationshipKey::new(SimId(1), SimId(3)).unwrap()
+    ));
+
+    // Negative control: with only the tick-less pair present the completed
+    // scan reports NoPair, distinct from budget exhaustion below.
+    let (mut world, mut context) = family_fixture();
+    set_positive_relationship(&mut context, SimId(1), SimId(2), None);
+    let (request, outcome) =
+        build_autonomous_family_formation_request_with_outcome(&world, &context);
+    assert!(request.is_none());
+    assert_eq!(outcome, AutonomousHouseholdScanOutcome::NoPair);
+    let _ = &mut world;
+}
+
+#[test]
+fn household_split_scan_continues_past_missing_last_interaction() {
+    let (mut world, mut context) = fixture();
+    world.sims.push(Sim {
+        id: SimId(3),
+        household: HouseholdId(1),
+        ..world.sims[0].clone()
+    });
+    set_positive_relationship(&mut context, SimId(1), SimId(2), None);
+    set_positive_relationship(&mut context, SimId(1), SimId(3), Some(Tick(3)));
+
+    let (built, outcome) = build_autonomous_household_split_request_with_outcome(&world, &context);
+
+    assert_eq!(outcome, AutonomousHouseholdScanOutcome::NoPair);
+    let (candidate, _) = built.expect("later pair must still be found");
+    assert_eq!(candidate.pair, (SimId(1), SimId(3)));
+    assert_eq!(candidate.selected_member, SimId(3));
+}
+
+#[test]
+fn household_pair_budget_exhaustion_is_distinct_from_no_pair() {
+    // 13 cross-household Sims make 78 pairs; the only qualifying pair is
+    // last, beyond HOUSEHOLD_POLICY_MAX_PAIRS.
+    let (mut world, mut context) = family_fixture();
+    context.relationships.clear();
+    for id in 3..=13u64 {
+        world.sims.push(Sim {
+            id: SimId(id),
+            household: HouseholdId(2),
+            ..world.sims[0].clone()
+        });
+    }
+    context.autonomous_policy.max_candidates_per_stage = 16;
+    set_positive_relationship(&mut context, SimId(12), SimId(13), Some(Tick(1)));
+
+    let (request, outcome) =
+        build_autonomous_family_formation_request_with_outcome(&world, &context);
+    assert!(request.is_none());
+    assert_eq!(outcome, AutonomousHouseholdScanOutcome::PairBudgetExhausted);
+
+    let before = context.snapshot();
+    let mut trace = SimulationTrace::default();
+    let report = advance_autonomous_family_formation_policy(&world, &mut context, &mut trace);
+    assert_eq!(
+        report.typed_bottleneck,
+        Some(AutonomousFamilyFormationBottleneck::RelationshipQualificationBudget)
+    );
+    assert_eq!(report.bottleneck, Some("RelationshipQualificationBudget"));
+    assert_eq!(context.snapshot(), before);
+
+    // The split scan reports the same distinction through its report field.
+    let (mut world, mut context) = fixture();
+    context.relationships.clear();
+    for id in 3..=13u64 {
+        world.sims.push(Sim {
+            id: SimId(id),
+            household: HouseholdId(1),
+            ..world.sims[0].clone()
+        });
+    }
+    context.autonomous_policy.max_candidates_per_stage = 16;
+    set_positive_relationship(&mut context, SimId(12), SimId(13), Some(Tick(1)));
+    let before = context.snapshot();
+    let report = advance_autonomous_household_policy(&world, &mut context, &mut trace);
+    assert!(report.candidate.is_none());
+    assert_eq!(
+        report.scan_outcome,
+        AutonomousHouseholdScanOutcome::PairBudgetExhausted
+    );
+    assert_eq!(context.snapshot(), before);
 }

@@ -102,6 +102,18 @@ fn save_and_compaction_preserve_pending_running_and_terminal_work_effects() {
         schedule_ids.remove(&ScheduleId(3));
         !schedule_ids.is_empty()
     });
+    // Status x applied-transitions coherence (M-S-07b): Running requires
+    // WorkStarted; Completed requires Started+Completed; Missed requires Missed.
+    for (schedule_id, transition) in [
+        (ScheduleId(1), WorkTransition::WorkStarted),
+        (ScheduleId(2), WorkTransition::WorkStarted),
+        (ScheduleId(3), WorkTransition::WorkMissed),
+    ] {
+        context.applied_work_transitions.insert(WorkTransitionKey {
+            schedule_id,
+            transition,
+        });
+    }
     let key = WorkTransitionKey {
         schedule_id: ScheduleId(2),
         transition: WorkTransition::WorkCompleted,

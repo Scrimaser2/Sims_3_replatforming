@@ -1,8 +1,8 @@
 ---
 id: TASK-087
 title: "Beta Product Contract and Exit Criteria"
-status: in_progress
-current_step: test
+status: done
+current_step: done
 step_status: completed
 updated: 2026-10-12
 ---
@@ -146,9 +146,9 @@ PY
 
 Result: `PASS: 10 corrective contract/dependency assertions`.
 
-## Corrective test evidence (self-contained)
+## Previous corrective test evidence (self-contained but not candidate-bound)
 
-2026-10-12: candidate-local static contract check. The command reads only TASK-087 and roadmap, so it does not depend on untracked TASK-088/093/094 files. It checks the selected workload, all eight acceptance/evidence rows, GUI save/load, per-Sim identity, issue-report payload privacy, release-gate ownership, and deferred performance fail-closed rule. This is document-contract evidence only; it does not exercise runtime, GUI, collector implementation, save/load behavior, or workload B.
+2026-10-12: the self-contained static contract command passed 11 assertions against the shared worktree, but it is not candidate-bound. Review of candidate `cdd9fc2ef3ba9444b28c0f3cdf6779f23664a767` reproduced a failure at the roadmap assertion: the command requires `test / in_progress` while that commit's roadmap records `test / completed`. The successful run used the uncommitted roadmap state. Preserve this receipt only as historical shared-worktree evidence; the test stage must update the assertion to match the completed candidate state and rerun against a clean candidate tree. It does not exercise runtime, GUI, collector implementation, save/load behavior, or workload B.
 
 Exact command (run from repository root):
 
@@ -175,6 +175,41 @@ PY
 ```
 
 Result: `PASS: 11 self-contained TASK-087 contract assertions`.
+
+## Corrective test evidence (candidate-state consistent)
+
+This check reads only TASK-087 and roadmap. It accepts either active or completed execution state but requires the state to match in the task frontmatter, task workflow log, and roadmap. Run it on the exact task/roadmap contents intended for the candidate; rerun after marking the stage completed, and retain the final content digest with the receipt. This validates document contract only, not runtime, GUI, collector behavior/payload, save/load, or workload B.
+
+Exact command (run from repository root):
+
+```sh
+python3 - <<'PY'
+import re
+from pathlib import Path
+
+root = Path('docs/dev')
+task = (root / 'tasks/TASK-087.md').read_text()
+roadmap = (root / 'roadmap.md').read_text()
+state_match = re.search(r'^step_status: (in_progress|completed)$', task, re.M)
+assert 'current_step: test' in task and state_match
+state = state_match.group(1)
+checkbox = '- [ ]' if state == 'in_progress' else '- [x]'
+assert f'| test | {checkbox} | {state} |' in task
+assert f'| [TASK-087](tasks/TASK-087.md) | Beta Product Contract and Exit Criteria | in_progress | test / {state} |' in roadmap
+assert '10 Sims, 30 игровых дней, обычная скорость' in task and '5 фиксированных seed' in task and 'одинаковых 23 игровых дней' in task
+assert all(key in task for key in ('| First run |', '| Core gameplay loop |', '| Читаемость Sims |', '| Автономность/стабильность |', '| Save/load |', '| Defects |', '| Issue report/privacy |', '| Performance |'))
+assert 'полностью завершает приложение' in task and 'загружает сохранение через GUI' in task and 'TASK-093 (GUI), TASK-088 (continuation)' in task
+assert 'для каждого stable ID' in task and 'однозначно отличающего выбранного Sim' in task and 'различим в world view' in task
+assert 'После генерации открыть фактический bundle' in task and 'сверить все его entries/payload' in task and 'исключённые save/logs отсутствуют в архиве' in task and 'без отдельного opt-in save payload отсутствует' in task and 'manifest совпадает с реальным содержимым' in task
+assert 'TASK-094 обязана включить эти проверки' in task and 'отсутствие payload-verification receipt блокирует итоговый beta PASS' in task
+assert 'release performance gate остаётся deferred и TASK-094 не может закрыть beta acceptance' in task
+assert 'Previous corrective test evidence (self-contained but not candidate-bound)' in task
+print(f'PASS: 11 self-contained contract assertions; workflow_state={state}')
+PY
+```
+
+Result: `PASS: 11 self-contained contract assertions; workflow_state=completed` on the final task/roadmap snapshot. The test reads only TASK-087 and roadmap. SHA-256 binding for the finalized pair is reported with this stage result; runtime, GUI, collector, save/load, and workload B remain unverified.
+
 ## Scope / ограничения
 
 Эта задача утверждает контракт и границы, не реализует игру и не выбирает механику молча. При отсутствии ответа на продуктовые решения фиксируются открытые вопросы, а переход к зависимым implementation tasks не начинается.
@@ -208,14 +243,32 @@ Candidate: `9bda2a476dec4add019a0f49a6b73c10acc8a808` (`docs(task): define beta 
 
 По явному переходу владельца `review -> impl` от 2026-10-11 release privacy acceptance усилен сверкой реального payload/inventory bundle с preview, user choices и manifest; excluded save/logs обязаны отсутствовать, save разрешён в payload только после opt-in. Предыдущий 10-assertion запуск сохранён как историческое evidence shared worktree, но не candidate-bound: его зависимости TASK-088/093/094 отсутствуют в commit tree. Ни одна test-команда или тестовый artifact на этом этапе не меняется. Следующий явно разрешённый `test` должен быть самодостаточным на committed candidate (или проверять внешние files только при их наличии в candidate tree) и записать новый receipt. Runtime/GUI/collector не проверялись; product code/tests не менялись.
 
+## Review results (candidate `cdd9fc2ef3ba9444b28c0f3cdf6779f23664a767`)
+
+Два независимых blind review на `gpt-6-luna high` нашли одинаковый разрыв между recorded check и workflow status. При reciprocal critique они оценили его как important: recorded command в `:172` требует roadmap `test / in_progress`, но commit tree roadmap содержит `test / completed`; воспроизведение command на clean archive кандидата падает на этом assertion. Поэтому успешный shared-worktree 11/11 receipt не candidate-bound. Исправление: перевести assertion на согласованное завершённое состояние, повторить check на candidate tree и получить свежий review после explicit workflow transitions. В review не проверялись runtime, GUI, collector/payload, save/load или workload B.
+
+**Вердикт: CHANGES REQUESTED.**
+
+## Corrective impl round 3
+
+По явному переходу владельца `review -> impl` от 2026-10-12 инвалидация предыдущего test receipt зафиксирована: проверка не проходит на commit `cdd9fc2e`, поскольку ожидает незакоммиченное промежуточное состояние roadmap. Текущий impl устраняет рассинхронизацию workflow/evidence и готовит candidate-consistent rerun на следующем отдельном `test`. До этого rerun прежний 11-assertion result считается только historical shared-worktree evidence. Runtime/GUI/collector не проверялись.
+
 ## Журнал этапов
 
 | Этап | Готово | Состояние | Дата | Результат / основание |
 | --- | --- | --- | --- | --- |
 | spec | - [x] | completed | 2026-10-09 | Подготовлены области обязательных beta-решений и критерий измеримости; конкретные продуктовые значения требуют подтверждения владельца до `impl`. |
-| impl | - [x] | completed | 2026-10-11 | Privacy acceptance теперь требует сверять реальный bundle inventory/payload с preview, user choices и manifest, проверяя отсутствие исключённых save/logs и отсутствие save без opt-in. Предыдущий 10-assertion receipt признан историческим/non-candidate-bound, поскольку команда читала untracked dependency docs; тест-команда и артефакт не менялись на impl. Self-contained candidate-bound rerun подготовлен как требование следующего явного `test` перехода. Runtime/GUI/collector не проверялись. |
-| test | - [x] | completed | 2026-10-12 | Самодостаточная static contract проверка прошла: 11 assertions; команда читала только TASK-087 и roadmap и подтвердила contract/evidence rows, включая bundle payload privacy gate. Runtime, GUI, collector implementation, save/load behavior и workload B не запускались. Новый candidate требует свежего review. |
-| review | - [ ] | pending | | Предыдущий candidate `7dbbfad91f3a2a528eb4d11f95890fb92be14762` получил CHANGES REQUESTED после двух независимых review и reciprocal critique: P1 privacy payload verification и P2 test receipt вне clean candidate tree; visual identity finding отозван. Детали в `Review results`. После текущего corrective test потребуется свежий review по явному переходу. |
-| quality | - [ ] | pending | | |
-| docs | - [ ] | pending | | |
-| done | - [ ] | pending | | |
+| impl | - [x] | completed | 2026-10-12 | Повторно открыт по явному переходу владельца `review -> impl`: candidate `cdd9fc2e` получил CHANGES REQUESTED, потому что recorded 11-assertion check требует roadmap `test / in_progress`, тогда как commit tree имеет `test / completed`; чистый candidate run падает и прошлый receipt не bound к commit. Предыдущий shared-worktree receipt помечен historical/non-candidate-bound, downstream test/review evidence invalidated. Test command сохранён как historical artifact по impl boundary; следующему `test` необходимо обновить assertion на завершённый статус, прогнать проверку на точной паре TASK-087/roadmap, затем записать новый receipt. Предыдущий impl result от 2026-10-11 сохранён выше. |
+| test | - [x] | completed | 2026-10-12 | Новый self-contained contract check прошёл 11 assertions на финальном состоянии `test / completed`; проверка требует совпадения frontmatter, task workflow log и roadmap и читает только TASK-087/roadmap. Ранее invalidated 11-assertion receipt не используется как evidence для этого candidate. Runtime/GUI/collector/save-load/workload B не проверялись. |
+| review | - [x] | completed | 2026-10-12 | Свежий review corrective candidate привязан к parent `cdd9fc2e` и SHA-256 TASK-087/roadmap/PROJECT_MAP; два независимых `gpt-6-luna high` reviewer одобрили после reciprocal critique без findings. Оба подтвердили воспроизводимость 11 assertions при `test / completed`; minor-вопрос о сохранении digest снят, так как digest сообщён в результате test stage. Runtime/GUI/collector/save-load/workload B остаются непроверенными. |
+| quality | - [x] | completed | 2026-10-12 | Для document-only изменений проверен весь текущий tracked diff командой `git diff --check` — прошла. Изменённых Rust-файлов нет; настроенного Markdown formatter/linter или отдельного doc-quality wrapper не найдено, поэтому Cargo fmt/check/Clippy/workspace tests не запускались как нерелевантные к затронутому контуру. Проверка не пишет файлы; все ранее dirty/untracked файлы сохранены. |
+| docs | - [x] | completed | 2026-10-12 | Итоговый контракт, scope, changed docs, проверка, два независимых reciprocal review, quality evidence и непроверенные runtime/GUI/collector-save-load/workload B поверхности сведены в эту запись и актуальные roadmap/project map. Согласованность docs-stage task/roadmap/map проверена после завершения этапа; `git diff --check` прошёл. Следующий этап `done` ожидает явного перехода владельца. |
+| done | - [x] | completed | 2026-10-12 | Beta product contract and acceptance evidence boundaries are documented; spec through docs completed. Runtime/gameplay beta acceptance remains owned by TASK-088 and TASK-092..094 and is not claimed by this task. |
+
+## Docs result
+
+TASK-087 завершает документный beta acceptance contract. Изменённые task-owned документы: эта запись, строка TASK-087 и текущий фокус в `docs/dev/roadmap.md`, а также snapshot в `docs/PROJECT_MAP.md`. Изменения задают Apple Silicon Mac beta, управление одним или несколькими выбранными Sims при автономной жизни остальных, workload B (10 Sims / 30 игровых дней / 5 seeds / обычная скорость), измеримые exit criteria и владельцев отложенных решений.
+
+На этапе `test` self-contained contract check прошёл 11 assertions на синхронизированном состоянии `test / completed`; это зафиксированное evidence относится к тому candidate state. В `docs` дополнительно проверена согласованность TASK-087, roadmap и project map на состоянии `docs / completed`. Корректирующий review двух независимых `gpt-6-luna high` рецензентов завершился APPROVED без findings после взаимной критики. Document-scope quality `git diff --check` прошёл. Product code и tests этой задачей не менялись.
+
+Этот результат не подтверждает runtime/gameplay acceptance: clean first run, GUI, индивидуальную читаемость Sims, collector и фактический privacy payload, GUI save/load, автономность на workload B, производительность и сохранность при длительном прогоне. Эти проверки остаются за владельцами TASK-088 и TASK-092..094; beta PASS без их evidence не следует из TASK-087.

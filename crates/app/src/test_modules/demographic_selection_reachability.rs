@@ -488,3 +488,41 @@ fn characterization_report_keeps_reachability_repeatable_and_continuable() {
         expanded.profile.family_policy_outcomes.len() as u64
     );
 }
+
+#[test]
+fn ordinary_milestone_fixture_positions_sims_for_local_targets() {
+    // TASK-089 regression: the ordinary milestone fixture must place Sims so
+    // relationship selection observes positioned local targets. Before the
+    // placement fix both counters were 0 in every ordinary profile.
+    let manifest = crate::DistrictMilestoneManifest::default();
+    let (mut world, context, _district, _streaming) =
+        crate::build_milestone_fixture(manifest).expect("milestone fixture should build");
+    // Ordinary profiles reach eligibility after motive decay; mirror that by
+    // making the social need unsatisfied at observation time.
+    for sim in &mut world.sims {
+        sim.social_need = Motive::new(0.2, 0.0, world.time);
+    }
+    assert_eq!(
+        world.sim_positions.len(),
+        world.sims.len(),
+        "every fixture Sim must have a canonical position"
+    );
+    assert!(world
+        .sims
+        .iter()
+        .all(|sim| world.sim_positions.contains_key(&sim.id)));
+    // Downstream effect: selection now observes positioned local targets
+    // and eligible edges in the ordinary fixture (both were 0 before).
+    let observation = observe_local_target_stages(&world, &context);
+    assert!(
+        !observation
+            .population_actors_with_positioned_target
+            .is_empty(),
+        "positioned actors must be observed in the ordinary fixture"
+    );
+    assert!(
+        !observation.population_eligible_edges.is_empty(),
+        "eligible local edges must exist in the ordinary fixture"
+    );
+    assert!(!observation.population_eligible_pairs.is_empty());
+}

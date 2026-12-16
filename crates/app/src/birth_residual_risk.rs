@@ -46,6 +46,55 @@ fn semantic_equal(
     left_world == right_world && left_context.snapshot() == right_context.snapshot()
 }
 
+fn birth_ledger_metrics(context: &SimulationContext) -> (usize, usize, usize, Vec<SimId>) {
+    let births_applied = context
+        .population
+        .applied
+        .values()
+        .filter(|event| {
+            matches!(
+                event.kind,
+                PopulationEventKind::Birth { .. } | PopulationEventKind::BirthRequest { .. }
+            )
+        })
+        .count();
+    let birth_failures = context
+        .population
+        .failed
+        .values()
+        .filter(|failure| {
+            matches!(
+                failure.event.kind,
+                PopulationEventKind::Birth { .. } | PopulationEventKind::BirthRequest { .. }
+            )
+        })
+        .count();
+    let pending_births = context
+        .population
+        .pending
+        .values()
+        .filter(|event| {
+            matches!(
+                event.kind,
+                PopulationEventKind::Birth { .. } | PopulationEventKind::BirthRequest { .. }
+            )
+        })
+        .count();
+    let births_requested = births_applied
+        .saturating_add(birth_failures)
+        .saturating_add(pending_births);
+    let genealogy_edges = context.genealogy.edges.len();
+    let mut children = context
+        .genealogy
+        .edges
+        .iter()
+        .map(|edge| edge.child)
+        .collect::<Vec<_>>();
+    children.sort_unstable();
+    children.dedup();
+    (births_requested, births_applied, genealogy_edges, children)
+}
+
 fn continue_one_birth(
     world: &mut WorldState,
     context: &mut SimulationContext,
@@ -116,7 +165,7 @@ fn run_birth_residual_risk_once(
     let first_applied = birth_step(&mut world, &mut context);
     world.time = GameTime::new(Tick(11));
     let second_applied = birth_step(&mut world, &mut context);
-    let mut children = world
+    let children = world
         .sims
         .iter()
         .map(|sim| sim.id)
@@ -154,7 +203,6 @@ fn run_birth_residual_risk_once(
         && semantic_equal(&world, &context, &restored_world, &restored_context);
     let compact_semantic_equal = continuous_child == compact_child
         && semantic_equal(&world, &context, &compact_world, &compact_context);
-    children.push(continuous_child);
 
     world.time = GameTime::new(Tick(13));
     context.population.policy.max_active_sims = Some(world.sims.len());
@@ -201,15 +249,17 @@ fn run_birth_residual_risk_once(
 
     let lifecycle_valid = replatform_simulation::validate_lifecycle_state(&world, &context).is_ok();
     let population_valid = replatform_simulation::validate_population(&world, &context).is_ok();
+    let (births_requested, births_applied, genealogy_edges, report_children) =
+        birth_ledger_metrics(&context);
     Ok((
         world,
         context,
         BirthResidualRiskReport {
             schema_version: BIRTH_RESIDUAL_RISK_SCHEMA_VERSION,
-            births_requested: 3,
-            births_applied: 3,
-            children,
-            genealogy_edges: 6,
+            births_requested,
+            births_applied,
+            children: report_children,
+            genealogy_edges,
             lifecycle_valid,
             population_valid,
             capacity_rejected: process.failed == 1,
@@ -245,7 +295,7 @@ mod tests {
         let (world, context, report) = run_birth_residual_risk_scenario(42).unwrap();
 
         assert_eq!(report.children, vec![SimId(3), SimId(4), SimId(5)]);
-        assert_eq!(report.births_requested, 3);
+        assert_eq!(report.births_requested, 4);
         assert_eq!(report.births_applied, 3);
         assert_eq!(report.genealogy_edges, 6);
         assert!(report.lifecycle_valid && report.population_valid);
@@ -267,5 +317,29 @@ mod tests {
         assert_eq!(first.0, second.0);
         assert_eq!(first.1.snapshot(), second.1.snapshot());
         assert_eq!(first.2, second.2);
+    }
+
+    #[test]
+    fn report_metrics_are_derived_from_the_ledger() {
+        let (_, mut context, report) = run_birth_residual_risk_scenario(42).unwrap();
+        let expected = (
+            report.births_requested,
+            report.births_applied,
+            report.genealogy_edges,
+            report.children.clone(),
+        );
+        assert_eq!(birth_ledger_metrics(&context), expected);
+
+        let removed_child = expected.3[0];
+        context
+            .genealogy
+            .edges
+            .retain(|edge| edge.child != removed_child);
+        let (_, _, edges, children) = birth_ledger_metrics(&context);
+        assert!(edges < expected.2, "edge removal must change the metric");
+        assert!(
+            !children.contains(&removed_child),
+            "child identity set is derived from edges"
+        );
     }
 }

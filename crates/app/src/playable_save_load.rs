@@ -47,8 +47,7 @@ pub fn run_playable_save_load_alpha(
     let uninterrupted_equal = primary.checkpoint_equal
         && primary.world == primary.restored_world
         && primary.context == primary.restored_context;
-    let replay_equal = primary.digest == primary.restored_digest
-        && primary.transcript == primary.restored_transcript;
+    let replay_equal = primary.branch_digest == primary.restored_branch_digest;
     let equal_seed_equal = primary.world == repeated.world
         && primary.context == repeated.context
         && primary.digest == repeated.digest
@@ -71,10 +70,10 @@ struct CheckpointComparison {
     restored_world: WorldState,
     restored_context: SimulationContextSnapshot,
     digest: u64,
-    restored_digest: u64,
+    branch_digest: u64,
+    restored_branch_digest: u64,
     checkpoint_equal: bool,
     transcript: Vec<ReplayExternalEvent>,
-    restored_transcript: Vec<ReplayExternalEvent>,
     recovered_from_previous: bool,
 }
 
@@ -145,7 +144,14 @@ fn run_checkpoint_branch(
     let expected_checkpoint_world = fixture.world.clone();
     let expected_checkpoint_context = fixture.context.snapshot();
     let expected_checkpoint_district = fixture.district.clone();
-    let expected_checkpoint_streaming = fixture.streaming.clone();
+    // Leases are runtime-only (I-12): restore normalizes counts to zero.
+    let expected_checkpoint_streaming = {
+        let mut normalized = fixture.streaming.clone();
+        for lease in normalized.regions.values_mut() {
+            lease.lease_count = 0;
+        }
+        normalized
+    };
     store
         .save(
             slot,
@@ -198,11 +204,22 @@ fn run_checkpoint_branch(
     });
     let uninterrupted_transcript = events.clone();
     let restored_transcript = events;
+    // Transcript digest from the pre-request state (existing public contract).
     let final_digest = digest_fixture(&ReplayFixture {
         events: uninterrupted_transcript.clone(),
         ..replay.clone()
     })?;
-    let restored_digest = digest_fixture(&ReplayFixture {
+    // Branch digests fingerprint each branch's own final state, so
+    // replay_equal cannot hold by construction when the branches diverge.
+    let branch_digest = digest_fixture(&ReplayFixture {
+        world: uninterrupted_world.clone(),
+        context: uninterrupted_context.snapshot(),
+        events: uninterrupted_transcript.clone(),
+        ..replay.clone()
+    })?;
+    let restored_branch_digest = digest_fixture(&ReplayFixture {
+        world: restored_world.clone(),
+        context: restored_context.snapshot(),
         events: restored_transcript.clone(),
         ..replay
     })?;
@@ -212,10 +229,10 @@ fn run_checkpoint_branch(
         restored_world,
         restored_context: restored_context.snapshot(),
         digest: final_digest,
-        restored_digest,
+        branch_digest,
+        restored_branch_digest,
         checkpoint_equal,
         transcript: uninterrupted_transcript,
-        restored_transcript,
         recovered_from_previous,
     })
 }
@@ -258,4 +275,54 @@ fn digest_fixture(fixture: &ReplayFixture) -> Result<u64, PlayableSaveLoadError>
             .map_err(PlayableSaveLoadError::ReplayDigest)?;
     }
     digest.value().map_err(PlayableSaveLoadError::ReplayDigest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use replatform_simulation::SimId;
+
+    fn fixture(world: WorldState, events: Vec<ReplayExternalEvent>) -> ReplayFixture {
+        ReplayFixture {
+            schema_version: CURRENT_REPLAY_FIXTURE_VERSION,
+            simulation_version: SIMULATION_VERSION.to_owned(),
+            context: replatform_simulation::SimulationContext::new(
+                replatform_simulation::SimulationSeed(1),
+            )
+            .snapshot(),
+            world,
+            district: Some(DistrictLayout::default()),
+            streaming: None,
+            events,
+        }
+    }
+
+    #[test]
+    fn replay_digest_detects_world_or_transcript_divergence() {
+        let world = replatform_simulation::demo_world();
+        let base = digest_fixture(&fixture(world.clone(), Vec::new())).unwrap();
+
+        let mut diverged_world = world;
+        diverged_world.time = GameTime::new(Tick(diverged_world.time.tick.0.saturating_add(1)));
+        assert_ne!(
+            base,
+            digest_fixture(&fixture(diverged_world, Vec::new())).unwrap(),
+            "a world divergence must change the replay digest"
+        );
+
+        let diverged_events = vec![ReplayExternalEvent::NavigationOutcome {
+            tick: Tick(1),
+            sim_id: SimId(1),
+            outcome: ReplayNavigationOutcome::Completed,
+        }];
+        assert_ne!(
+            base,
+            digest_fixture(&fixture(
+                replatform_simulation::demo_world(),
+                diverged_events
+            ))
+            .unwrap(),
+            "a transcript divergence must change the replay digest"
+        );
+    }
 }

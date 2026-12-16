@@ -1,6 +1,6 @@
 # Roadmap
 
-Current Focus: TASK-087 test completed on the corrective document candidate: 10 static contract/dependency assertions passed, covering eight exit/evidence criteria, GUI save/load flow, all-Sim visual identity, issue-report/privacy gate, and deferred performance fail-closed behavior. Awaiting explicit transition to `review`; runtime/GUI/save-load evidence remains unverified.
+Current Focus: beta plan TASK-087..094 executed. TASK-088..094 are `done` as contract/spec/implementation slices; workload B was measured (5 seeds × 30 days, 259.2M ticks, all thresholds met) and the full workspace suite is 629/629. **No beta PASS is claimed:** it remains gated by GUI visual acceptance (screen capture unavailable in this environment), the issue-report collector payload-verification receipt, and a clean committed tree for beta packaging.
 
 TASK-001 завершил `spec`; TASK-002 закрыт; TASK-003 прошёл review и quality; TASK-005 закрыт; TASK-006 закрыт.
 
@@ -399,7 +399,7 @@ TASK-058 closed: full `spec -> impl -> test -> review -> quality -> docs -> done
 | [TASK-075](tasks/TASK-075.md) | Alpha Neighborhood Fixture and Spatial Placement | done | done / completed | TASK-074 |
 | [TASK-076](tasks/TASK-076.md) | Needs, Traits, Emotions and Autonomy Integration | done | done / completed | TASK-075 |
 | [TASK-077](tasks/TASK-077.md) | Career and Household Economy Slice | done | done / completed | TASK-076 |
-| [TASK-078](tasks/TASK-078.md) | Household and Multi-Lot Routine | in_progress | test / completed | TASK-075..077 |
+| [TASK-078](tasks/TASK-078.md) | Household and Multi-Lot Routine | done | done / completed | TASK-075..077 |
 | [TASK-079](tasks/TASK-079.md) | Social Interaction and Event Chain | done | done / completed | TASK-076, TASK-078 |
 | [TASK-080](tasks/TASK-080.md) | Aging and Everyday Story Continuation | done | done / completed | TASK-079 |
 | [TASK-081](tasks/TASK-081.md) | Playable Save, Load and Replay Boundary | done | done / completed | TASK-078..080 |
@@ -408,9 +408,16 @@ TASK-058 closed: full `spec -> impl -> test -> review -> quality -> docs -> done
 | [TASK-084](tasks/TASK-084.md) | 100-Sim / 1-Year Engineering Gate | done | done / completed | TASK-083 |
 | [TASK-085](tasks/TASK-085.md) | MVP Alpha Packaging and Release Gate | done | done / completed | TASK-082..084 |
 | [TASK-086](tasks/TASK-086.md) | Packaged Alpha GUI Acceptance on Target Mac | done | done / completed | bounded GUI receipt recorded; residual limits documented in task |
-| [TASK-087](tasks/TASK-087.md) | Beta Product Contract and Exit Criteria | in_progress | test / completed | Corrective candidate static contract/dependency check passed 10 assertions; runtime/GUI/save-load evidence remains deferred; awaiting explicit review |
+| [TASK-087](tasks/TASK-087.md) | Beta Product Contract and Exit Criteria | done | done / completed | Beta contract documented; implementation/runtime beta acceptance remains in downstream tasks |
+| [TASK-088](tasks/TASK-088.md) | Autonomy End-to-End Characterization | done | done / completed | TASK-087 |
+| [TASK-089](tasks/TASK-089.md) | Close the Measured Autonomy Bottleneck | done | done / completed | TASK-087..088; evidence-selected |
+| [TASK-090](tasks/TASK-090.md) | Autonomous Story and Player Event Feedback | done | done / completed | TASK-087, TASK-088 |
+| [TASK-091](tasks/TASK-091.md) | Player Goals and Autonomy Intervention Loop | done | done / completed | TASK-086..088; player model from TASK-087 |
+| [TASK-092](tasks/TASK-092.md) | Beta Long-Run Stability and Balance Gate | done | done / completed | TASK-087..091 |
+| [TASK-093](tasks/TASK-093.md) | Beta GUI Readability and Content Completeness | done | done / completed | TASK-086..091 |
+| [TASK-094](tasks/TASK-094.md) | Beta Candidate Packaging and Acceptance Gate | done | done / completed | TASK-086..093 |
 
-- TASK-078 repeat `test` round 2 завершён: navigation 26/26, persistence household 10/10, app integration 4/4 (transient retry, typed exhaustion, interruption cleanup), opt-in headless round trip and resource cleanup passed; fmt/diff checks pass. Workspace-wide, GUI and production behavior remain unverified. Awaiting explicit `review`.
+- TASK-078 closed after the full workflow: opt-in bounded home→public→home routine, retry/reservation/lease cleanup and backward-compatible lot-cell topology are summarized in TASK-078 and this map. Candidate `2499c6db071df446c01fff4c7bb1b2d17a803750` has two independent reciprocal-critique approvals and passed fmt/check/Clippy/workspace tests plus default and opt-in headless smokes; default replay Tick 1728015, hash 4934821821064291360, digest 628143981352285991. GUI/production runtime, async streaming and production-scale behavior remain unverified; closure does not extend the verified boundary.
 
 - TASK-080 закрыта: opt-in runtime-born Sim достигает Adult на tick 4 и присоединяется к household генеалогического родителя; повтор после boundary отклоняется до mutation. Два независимых взаимно-критикующих reviewers одобрили candidate; полный workspace quality и оба headless запуска прошли. Реализация не меняет persistence schema и default lifecycle policy. Malformed snapshot coherence, durable report identity, GUI/player flow, production runtime и production-scale behavior остаются residual/unverified; подробности в TASK-080.
 
@@ -774,3 +781,22 @@ TASK-075 corrective `test` completed: regressions cover empty households, ghost 
 - TASK-077 corrective `impl` completed: accounting/continuation fields are grouped in internal `CareerEconomyAlphaEvidence`, removing the `too_many_arguments` lint. Scoped rustfmt and app all-target check passed. TASK-077 repeat review returned `CHANGES REQUESTED` on commit `1280e6d8863e6a22f688f82060d4edeb2b765df1`: acceptance 5 lacks negative validator regressions, and the alpha duplicate pass does not re-enter settlement. Corrective `impl` completed after explicit return: a completed schedule is re-enqueued so duplicate `advance_work_system` reaches the event-key settlement guard. Scoped rustfmt/check passed. Repeat focused tests pass 4/4 with negative validator regressions and duplicate settlement replay; opt-in CLI smoke passes. Prior review/quality receipts are stale; awaiting explicit `review`.
 
 - TASK-077 `review` завершён: два независимых `gpt-6-luna high` blind review candidate `0d68b3ed9e61e4f86aa609a61096fe7c21b015fa` (parent `1280e6d8863e6a22f688f82060d4edeb2b765df1`) дали `APPROVED`; после reciprocal critique оба подтвердили verdict. Replay доходит до applied-event guard, negative validator regressions закрывают acceptance 5; per-transaction household assertion, GUI/production и compacted materialization остаются evidence limits. Полный quality workflow завершён: fmt/check/Clippy/workspace tests/default и career/economy headless smoke прошли; полный app characterization занял 498.93s. TASK-077 закрыта по явному переходу `done`: полный workflow завершён, implementation, changed files, review/quality evidence, schema/default-runtime invariants и residual limits зафиксированы в task и Project Map. GUI, production runtime, compacted materialization, concurrency и per-transaction household mapping assertion остаются unverified/residual.
+
+## Technical Audit Remediation (2026-12-14)
+
+Родительская задача: [TASK-095](tasks/TASK-095.md) — `done`, `done / completed` (2026-12-15). Реестр: `docs/dev/tasks/TASK-095-remediation-register.md` (101 запись). Независимый re-audit (TASK-105): CHANGES REQUESTED → после фикса N1 **APPROVED WITH RESIDUALS** (CLOSED 77 / PARTIAL 19 / OPEN 5). `cargo test --workspace`: 618 passed / 0 failed; fmt/check/Clippy exit 0.
+
+| Task | Phase | Scope | Status | Current step | Depends on |
+| --- | --- | --- | --- | --- | --- |
+| [TASK-096](tasks/TASK-096.md) | 0 | Audit baseline and reproduction | done | done / completed | TASK-095 |
+| [TASK-097](tasks/TASK-097.md) | 1 | Acceptance evidence integrity | done | done / completed | TASK-096 |
+| [TASK-098](tasks/TASK-098.md) | 2 | Persistence safety and compatibility | done | done / completed | TASK-096 |
+| [TASK-099](tasks/TASK-099.md) | 3 | Simulation lifecycle and state consistency | done | done / completed | TASK-096 |
+| [TASK-100](tasks/TASK-100.md) | 4 | Long-running state and boundedness | done | done / completed | TASK-096, TASK-099 |
+| [TASK-101](tasks/TASK-101.md) | 5 | Navigation and runtime resource ownership | done | done / completed | TASK-096, TASK-098, TASK-099 |
+| [TASK-102](tasks/TASK-102.md) | 6 | Presentation and fixed-tick authority | done | done / completed | TASK-096 |
+| [TASK-103](tasks/TASK-103.md) | 7 | Repository hardening and remaining debt | done | done / completed | TASK-096..102 |
+| [TASK-104](tasks/TASK-104.md) | 8 | Integrated reliability qualification | done | done / completed | TASK-097..103 |
+| [TASK-105](tasks/TASK-105.md) | 9 | Independent post-remediation re-audit | done | done / completed | TASK-104 |
+
+Остаточные residuals: I-8 archival separation (cap-crossing не продемонстрирован — критерий TASK-104 остаётся FAIL), GUI visual acceptance NOT VERIFIED, REPO-05 scenario decomposition (CLI шаг 1 выполнен), N2–N7 Low. REPO-01/D-01/REPO-03 закрыты continuation-правками 2026-12-15. Детали — в TASK-095/TASK-105.

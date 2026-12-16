@@ -496,8 +496,12 @@ fn checksum_and_schema_rejections_happen_before_restore() {
     let legacy_payload_bytes = serde_json::to_vec(&migrated_value["payload"]).unwrap();
     migrated_value["checksum"] = serde_json::json!(checksum(&legacy_payload_bytes));
     let migrated = serde_json::to_vec(&migrated_value).unwrap();
-    let migrated_result = decode(&migrated);
-    assert!(migrated_result.is_ok(), "{migrated_result:?}");
+    // The removed fallback used to accept exactly this self-derived checksum.
+    // Without an authentic historical fixture the format stays unverified.
+    assert!(matches!(
+        decode(&migrated),
+        Err(SaveError::LegacyChecksumUnverified(0))
+    ));
 }
 
 #[test]
@@ -522,7 +526,7 @@ fn decode_distinguishes_incompatible_simulation_version_from_invalid_payload() {
 }
 
 #[test]
-fn legacy_save_without_autonomous_policy_fields_keeps_checksum_compatibility() {
+fn missing_policy_fields_use_defaults_only_with_canonical_checksum() {
     let (world, context) = fixture();
     let encoded = encode(snapshot(&world, &context, None, None)).unwrap();
     let mut legacy: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
@@ -539,12 +543,22 @@ fn legacy_save_without_autonomous_policy_fields_keeps_checksum_compatibility() {
         .as_object_mut()
         .unwrap()
         .remove("autonomous_mortality");
-    let payload_bytes = serde_json::to_vec(&legacy["payload"]).unwrap();
-    legacy["checksum"] = serde_json::json!(checksum(&payload_bytes));
 
+    // Positive contract: serde defaults re-create the canonical payload, so a
+    // stored canonical checksum still verifies.
     let restored = decode(&serde_json::to_vec(&legacy).unwrap()).unwrap();
     assert!(restored.context.autonomous_policy.enabled_stages.is_empty());
     assert!(restored.context.autonomous_policy_requests.is_empty());
+
+    // Negative control: a checksum over the stripped payload is the artifact
+    // shape the removed fallback used to accept. It is not historical evidence
+    // and must be rejected as unverified, not silently accepted.
+    let stripped_payload_bytes = serde_json::to_vec(&legacy["payload"]).unwrap();
+    legacy["checksum"] = serde_json::json!(checksum(&stripped_payload_bytes));
+    assert!(matches!(
+        decode(&serde_json::to_vec(&legacy).unwrap()),
+        Err(SaveError::LegacyChecksumUnverified(1))
+    ));
 }
 
 #[test]

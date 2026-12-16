@@ -548,7 +548,7 @@ pub fn advance_autonomous_relationship_policy_with_dispatch_diagnostics(
     selection.actor_candidates = candidate_ids.len();
     let mut seen_pairs = BTreeSet::new();
 
-    for (candidate_index, actor_id) in candidate_ids.iter().copied().enumerate() {
+    'pairs: for (candidate_index, actor_id) in candidate_ids.iter().copied().enumerate() {
         if report.pairs_considered >= config.max_pairs_per_step {
             selection.actor_candidates_unvisited_by_pair_budget =
                 candidate_ids.len() - candidate_index;
@@ -633,8 +633,13 @@ pub fn advance_autonomous_relationship_policy_with_dispatch_diagnostics(
                             });
                     }
                     Ok(None) => {
+                        // The started interaction stays active (pending) on
+                        // the sole coordinator; attempting more pairs now
+                        // would only manufacture ParticipantBusy failures
+                        // (M-APP-04). Stop the pass here.
                         report.failed += 1;
                         dispatch.pending = dispatch.pending.saturating_add(1);
+                        break 'pairs;
                     }
                     Err(failure) => {
                         report.failed += 1;
