@@ -291,7 +291,7 @@ fn remote_social_arrival_places_actor_on_target_lot_canonical_cell() {
 }
 
 #[test]
-fn remote_social_missing_canonical_cell_rolls_back_lot_and_position() {
+fn remote_social_missing_canonical_cell_is_rejected_before_mutation() {
     let (mut world, mut context, mut district, mut streaming) = configured_remote_fixture();
     district.lot_cells.remove(&LotId(3));
     let before_positions = world.sim_positions.clone();
@@ -319,8 +319,10 @@ fn remote_social_missing_canonical_cell_rolls_back_lot_and_position() {
 
     let actor = report.selected_actor.expect("policy must select an actor");
     assert_eq!(report.disposition, RemoteSocialDisposition::TypedFailure);
-    assert_eq!(report.failure, Some(RemoteSocialFailure::RetryExhausted));
-    assert!(report.actor_restored_after_failure);
+    // The plan is validated before any movement starts, so a route whose
+    // target lot has no canonical cell fails early instead of moving and
+    // rolling back.
+    assert_eq!(report.failure, Some(RemoteSocialFailure::InvalidRoute));
     assert_eq!(context.sim_lots.get(&actor), Some(&LotId(2)));
     assert_eq!(world.sim_positions.get(&actor), Some(&CellId(1)));
     assert_eq!(world.sim_positions, before_positions);

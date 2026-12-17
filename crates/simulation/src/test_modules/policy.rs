@@ -492,6 +492,121 @@ fn autonomous_birth_selects_sorted_adult_positive_same_household_pair() {
 }
 
 #[test]
+fn birth_policy_skips_requests_that_capacity_guards_would_reject() {
+    let mut world = demo_world();
+    world.time.tick = Tick(10);
+    world.sims.push(Sim {
+        id: SimId(2),
+        household: HouseholdId(1),
+        hunger: Motive::default(),
+        social_need: Motive::default(),
+        actions: ActionQueue::new(),
+        next_action_id: 1,
+    });
+    let mut context = SimulationContext::new(SimulationSeed(36));
+    context.lifecycle.policy = LifeStagePolicy {
+        newborn_ticks: 0,
+        elder_ticks: u64::MAX,
+    };
+    for id in [SimId(1), SimId(2)] {
+        context.lifecycle.records.insert(
+            id,
+            SimLifecycle {
+                birth_tick: Tick(0),
+                stage: LifeStage::Adult,
+                death_tick: None,
+                death_cause: None,
+            },
+        );
+    }
+    context.relationships.insert(
+        RelationshipKey::new(SimId(1), SimId(2)).unwrap(),
+        RelationshipState {
+            affinity: SOCIAL_POSITIVE_THRESHOLD,
+            ..RelationshipState::default()
+        },
+    );
+    context
+        .autonomous_policy
+        .enabled_stages
+        .insert(AutonomousPolicyStage::Birth);
+
+    // Control: no capacity limit -> one request.
+    assert_eq!(build_autonomous_birth_requests(&world, &context).len(), 1);
+
+    // Active-Sim cap reached: a birth would exceed it, so no request is
+    // produced (the population owner would reject it deterministically).
+    context.population.policy.max_active_sims = Some(world.sims.len());
+    assert!(build_autonomous_birth_requests(&world, &context).is_empty());
+    context.population.policy.max_active_sims = Some(world.sims.len() + 1);
+    assert_eq!(build_autonomous_birth_requests(&world, &context).len(), 1);
+    context.population.policy.max_active_sims = None;
+
+    // Household-member cap reached for the parents' household.
+    context.autonomous_birth.max_household_members = Some(2);
+    assert!(build_autonomous_birth_requests(&world, &context).is_empty());
+    context.autonomous_birth.max_household_members = Some(3);
+    assert_eq!(build_autonomous_birth_requests(&world, &context).len(), 1);
+}
+
+#[test]
+fn birth_policy_reserves_capacity_across_a_batch() {
+    // Two positive pairs in one household must not both be emitted when only
+    // one birth fits the configured cap (review finding on the per-request
+    // pre-check).
+    let mut world = demo_world();
+    world.time.tick = Tick(10);
+    for id in [2, 3] {
+        world.sims.push(Sim {
+            id: SimId(id),
+            household: HouseholdId(1),
+            hunger: Motive::default(),
+            social_need: Motive::default(),
+            actions: ActionQueue::new(),
+            next_action_id: 1,
+        });
+    }
+    let mut context = SimulationContext::new(SimulationSeed(37));
+    context.lifecycle.policy = LifeStagePolicy {
+        newborn_ticks: 0,
+        elder_ticks: u64::MAX,
+    };
+    for id in [SimId(1), SimId(2), SimId(3)] {
+        context.lifecycle.records.insert(
+            id,
+            SimLifecycle {
+                birth_tick: Tick(0),
+                stage: LifeStage::Adult,
+                death_tick: None,
+                death_cause: None,
+            },
+        );
+    }
+    for pair in [(SimId(1), SimId(2)), (SimId(1), SimId(3))] {
+        context.relationships.insert(
+            RelationshipKey::new(pair.0, pair.1).unwrap(),
+            RelationshipState {
+                affinity: SOCIAL_POSITIVE_THRESHOLD,
+                ..RelationshipState::default()
+            },
+        );
+    }
+    context
+        .autonomous_policy
+        .enabled_stages
+        .insert(AutonomousPolicyStage::Birth);
+
+    context.population.policy.max_active_sims = Some(world.sims.len() + 1);
+    assert_eq!(build_autonomous_birth_requests(&world, &context).len(), 1);
+    context.population.policy.max_active_sims = Some(world.sims.len() + 2);
+    assert_eq!(build_autonomous_birth_requests(&world, &context).len(), 2);
+
+    context.population.policy.max_active_sims = None;
+    context.autonomous_birth.max_household_members = Some(world.sims.len() + 1);
+    assert_eq!(build_autonomous_birth_requests(&world, &context).len(), 1);
+}
+
+#[test]
 fn autonomous_mortality_selects_sorted_elders_with_a_bounded_budget() {
     let mut world = demo_world();
     world.time.tick = Tick(20);
@@ -555,12 +670,18 @@ fn autonomous_mortality_selects_sorted_elders_with_a_bounded_budget() {
 }
 
 #[test]
-fn autonomous_mortality_rejects_non_canonical_world_order_without_requests() {
+fn autonomous_mortality_selects_sorted_elders_despite_non_canonical_world_order() {
+    // TASK-111: this test previously inserted SimId(0) before SimId(1) --
+    // already canonical -- and relied on the stage filter at tick 0, so it
+    // proved neither non-canonical handling nor mortality. The builders now
+    // sort by SimId (M-S-05); verify that a genuinely reversed stored order
+    // selects the lowest elder id deterministically.
     let mut world = demo_world();
+    world.time.tick = Tick(20);
     world.sims.insert(
         0,
         Sim {
-            id: SimId(0),
+            id: SimId(2),
             household: HouseholdId(1),
             hunger: Motive::default(),
             social_need: Motive::default(),
@@ -568,12 +689,16 @@ fn autonomous_mortality_rejects_non_canonical_world_order_without_requests() {
             next_action_id: 1,
         },
     );
+    assert_eq!(
+        world.sims.iter().map(|sim| sim.id).collect::<Vec<_>>(),
+        vec![SimId(2), SimId(1)]
+    );
     let mut context = SimulationContext::new(SimulationSeed(59));
     context.lifecycle.policy = LifeStagePolicy {
         newborn_ticks: 0,
         elder_ticks: 5,
     };
-    for sim_id in [SimId(0), SimId(1)] {
+    for sim_id in [SimId(1), SimId(2)] {
         context.lifecycle.records.insert(
             sim_id,
             SimLifecycle {
@@ -584,12 +709,22 @@ fn autonomous_mortality_rejects_non_canonical_world_order_without_requests() {
             },
         );
     }
+    context.autonomous_mortality.max_deaths_per_step = 1;
     context
         .autonomous_policy
         .enabled_stages
         .insert(AutonomousPolicyStage::Mortality);
 
-    assert!(build_autonomous_mortality_requests(&world, &context).is_empty());
+    let requests = build_autonomous_mortality_requests(&world, &context);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].kind,
+        PopulationEventKind::Death {
+            sim_id: SimId(1),
+            cause: DeathCause::Natural,
+            death_tick: Tick(20),
+        }
+    );
 }
 
 #[test]

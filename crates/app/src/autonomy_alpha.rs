@@ -5,9 +5,9 @@ use crate::alpha_neighborhood::{
 };
 use replatform_autonomy::{DecisionReason, Planner};
 use replatform_simulation::{
-    advance_action_queues, apply_social_interaction, enqueue_actions, recover_interrupted_action,
-    GameTime, InteractionId, Motive, ObjectId, SimId, SimulationTrace, SocialContext,
-    SocialInteractionRequest, Tick,
+    advance_action_queues, apply_social_interaction, recover_interrupted_action,
+    try_enqueue_actions, GameTime, InteractionId, Motive, ObjectId, SimId, SimulationTrace,
+    SocialContext, SocialInteractionRequest, Tick,
 };
 use replatform_world::{WorldObject, WorldObjectKind};
 
@@ -22,6 +22,7 @@ pub struct AutonomyAlphaReport {
     pub social_decisions: usize,
     pub other_decisions: usize,
     pub actions_enqueued: usize,
+    pub actions_truncated: usize,
     pub completed_meals: usize,
     pub social_interactions: usize,
     pub interrupted_actions_recovered: usize,
@@ -114,7 +115,10 @@ pub fn run_needs_traits_emotions_alpha(
                         <= replatform_autonomy::MAX_ACTION_QUEUE_LENGTH
                     {
                         report.actions_enqueued += 1;
-                        enqueue_actions(sim, plan.actions);
+                        let outcome = try_enqueue_actions(sim, plan.actions);
+                        if outcome.truncated {
+                            report.actions_truncated += 1;
+                        }
                     }
                 }
             }

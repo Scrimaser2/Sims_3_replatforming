@@ -838,6 +838,10 @@ pub fn validate_economy_state(
     // restore (see settlement mode); the order marker above is authoritative.
     // Account balances cannot be recomputed from the ledger alone because
     // open_account may seed an initial balance that is not a transaction.
+    // `next_transaction_id` is a hint, not an invariant: explicit-id
+    // settlement may leave it behind the ledger, and `allocate_transaction_id`
+    // deterministically skips every existing id, so it cannot overwrite
+    // history (TASK-111 / TASK-105 M-S-07e disposition).
     Ok(())
 }
 

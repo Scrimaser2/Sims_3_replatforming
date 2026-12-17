@@ -169,6 +169,32 @@ pub enum PopulationFailureCode {
     Ineligible,
 }
 
+impl PopulationFailureCode {
+    /// Stable diagnostic label for reports and traces. Exhaustive so a new
+    /// failure code cannot silently fall into an anonymous bucket.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::InvalidEvent => "InvalidEvent",
+            Self::UnknownSim => "UnknownSim",
+            Self::UnknownHousehold => "UnknownHousehold",
+            Self::LifecycleRejected => "LifecycleRejected",
+            Self::GenealogyRejected => "GenealogyRejected",
+            Self::UnsupportedTransition => "UnsupportedTransition",
+            Self::PolicyBoundExceeded => "PolicyBoundExceeded",
+            Self::StaleTopology => "StaleTopology",
+            Self::MissingTopologyEpoch => "MissingTopologyEpoch",
+            Self::HouseholdRejected => "HouseholdRejected",
+            Self::UnknownHomeLot => "UnknownHomeLot",
+            Self::OccupiedHomeLot => "OccupiedHomeLot",
+            Self::DuplicateDestinationHousehold => "DuplicateDestinationHousehold",
+            Self::InvalidMembership => "InvalidMembership",
+            Self::InvalidEconomyState => "InvalidEconomyState",
+            Self::AllocatorExhausted => "AllocatorExhausted",
+            Self::Ineligible => "Ineligible",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct PopulationFailure {
     pub event: PopulationEvent,
@@ -976,9 +1002,16 @@ fn map_estate_error(error: EstateApplyError) -> PopulationFailureCode {
         EstateApplyError::Rejected(_) => PopulationFailureCode::InvalidEvent,
         EstateApplyError::Lifecycle(
             crate::LifecycleError::ActiveWorkReference(_)
-            | crate::LifecycleError::PendingWorkIncome(_)
-            | crate::LifecycleError::InvalidDeathTick,
+            | crate::LifecycleError::PendingWorkIncome(_),
         ) => PopulationFailureCode::LifecycleRejected,
+        // `InvalidDeathTick` is terminal here: due events are processed only
+        // at/after their death tick, so `death_tick > now` means a malformed
+        // event, and `death_tick < birth_tick` is permanently invalid.
+        // Retrying it forever would churn the pending queue with backoff and
+        // never reach a disposition (TASK-105 N7 / TASK-109).
+        EstateApplyError::Lifecycle(crate::LifecycleError::InvalidDeathTick) => {
+            PopulationFailureCode::InvalidEvent
+        }
         EstateApplyError::Lifecycle(crate::LifecycleError::CapacityExceeded) => {
             PopulationFailureCode::PolicyBoundExceeded
         }

@@ -1,6 +1,27 @@
 # Roadmap
 
-Current Focus: beta plan TASK-087..094 executed. TASK-088..094 are `done` as contract/spec/implementation slices; workload B was measured (5 seeds × 30 days, 259.2M ticks, all thresholds met) and the full workspace suite is 629/629. **No beta PASS is claimed:** it remains gated by GUI visual acceptance (screen capture unavailable in this environment), the issue-report collector payload-verification receipt, and a clean committed tree for beta packaging.
+Current Focus: 2026-12-16 открыт следующий этап `TASK-106` (Beta Qualification & Archival Hardening). Владелец подтвердил автономное исполнение до `done`. 2026-12-17: TASK-109..114 и TASK-116 закрыты; workspace quality gate зелёный (636/636); workload B повторён на финальном коде — 5/5 seeds PASS, 259,2 млн тиков, 2,592 млрд решений, 0 failures/invariants. TASK-107/108 (ADR и архивная реализация), TASK-115 (GUI/бюджеты) и TASK-117 (beta gate) остаются blocked; beta PASS не заявляется.
+
+## Пакет TASK-106..117 (2026-12-16)
+
+| Task | Scope | Status | Current step | Зависимости |
+| --- | --- | --- | --- | --- |
+| [TASK-106](tasks/TASK-106.md) | Beta Qualification and Archival Hardening (родительская) | in_progress | impl / in_progress | — |
+| [TASK-107](tasks/TASK-107.md) | Archival separation ADR и long-term state policy (I-8) | blocked | impl / blocked | TASK-106 |
+| [TASK-108](tasks/TASK-108.md) | Archival separation implementation + cap-crossing e2e (I-8) | blocked | spec / blocked | TASK-107 |
+| [TASK-109](tasks/TASK-109.md) | Population death retry terminal states + century failed-event root cause (N7) | done | done / completed | TASK-106 |
+| [TASK-110](tasks/TASK-110.md) | Persistence residual closure (I-4/N2, M-P-04/09/11/12, N6) | done | done / completed | TASK-106 |
+| [TASK-111](tasks/TASK-111.md) | Simulation residual closure (validators, ordering, queue diagnostics) | done | done / completed | TASK-106 |
+| [TASK-112](tasks/TASK-112.md) | Navigation/streaming ownership и legacy macro API residuals | done | done / completed | TASK-106 |
+| [TASK-113](tasks/TASK-113.md) | Acceptance evidence correctness (continuation flags, queue comparison) | done | done / completed | TASK-106 |
+| [TASK-114](tasks/TASK-114.md) | Repository truth и module size policy (REPO-04/05) | done | done / completed | TASK-106 |
+| [TASK-115](tasks/TASK-115.md) | Beta GUI acceptance и performance budgets (I-13) | blocked | spec / blocked | TASK-106 |
+| [TASK-116](tasks/TASK-116.md) | Beta workload B requalification + workspace quality gate | done | done / completed | TASK-109..114 |
+| [TASK-117](tasks/TASK-117.md) | Beta candidate packaging, collector receipt и beta verdict | blocked | test / blocked | TASK-115/116 для PASS |
+
+TASK-108 заблокирован ADR TASK-107 и продуктовыми решениями по retention/формату/диску архива. TASK-115 заблокирован отсутствием утверждённых численных бюджетов, решения по day-7 GUI save/load и визуального наблюдателя. TASK-117 ждёт committed tree и receipts TASK-115/116. Остальные задачи пакета закрыты или выполняются.
+
+Предыдущий итог: beta plan TASK-087..094 executed. TASK-088..094 are `done` as contract/spec/implementation slices; workload B was measured (5 seeds × 30 days, 259.2M ticks, all thresholds met) and the full workspace suite is 629/629. **No beta PASS is claimed:** it remains gated by GUI visual acceptance, the issue-report collector payload-verification receipt, and a clean committed tree for beta packaging.
 
 TASK-001 завершил `spec`; TASK-002 закрыт; TASK-003 прошёл review и quality; TASK-005 закрыт; TASK-006 закрыт.
 

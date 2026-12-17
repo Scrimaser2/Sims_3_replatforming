@@ -59,6 +59,7 @@ fn macro_route_requires_loaded_regions_and_is_deterministic() {
             bidirectional: true,
             region_id: RegionId(1),
         }],
+        lot_cells: BTreeMap::from([(LotId(1), vec![CellId(1)]), (LotId(2), vec![CellId(2)])]),
         ..DistrictLayout::default()
     };
     let mut streaming = StreamingState {
@@ -86,18 +87,39 @@ fn macro_route_requires_loaded_regions_and_is_deterministic() {
 
     let lease = acquire_macro_route_lease(&layout, &mut streaming, &route, 2).unwrap();
     let mut context = SimulationContext::new(replatform_simulation::SimulationSeed(42));
+    let mut world = WorldState::default();
+    world.sims.push(replatform_simulation::Sim {
+        id: SimId(1),
+        household: replatform_simulation::HouseholdId(1),
+        hunger: replatform_simulation::Motive::default(),
+        social_need: replatform_simulation::Motive::default(),
+        actions: Default::default(),
+        next_action_id: 1,
+    });
     let mut movement = lease
-        .start_movement(&mut streaming, SimId(1), route.clone(), 2, &mut context)
+        .start_movement(
+            &layout,
+            &mut streaming,
+            SimId(1),
+            route.clone(),
+            2,
+            &mut context,
+        )
         .unwrap();
     assert_eq!(context.sim_lots[&SimId(1)], LotId(1));
-    movement.advance(&mut context, 3);
+    movement.advance(&mut world, &mut context, 3);
     assert_eq!(context.sim_lots[&SimId(1)], LotId(2));
+    assert_eq!(
+        world.sim_positions[&SimId(1)],
+        layout.lot_cells[&LotId(2)].iter().min().copied().unwrap()
+    );
     drop(movement);
     assert_eq!(streaming.regions[&RegionId(1)].lease_count, 1);
     assert_eq!(streaming.regions[&RegionId(2)].lease_count, 1);
     let malformed_lease = acquire_macro_route_lease(&layout, &mut streaming, &route, 4).unwrap();
     assert!(matches!(
         malformed_lease.start_movement(
+            &layout,
             &mut streaming,
             SimId(1),
             MacroRoutePlan {
@@ -113,4 +135,27 @@ fn macro_route_requires_loaded_regions_and_is_deterministic() {
         Err(MacroRouteFailure::InvalidRoute)
     ));
     assert_eq!(streaming.regions[&RegionId(1)].lease_count, 1);
+
+    // Advance is atomic and guarded: lot drift and a missing Sim yield `None`
+    // without changing canonical location.
+    let lease = acquire_macro_route_lease(&layout, &mut streaming, &route, 5).unwrap();
+    let mut drifted = lease
+        .start_movement(
+            &layout,
+            &mut streaming,
+            SimId(1),
+            route.clone(),
+            5,
+            &mut context,
+        )
+        .unwrap();
+    let position_before = world.sim_positions[&SimId(1)];
+    context.sim_lots.insert(SimId(1), LotId(2));
+    assert_eq!(drifted.advance(&mut world, &mut context, 6), None);
+    assert_eq!(world.sim_positions[&SimId(1)], position_before);
+    context.sim_lots.insert(SimId(1), LotId(1));
+    world.sims.clear();
+    assert_eq!(drifted.advance(&mut world, &mut context, 7), None);
+    assert_eq!(context.sim_lots[&SimId(1)], LotId(1));
+    drop(drifted);
 }

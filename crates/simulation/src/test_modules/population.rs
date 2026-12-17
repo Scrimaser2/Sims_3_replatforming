@@ -1113,6 +1113,49 @@ fn transient_death_failure_succeeds_on_bounded_retry() {
 }
 
 #[test]
+fn permanent_invalid_death_tick_is_terminal_not_retried() {
+    // TASK-109: a death_tick before the Sim's birth tick is permanent. It
+    // must reach a terminal failed disposition instead of churning pending
+    // forever with backoff.
+    let mut world = demo_world();
+    let mut context = SimulationContext::new(SimulationSeed(30));
+    context.lifecycle.records.insert(
+        SimId(1),
+        SimLifecycle {
+            birth_tick: Tick(100),
+            stage: LifeStage::Adult,
+            death_tick: None,
+            death_cause: None,
+        },
+    );
+    enqueue_event(
+        &mut context.population,
+        event(
+            1,
+            0,
+            PopulationEventKind::Death {
+                sim_id: SimId(1),
+                cause: DeathCause::Natural,
+                death_tick: Tick(0),
+            },
+        ),
+    )
+    .unwrap();
+    let mut trace = SimulationTrace::default();
+    let report = process_due_events(&mut world, &mut context, &mut trace).unwrap();
+
+    assert_eq!(report.retried, 0);
+    assert_eq!(report.failed, 1);
+    assert_eq!(
+        context.population.failed[&PopulationEventId(1)].code,
+        PopulationFailureCode::InvalidEvent
+    );
+    assert!(context.population.retry_attempts.is_empty());
+    assert!(context.population.pending.is_empty());
+    assert!(world.sims.iter().any(|sim| sim.id == SimId(1)));
+}
+
+#[test]
 fn long_transient_death_block_retries_until_clear_and_applies() {
     // TASK-105 N1 regression: a death blocked longer than the former
     // three-attempt budget must not be permanently lost. It stays pending

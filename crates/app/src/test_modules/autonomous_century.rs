@@ -29,6 +29,15 @@ fn century_fixture_is_deterministic_and_proves_policy_provenance() {
     assert!(report.repeated_equal);
     assert!(report.continuation_equal);
     assert_eq!(report.invariant_violations, 0);
+    // TASK-104 residual 5: the failed ledger used to grow by one per
+    // checkpoint because the birth policy kept requesting births beyond
+    // `max_active_sims`. The policy now pre-checks the canonical guards, so
+    // no terminal failure should be recorded in this fixture.
+    assert!(
+        report.failed_event_codes.is_empty(),
+        "unexpected terminal population failures: {:?}",
+        report.failed_event_codes
+    );
 }
 
 #[test]

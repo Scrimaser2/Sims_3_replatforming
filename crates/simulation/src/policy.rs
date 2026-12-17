@@ -316,6 +316,13 @@ pub fn build_autonomous_birth_requests(
 
     let mut requests = Vec::new();
     let mut pairs_considered = 0usize;
+    // Batch-aware reservations: the guards below must account for requests
+    // already produced in this call, not only the current world state, or a
+    // batch can still overflow the cap and pollute the failed ledger
+    // (independent review finding, TASK-109).
+    let mut reserved_active_sims = 0usize;
+    let mut reserved_household_members: BTreeMap<crate::HouseholdId, usize> = BTreeMap::new();
+    let mut reserved_new_pairs = 0usize;
     'outer: for (index, first) in candidates.iter().enumerate() {
         for second in candidates.iter().skip(index + 1) {
             if pairs_considered >= pair_budget || requests.len() >= birth_budget {
@@ -337,6 +344,59 @@ pub fn build_autonomous_birth_requests(
             ) {
                 continue;
             }
+            // Capacity pre-checks mirror the canonical guards in
+            // `population::apply_event` for `BirthRequest`. They are
+            // best-effort (the population owner remains the authority), but
+            // they stop the policy from producing deterministically
+            // unapplicable requests every step: such requests would fill the
+            // bounded failed ledger with `PolicyBoundExceeded` and mask real
+            // failures (TASK-109, TASK-104 residual 5).
+            if context
+                .population
+                .policy
+                .max_active_sims
+                .is_some_and(|limit| {
+                    world
+                        .sims
+                        .len()
+                        .saturating_add(reserved_active_sims)
+                        .saturating_add(1)
+                        > limit
+                })
+            {
+                // Global cap: no later pair can fit either.
+                break 'outer;
+            }
+            let household_members = world
+                .sims
+                .iter()
+                .filter(|sim| sim.household == first.household)
+                .count()
+                .saturating_add(
+                    reserved_household_members
+                        .get(&first.household)
+                        .copied()
+                        .unwrap_or(0),
+                );
+            if context
+                .autonomous_birth
+                .max_household_members
+                .is_some_and(|limit| household_members.saturating_add(1) > limit)
+            {
+                continue;
+            }
+            let pair_key = RelationshipKey::new(first.id, second.id);
+            let is_new_pair =
+                pair_key.is_some_and(|key| !context.autonomous_birth_last.contains_key(&key));
+            if is_new_pair
+                && context
+                    .autonomous_birth_last
+                    .len()
+                    .saturating_add(reserved_new_pairs)
+                    >= AUTONOMOUS_BIRTH_PAIR_CAPACITY
+            {
+                continue;
+            }
             requests.push(AutonomousPolicyRequest {
                 stage: AutonomousPolicyStage::Birth,
                 due_tick: world.time.tick,
@@ -346,6 +406,13 @@ pub fn build_autonomous_birth_requests(
                     birth_tick: world.time.tick,
                 },
             });
+            reserved_active_sims = reserved_active_sims.saturating_add(1);
+            *reserved_household_members
+                .entry(first.household)
+                .or_insert(0) += 1;
+            if is_new_pair {
+                reserved_new_pairs = reserved_new_pairs.saturating_add(1);
+            }
         }
     }
     requests

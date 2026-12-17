@@ -85,6 +85,10 @@ pub struct MacroMovement<'a> {
     sim_id: SimId,
     last_tick: u64,
     next_lot: usize,
+    /// Canonical (smallest) cell of each planned lot, captured from the
+    /// validated layout at start. `advance` keeps `sim_positions` and
+    /// `sim_lots` consistent using this table.
+    lot_cells: Vec<Option<CellId>>,
 }
 
 /// Reservations for macro links, kept separate from house portal reservations.
@@ -395,16 +399,35 @@ impl MacroRouteLease {
 
     pub fn start_movement<'a>(
         self,
+        layout: &DistrictLayout,
         streaming: &'a mut StreamingState,
         sim_id: SimId,
         plan: MacroRoutePlan,
         tick: u64,
         context: &mut SimulationContext,
     ) -> Result<MacroMovement<'a>, MacroRouteFailure> {
-        if plan.lots.is_empty()
-            || plan.links.len() + 1 != plan.lots.len()
-            || plan.required_regions.is_empty()
-        {
+        // Reject a malformed or stale plan before touching canonical state
+        // (M-N-06), releasing this lease's region interests on the error path.
+        if let Err(failure) = validate_macro_plan(layout, &plan).map_err(|failure| match failure {
+            MacroTripFailure::Route(route) => route,
+            _ => MacroRouteFailure::InvalidRoute,
+        }) {
+            for region_id in self.regions {
+                let _ = streaming.release_interest(region_id, tick);
+            }
+            return Err(failure);
+        }
+        let lot_cells = plan
+            .lots
+            .iter()
+            .map(|lot| {
+                layout
+                    .lot_cells
+                    .get(lot)
+                    .and_then(|cells| cells.iter().min().copied())
+            })
+            .collect::<Vec<_>>();
+        if lot_cells.iter().any(Option::is_none) {
             for region_id in self.regions {
                 let _ = streaming.release_interest(region_id, tick);
             }
@@ -418,6 +441,7 @@ impl MacroRouteLease {
             sim_id,
             last_tick: tick,
             next_lot: 0,
+            lot_cells,
         })
     }
 }
@@ -427,22 +451,34 @@ impl MacroMovement<'_> {
         self.plan.lots[self.next_lot]
     }
 
-    /// Advances one macro link, updating only the Sim's lot in `context`.
+    /// Advances one macro link, keeping the Sim's lot and position together.
     ///
-    /// Legacy contract: this does not move `sim_positions`. Every caller
-    /// must immediately sync the Sim to the canonical (smallest) cell of
-    /// the entered lot from `DistrictLayout::lot_cells` (as the app
-    /// remote-social/daily/cross-lot callers do), or use
-    /// `MacroRouteProgress`, which maintains lot and position together.
-    pub fn advance(&mut self, context: &mut SimulationContext, tick: u64) -> Option<LotId> {
+    /// The plan is validated at start; this method refuses to advance if the
+    /// Sim's canonical lot drifted from the route, and it places the Sim on
+    /// the canonical (smallest) cell of the entered lot. `MacroRouteProgress`
+    /// remains the preferred API because it also reserves macro links and
+    /// revalidates live topology on every edge.
+    pub fn advance(
+        &mut self,
+        world: &mut WorldState,
+        context: &mut SimulationContext,
+        tick: u64,
+    ) -> Option<LotId> {
         if self.next_lot + 1 >= self.plan.lots.len() {
+            return None;
+        }
+        if context.sim_lots.get(&self.sim_id).copied() != Some(self.current_lot()) {
+            return None;
+        }
+        let next_lot = self.plan.lots[self.next_lot + 1];
+        let cell = self.lot_cells.get(self.next_lot + 1).copied().flatten()?;
+        if !set_sim_position(world, self.sim_id, cell) {
             return None;
         }
         self.next_lot += 1;
         self.last_tick = tick;
-        let lot_id = self.current_lot();
-        set_sim_lot(context, self.sim_id, lot_id);
-        Some(lot_id)
+        set_sim_lot(context, self.sim_id, next_lot);
+        Some(next_lot)
     }
 }
 
@@ -484,8 +520,12 @@ pub fn start_macro_movement<'a>(
     tick: u64,
     context: &mut SimulationContext,
 ) -> Result<MacroMovement<'a>, MacroRouteFailure> {
+    validate_macro_plan(layout, &plan).map_err(|failure| match failure {
+        MacroTripFailure::Route(route) => route,
+        _ => MacroRouteFailure::InvalidRoute,
+    })?;
     let lease = acquire_macro_route_lease(layout, streaming, &plan, tick)?;
-    lease.start_movement(streaming, sim_id, plan, tick, context)
+    lease.start_movement(layout, streaming, sim_id, plan, tick, context)
 }
 
 pub fn find_macro_route(

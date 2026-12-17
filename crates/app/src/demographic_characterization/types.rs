@@ -80,6 +80,10 @@ pub struct DemographicHorizonReport {
     pub failed_events: usize,
     pub invariant_violations: usize,
     pub continuation_equal: bool,
+    /// Whether a checkpoint continuation was actually executed for this
+    /// profile. `continuation_equal == true` with this flag false means
+    /// "not applicable", not "verified equal" (TASK-113 / M-APP-06b).
+    pub continuation_exercised: bool,
     pub relationship_status: &'static str,
     pub family_status: &'static str,
     pub birth_status: &'static str,

@@ -267,6 +267,59 @@ fn completed_schedule(context: &mut SimulationContext, completion_tick: Tick) {
 }
 
 #[test]
+fn estate_validator_accepts_stable_facts_policy_tamper_boundary() {
+    // TASK-110 / TASK-105 N2 characterization: restore validation is
+    // deliberately limited to facts that cannot change after application.
+    // A tampered beneficiary that is still *known* passes; an unknown
+    // beneficiary is rejected. The stronger application-time facts
+    // (membership, active household) are enforced by plan/apply only,
+    // because a beneficiary may legitimately die or move afterwards.
+    let (mut world, mut context) = two_member_household();
+    context.lifecycle.policy.newborn_ticks = 0;
+    context.household_homes.insert(HouseholdId(1), LotId(7));
+    let mut trace = SimulationTrace::default();
+    let decision = plan_estate(&world, &context, SimId(1)).unwrap();
+    apply_estate(
+        &mut world,
+        &mut context,
+        decision,
+        DeathCause::Scenario,
+        Tick(0),
+        &mut trace,
+    )
+    .unwrap();
+
+    world.sims.push(Sim {
+        id: SimId(9),
+        household: HouseholdId(1),
+        hunger: Motive::default(),
+        social_need: Motive::default(),
+        actions: VecDeque::new(),
+        next_action_id: 1,
+    });
+    context.lifecycle.records.insert(
+        SimId(9),
+        SimLifecycle {
+            birth_tick: Tick(0),
+            stage: LifeStage::Adult,
+            death_tick: None,
+            death_cause: None,
+        },
+    );
+
+    let mut tampered = decision;
+    tampered.beneficiary = Some(SimId(9));
+    context.estate_decisions.insert(SimId(1), tampered);
+    assert!(validate_estate_decisions(&world, &context).is_ok());
+
+    // Negative control: a beneficiary that is neither active nor in the
+    // lifecycle history is rejected.
+    tampered.beneficiary = Some(SimId(77));
+    context.estate_decisions.insert(SimId(1), tampered);
+    assert!(validate_estate_decisions(&world, &context).is_err());
+}
+
+#[test]
 fn beneficiary_second_death_keeps_estate_decisions_valid() {
     let (mut world, mut context) = two_member_household();
     // Keep the fixture's Adult stages coherent with the lifecycle policy.

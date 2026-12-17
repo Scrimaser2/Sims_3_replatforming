@@ -104,6 +104,10 @@ pub struct AutonomousCenturyReport {
     pub replay_hash: u64,
     pub provenance: Vec<AutonomousCenturyProvenance>,
     pub checkpoint_reports: Vec<AutonomousCenturyCheckpointReport>,
+    /// Terminal population failure counts by stable code label at the end of
+    /// the run. Exposed so a growing `failed` ledger is explained by its
+    /// actual codes instead of an assumption (TASK-104 residual 5).
+    pub failed_event_codes: Vec<(&'static str, usize)>,
     pub repeated_equal: bool,
     pub continuation_equal: bool,
     pub invariant_violations: usize,
@@ -385,6 +389,10 @@ fn run_once(
     }
 
     let state = (world.clone(), context.snapshot());
+    let mut failed_codes = std::collections::BTreeMap::new();
+    for failure in context.population.failed.values() {
+        *failed_codes.entry(failure.code.label()).or_insert(0usize) += 1;
+    }
     let report = AutonomousCenturyReport {
         manifest,
         target_tick: Tick(
@@ -416,6 +424,7 @@ fn run_once(
         replay_hash: trace.replay_hash(),
         provenance,
         checkpoint_reports,
+        failed_event_codes: failed_codes.into_iter().collect(),
         repeated_equal: false,
         continuation_equal: false,
         invariant_violations: invariant_violations(&state.0, &state.1),

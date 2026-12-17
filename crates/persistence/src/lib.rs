@@ -30,6 +30,15 @@ const MAX_SAVED_INTERACTIONS: usize = 4_096;
 /// and validation work during restore.
 const MAX_SAVED_ACTIONS: usize = 1_024;
 
+/// FNV-1a 64-bit checksum over canonical payload bytes.
+///
+/// Non-cryptographic: it detects accidental corruption, not deliberate
+/// tampering (an attacker can recompute it). It covers only the serialized
+/// payload; envelope metadata (`schema_version`, `simulation_version`) is
+/// validated separately against supported values. The bounded input
+/// (`MAX_SAVE_FILE_BYTES`) and duplicate-key rejection are part of the same
+/// input contract. Callers that require authenticity must provide it at a
+/// different layer (there is no signing in this workspace).
 fn checksum(bytes: &[u8]) -> u64 {
     bytes.iter().fold(14695981039346656037, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(1099511628211)

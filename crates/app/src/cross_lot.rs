@@ -201,13 +201,11 @@ fn run_cross_lot_navigation_execution(
             &mut context,
         )
         .map_err(|_| "cross-lot macro movement did not start")?;
-        // Legacy macro movement only updates the lot (I-19); place the actor
-        // on the canonical cell of the lot it entered.
-        let arrived_lot = movement.advance(&mut context, world.time.tick.0.saturating_add(3));
-        if let Some(lot) = arrived_lot {
-            if !sync_position_to_lot(&mut world, &layout, child_id, lot) {
-                return Err("cross-lot canonical cell missing for arrived lot");
-            }
+        // `advance` keeps lot and position together (I-19).
+        let advance_tick = world.time.tick.0.saturating_add(3);
+        let arrived_lot = movement.advance(&mut world, &mut context, advance_tick);
+        if arrived_lot.is_none() {
+            return Err("cross-lot macro movement did not advance");
         }
     }
     release_baseline_interest(&mut streaming, world.time.tick.0.saturating_add(3));

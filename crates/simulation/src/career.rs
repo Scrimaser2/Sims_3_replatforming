@@ -125,12 +125,19 @@ pub fn advance_autonomous_career_system_with_config(
     };
     let decision_tick = context.autonomous_decision_tick.unwrap_or(world.time.tick);
 
-    for sim in world.sims.iter().take(config.max_candidates_per_step) {
+    // Canonical candidate order regardless of stored Sim order (TASK-111):
+    // the previous stored-order iteration contradicted this function's
+    // documented canonical-order contract.
+    let mut candidate_ids: Vec<_> = world.sims.iter().map(|sim| sim.id).collect();
+    candidate_ids.sort_unstable();
+    candidate_ids.truncate(config.max_candidates_per_step);
+
+    for sim_id in candidate_ids {
         report.candidates_considered = report.candidates_considered.saturating_add(1);
-        if !is_live_policy_eligible(world, context, sim.id) {
+        if !is_live_policy_eligible(world, context, sim_id) {
             continue;
         }
-        if context.work_assignments.contains_key(&sim.id) {
+        if context.work_assignments.contains_key(&sim_id) {
             report
                 .outcomes
                 .push(AutonomousCareerOutcome::AlreadyAssigned);
@@ -146,7 +153,7 @@ pub fn advance_autonomous_career_system_with_config(
         match assign_career_and_schedule(
             world,
             context,
-            sim.id,
+            sim_id,
             definition,
             decision_tick,
             Tick(completion_tick),
@@ -154,7 +161,7 @@ pub fn advance_autonomous_career_system_with_config(
             Ok(schedule_id) => {
                 report.assigned = report.assigned.saturating_add(1);
                 report.outcomes.push(AutonomousCareerOutcome::Assigned {
-                    sim_id: sim.id,
+                    sim_id,
                     career_id: definition.career_id,
                     work_unit_id: definition.work_unit_id,
                     schedule_id,

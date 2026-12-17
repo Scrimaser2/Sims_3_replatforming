@@ -601,6 +601,18 @@ fn semantic_context_equal_normalizes_only_compacted_runtime_queues() {
     diverged_queues.background_events.clear();
     assert!(semantic_context_equal(&expected, &diverged_queues));
 
+    // A wrong non-empty materialized queue is not masked by normalization.
+    let mut wrong_queue = expected.clone();
+    wrong_queue
+        .due_activities
+        .insert(Tick(999), BTreeSet::from([SimId(9)]));
+    assert!(!semantic_context_equal(&expected, &wrong_queue));
+    let mut wrong_background = expected.clone();
+    wrong_background
+        .background_events
+        .insert(Tick(999), BTreeSet::from([SimId(9)]));
+    assert!(!semantic_context_equal(&expected, &wrong_background));
+
     let normalized = normalize_compacted_runtime_queues(expected.clone());
     assert!(normalized.due_activities.is_empty());
     assert!(normalized.background_events.is_empty());

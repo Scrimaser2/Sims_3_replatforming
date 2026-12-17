@@ -134,6 +134,20 @@ pub(crate) fn run_headless_scenario() -> HeadlessRun {
             bidirectional: true,
             region_id: RegionId(1),
         }],
+        // Canonical cell per lot: macro movement keeps `sim_positions` and
+        // `sim_lots` consistent, so every routed lot needs a cell (I-19).
+        lot_cells: [
+            (
+                replatform_world::LotId(1),
+                vec![replatform_world::CellId(1)],
+            ),
+            (
+                replatform_world::LotId(2),
+                vec![replatform_world::CellId(2)],
+            ),
+        ]
+        .into_iter()
+        .collect(),
         buildings: [(
             BuildingId(1),
             Building {
@@ -193,10 +207,16 @@ pub(crate) fn run_headless_scenario() -> HeadlessRun {
     )
     .expect("macro route should be a valid movement plan");
     let mut macro_lot = macro_movement.current_lot();
-    while let Some(next_lot) = macro_movement.advance(&mut context, 1) {
+    while let Some(next_lot) = macro_movement.advance(&mut world, &mut context, 1) {
         macro_lot = next_lot;
     }
     drop(macro_movement);
+    // The second Sim must exist before its macro movement starts, otherwise
+    // `advance` silently no-ops (independent review finding). It is created
+    // here instead of later so the demo actually exercises a second traveler.
+    let mut second_sim = world.sims[0].clone();
+    second_sim.id = SimId(2);
+    world.sims.push(second_sim);
     let mut second_macro_movement = start_macro_movement(
         &district,
         &mut streaming,
@@ -206,7 +226,10 @@ pub(crate) fn run_headless_scenario() -> HeadlessRun {
         &mut context,
     )
     .expect("second Sim macro route should be valid");
-    while second_macro_movement.advance(&mut context, 3).is_some() {}
+    while second_macro_movement
+        .advance(&mut world, &mut context, 3)
+        .is_some()
+    {}
     let second_macro_lot = second_macro_movement.current_lot();
     drop(second_macro_movement);
     context
@@ -253,9 +276,6 @@ pub(crate) fn run_headless_scenario() -> HeadlessRun {
             .into_iter()
             .collect(),
     };
-    let mut second_sim = world.sims[0].clone();
-    second_sim.id = SimId(2);
-    world.sims.push(second_sim);
     context.traits.insert(
         SimId(1),
         replatform_simulation::Traits::new(70, 20, 60, 50, 10),

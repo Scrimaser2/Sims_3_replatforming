@@ -5,9 +5,8 @@ use replatform_navigation::{
 };
 use replatform_persistence::{decode, encode, restore, snapshot};
 use replatform_simulation::{
-    set_sim_lot, set_sim_position, ActivityLevel, InteractionId, LifeStage, Motive, SimId,
-    SimulationContext, SimulationTrace, SocialInteractionKind, WorldState,
-    SOCIAL_NEED_INTENT_THRESHOLD,
+    set_sim_lot, ActivityLevel, InteractionId, LifeStage, Motive, SimId, SimulationContext,
+    SimulationTrace, SocialInteractionKind, WorldState, SOCIAL_NEED_INTENT_THRESHOLD,
 };
 use replatform_world::{
     CellId, DistrictLayout, Lot, LotId, MacroLink, MacroLinkId, RegionId, RegionSnapshot,
@@ -255,18 +254,22 @@ pub fn advance_autonomous_remote_social_policy(
     report
         .provenance
         .push(RemoteSocialProvenanceEvent::PolicyDecision { actor, target });
-    report
-        .provenance
-        .push(RemoteSocialProvenanceEvent::TravelStarted {
-            origin: actor_lot,
-            target: target_lot,
-            route_cost: plan.total_cost,
-        });
 
+    let route_cost = plan.total_cost;
     let movement_result =
         start_macro_movement(district, streaming, plan, actor, world.time.tick.0, context);
     let mut movement = match movement_result {
-        Ok(movement) => movement,
+        Ok(movement) => {
+            // Provenance records travel only once it actually started.
+            report
+                .provenance
+                .push(RemoteSocialProvenanceEvent::TravelStarted {
+                    origin: actor_lot,
+                    target: target_lot,
+                    route_cost,
+                });
+            movement
+        }
         Err(failure) => {
             report.failure = Some(map_route_failure(failure));
             report.transient_clean = !coordinator.is_active()
@@ -284,25 +287,26 @@ pub fn advance_autonomous_remote_social_policy(
             return report;
         }
     };
-    let mut position_sync_failed = false;
     for step in 0..config.max_movement_steps {
         if movement.current_lot() == target_lot {
             break;
         }
-        // Legacy macro movement only updates the lot (I-19); place the actor
-        // on the canonical cell of each lot it enters.
-        if let Some(lot) =
-            movement.advance(context, world.time.tick.0.saturating_add(step as u64 + 1))
+        // The movement keeps the actor's lot and position together, so a
+        // failed advance simply leaves the actor below its target.
+        if movement
+            .advance(
+                world,
+                context,
+                world.time.tick.0.saturating_add(step as u64 + 1),
+            )
+            .is_none()
         {
-            if !sync_position_to_lot(world, district, actor, lot) {
-                position_sync_failed = true;
-                break;
-            }
+            break;
         }
     }
     drop(movement);
     report.actor_arrived_lot = context.sim_lots.get(&actor).copied();
-    if position_sync_failed || report.actor_arrived_lot != Some(target_lot) {
+    if report.actor_arrived_lot != Some(target_lot) {
         restore_actor_location(world, context, actor, actor_lot, &baseline_positions);
         report.failure = Some(RemoteSocialFailure::RetryExhausted);
         report.actor_restored_after_failure = true;
@@ -617,25 +621,6 @@ fn is_active(context: &SimulationContext, sim_id: SimId) -> bool {
         context.activities.get(&sim_id).map(|state| state.level),
         Some(ActivityLevel::Background | ActivityLevel::Historical)
     )
-}
-
-/// Places `sim_id` on the canonical (smallest) cell of `lot`, matching the
-/// `MacroRouteProgress` convention. Returns false when the lot has no
-/// canonical cell or the Sim is absent.
-fn sync_position_to_lot(
-    world: &mut WorldState,
-    district: &DistrictLayout,
-    sim_id: SimId,
-    lot: LotId,
-) -> bool {
-    let Some(cell) = district
-        .lot_cells
-        .get(&lot)
-        .and_then(|cells| cells.iter().min().copied())
-    else {
-        return false;
-    };
-    set_sim_position(world, sim_id, cell)
 }
 
 /// Rolls an actor back to its origin lot and baseline position after a

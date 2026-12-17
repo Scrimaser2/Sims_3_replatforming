@@ -74,7 +74,7 @@ pub fn run_demographic_characterization_with_diagnostics(
             repeated_equal &= first == repeat;
             let profile_continuation_equal = first.world == continued.world
                 && semantic_context_equal(&first.context, &continued.context)
-                && first.report == continued.report
+                && continuation_reports_equal(&first.report, &continued.report)
                 && first.relationship_selection == continued.relationship_selection
                 && first.reachability == continued.reachability;
             continuation_equal &= profile_continuation_equal;
@@ -84,7 +84,7 @@ pub fn run_demographic_characterization_with_diagnostics(
             repeated_equal &= expanded_first == expanded_repeat;
             continuation_equal &= expanded_first.world == expanded_continued.world
                 && semantic_context_equal(&expanded_first.context, &expanded_continued.context)
-                && expanded_first.report == expanded_continued.report
+                && continuation_reports_equal(&expanded_first.report, &expanded_continued.report)
                 && expanded_first.relationship_selection
                     == expanded_continued.relationship_selection
                 && expanded_first.reachability == expanded_continued.reachability;
@@ -207,12 +207,38 @@ const RELATIONSHIP_CHARACTERIZATION_PREFIX: usize = 8;
 /// The only exemption is the pair of scheduling queues normalized by
 /// [`normalize_compacted_runtime_queues`], whose omission is part of the
 /// archival compaction contract rather than checkpoint semantics.
+/// Compares per-profile reports across the continuous and split branches.
+///
+/// `continuation_exercised` describes the run configuration (a non-split
+/// branch never restores), not the resulting canonical state, so it is
+/// excluded from the cross-branch equality exactly like branch-specific save
+/// byte sizes are excluded in century comparisons (TASK-113 / M-APP-06b).
+fn continuation_reports_equal(
+    left: &DemographicHorizonReport,
+    right: &DemographicHorizonReport,
+) -> bool {
+    let mut left = left.clone();
+    let mut right = right.clone();
+    left.continuation_exercised = false;
+    right.continuation_exercised = false;
+    left == right
+}
+
 pub(super) fn semantic_context_equal(
     expected: &SimulationContextSnapshot,
     actual: &SimulationContextSnapshot,
 ) -> bool {
-    normalize_compacted_runtime_queues(expected.clone())
-        == normalize_compacted_runtime_queues(actual.clone())
+    // Archival compaction drops the two runtime scheduling queues and
+    // materialization rebuilds them empty. Do not simply discard them:
+    // accept either full equality or the documented "materialized side is
+    // empty" shape, so a wrong non-empty queue still fails the comparison
+    // (TASK-113 / M-APP-06a).
+    let queues_match_documented_contract = (expected.due_activities == actual.due_activities
+        && expected.background_events == actual.background_events)
+        || (actual.due_activities.is_empty() && actual.background_events.is_empty());
+    queues_match_documented_contract
+        && normalize_compacted_runtime_queues(expected.clone())
+            == normalize_compacted_runtime_queues(actual.clone())
 }
 
 /// Clears only `due_activities` and `background_events`.
@@ -960,6 +986,7 @@ fn advance_profile(
         failed_events: context.population.failed.len(),
         invariant_violations,
         continuation_equal,
+        continuation_exercised,
         relationship_status: if relationship_edges > 0 {
             "Verified"
         } else {

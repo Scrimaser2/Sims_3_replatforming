@@ -748,6 +748,11 @@ fn validate_compacted(
         &VecDeque::new(),
     )
     .map_err(|error| CompactionError::InvalidSnapshot(error.to_owned()))?;
+    // Emotions are persisted in the compacted snapshot too; validate them at
+    // this boundary instead of only on the full save path (TASK-111 /
+    // TASK-105 M-S-07c).
+    replatform_simulation::validate_emotions(snapshot.time.tick, sim_ids, &snapshot.emotions)
+        .map_err(|error| CompactionError::InvalidSnapshot(error.to_owned()))?;
     let historical_sim_ids = snapshot
         .historical
         .iter()

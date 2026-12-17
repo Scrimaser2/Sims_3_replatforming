@@ -4,6 +4,39 @@ use replatform_simulation::{
 };
 
 #[test]
+fn compacted_emotion_boundary_accepts_coherent_expired_and_rejects_tampered() {
+    let (mut world, mut context) = fixture();
+    world.time.tick = Tick(10);
+    // Coherent but expired: expires_at (5) is already past now (10), yet it is
+    // after updated_at (0), so maintenance may still remove it later.
+    context.emotions.insert(
+        SimId(1),
+        vec![replatform_simulation::EmotionState {
+            kind: replatform_simulation::EmotionKind::Joy,
+            intensity: 10,
+            updated_at: Tick(0),
+            expires_at: Some(Tick(5)),
+        }],
+    );
+    let payload = snapshot(&world, &context, None, None);
+    let compacted = compact(
+        &payload,
+        Vec::new(),
+        Vec::new(),
+        CompactionPolicy::default(),
+    )
+    .unwrap();
+    assert_eq!(compacted.emotions, context.emotions);
+    assert!(materialize_compacted(&compacted).is_ok());
+
+    // Tampered: expiry is not after the update tick -> the compacted
+    // boundary must reject instead of silently dropping the emotion.
+    let mut tampered = compacted;
+    tampered.emotions.get_mut(&SimId(1)).unwrap()[0].expires_at = Some(Tick(0));
+    assert!(materialize_compacted(&tampered).is_err());
+}
+
+#[test]
 fn compacted_roundtrip_preserves_pending_household_split_event() {
     let (mut world, mut context) = fixture();
     world.sims.push(Sim {

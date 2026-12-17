@@ -47,6 +47,44 @@ fn autonomous_career_uses_canonical_order_and_assignment_budget() {
 }
 
 #[test]
+fn autonomous_career_selects_lowest_id_for_non_canonical_world_order() {
+    let (mut world, mut context) = career_fixture();
+    context.autonomous_career = AutonomousCareerConfig {
+        enabled: true,
+        max_candidates_per_step: 1,
+        max_assignments_per_step: 1,
+        schedule_duration_ticks: 5,
+    };
+    let config = context.autonomous_career.clone();
+    let canonical = advance_autonomous_career_system_with_config(&world, &mut context, &config);
+    assert_eq!(
+        canonical.outcomes,
+        vec![AutonomousCareerOutcome::Assigned {
+            sim_id: SimId(1),
+            career_id: CareerId(7),
+            work_unit_id: WorkUnitId(11),
+            schedule_id: ScheduleId(1),
+        }]
+    );
+
+    // Stored order is reversed; the policy window must still start at the
+    // lowest SimId and produce the same outcome.
+    world.sims.reverse();
+    let mut reversed_context = SimulationContext::new(SimulationSeed(42));
+    register_work_definition(
+        &mut reversed_context,
+        WorkDefinition {
+            career_id: CareerId(7),
+            work_unit_id: WorkUnitId(11),
+        },
+    )
+    .unwrap();
+    let reversed =
+        advance_autonomous_career_system_with_config(&world, &mut reversed_context, &config);
+    assert_eq!(reversed.outcomes, canonical.outcomes);
+}
+
+#[test]
 fn autonomous_career_is_idempotent_and_skips_assigned_sims() {
     let (world, mut context) = career_fixture();
     context.autonomous_career.enabled = true;
