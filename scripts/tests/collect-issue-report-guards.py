@@ -43,10 +43,17 @@ def main() -> int:
         manifest.write_text(
             json.dumps(
                 {
-                    "manifest_schema": "replatform-beta-package-v1",
-                    "source_revision": "deadbeef",
-                    "binary_sha256": "abc123",
-                    "toolchain": {"rustc": "rustc 1.94.0", "cargo": "cargo 1.94.0"},
+                    # Real alpha/beta manifest shape (nested provenance).
+                    "manifest_schema": "replatform-alpha-package-v1",
+                    "beta_schema": "replatform-beta-package-v1",
+                    "source": {"git_revision": "deadbeef"},
+                    "app": {"binary_sha256": "abc123"},
+                    "build": {
+                        "rustc": "rustc 1.94.0",
+                        "cargo": "cargo 1.94.0",
+                        "target": "aarch64-apple-darwin",
+                        "macos_sdk": "26.5",
+                    },
                 }
             ),
             encoding="utf-8",
@@ -86,7 +93,13 @@ def main() -> int:
             "excluded save reason must be recorded",
         )
         check(data["metadata"]["seed"] == "42", "seed metadata")
-        check(data["metadata"]["source_revision"] == "deadbeef", "candidate provenance")
+        check(data["metadata"]["source_revision"] == "deadbeef", "source revision from nested manifest")
+        check(data["metadata"]["binary_sha256"] == "abc123", "binary digest from nested manifest")
+        check(data["metadata"]["rustc"] == "rustc 1.94.0", "rustc from build section")
+        check(data["metadata"]["cargo"] == "cargo 1.94.0", "cargo from build section")
+        check(data["metadata"]["manifest_schema"] == "replatform-beta-package-v1", "beta schema preferred")
+        check(data["metadata"]["target"] == "aarch64-apple-darwin", "target metadata")
+        check(data["metadata"]["arch"] != "", "host arch recorded")
         check(run(["--verify", str(bundle)]).returncode == 0, "fresh bundle verifies")
 
         # 3. Explicit save opt-in.

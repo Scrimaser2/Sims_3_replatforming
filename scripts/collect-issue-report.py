@@ -47,7 +47,7 @@ def host_metadata() -> dict:
     return {
         "mac_model": command_output(["sysctl", "-n", "hw.model"]) or "unavailable",
         "macos_version": command_output(["sw_vers", "-productVersion"]) or "unavailable",
-        "arch": platform.machine() or "unavailable",
+        "arch": host_arch(),
     }
 
 
@@ -55,17 +55,35 @@ def candidate_metadata(path: Path | None) -> dict:
     if path is None:
         return {"source": "unavailable"}
     data = json.loads(path.read_text(encoding="utf-8"))
-    # Alpha/beta manifests keep these at top level or under source/toolchain.
+    # Alpha/beta manifests keep provenance under `source`/`build`/`app`;
+    # older fixtures used flat top-level fields. Accept both shapes.
     source = data.get("source", {})
+    build = data.get("build", {})
+    app = data.get("app", {})
     toolchain = data.get("toolchain", {})
     return {
         "source": str(path),
-        "source_revision": data.get("source_revision", source.get("revision", "unavailable")),
-        "binary_sha256": data.get("binary_sha256", data.get("binary", {}).get("sha256", "unavailable")),
-        "rustc": toolchain.get("rustc", data.get("rustc_version", "unavailable")),
-        "cargo": toolchain.get("cargo", data.get("cargo_version", "unavailable")),
-        "manifest_schema": data.get("manifest_schema", data.get("beta_schema", "unavailable")),
+        "source_revision": data.get(
+            "source_revision", source.get("revision", source.get("git_revision", "unavailable"))
+        ),
+        "binary_sha256": data.get(
+            "binary_sha256",
+            app.get("binary_sha256", data.get("binary", {}).get("sha256", "unavailable")),
+        ),
+        "rustc": toolchain.get("rustc", build.get("rustc", data.get("rustc_version", "unavailable"))),
+        "cargo": toolchain.get("cargo", build.get("cargo", data.get("cargo_version", "unavailable"))),
+        "manifest_schema": data.get(
+            "beta_schema", data.get("manifest_schema", "unavailable")
+        ),
+        "target": build.get("target", "unavailable"),
+        "macos_sdk": build.get("macos_sdk", "unavailable"),
     }
+
+
+def host_arch() -> str:
+    # Python may itself run translated (e.g. x86_64 under Rosetta); report the
+    # real host architecture, not the interpreter's.
+    return command_output(["uname", "-m"]) or platform.machine() or "unavailable"
 
 
 def planned_files(args: argparse.Namespace) -> tuple[list[tuple[str, Path]], list[dict]]:
