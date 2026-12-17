@@ -1,12 +1,12 @@
 # Roadmap
 
-Current Focus: 2026-12-16 открыт следующий этап `TASK-106` (Beta Qualification & Archival Hardening). Владелец подтвердил автономное исполнение до `done`. 2026-12-17: TASK-109..114 и TASK-116 закрыты; workspace quality gate зелёный (636/636); workload B повторён на финальном коде — 5/5 seeds PASS, 259,2 млн тиков, 2,592 млрд решений, 0 failures/invariants. TASK-107/108 (ADR и архивная реализация), TASK-115 (GUI/бюджеты) и TASK-117 (beta gate) остаются blocked; beta PASS не заявляется.
+Current Focus: TASK-106 (Beta Qualification & Archival Hardening) закрыт 2026-12-17 с residual blocked задачами и beta verdict **INCOMPLETE/BLOCKED** (PASS не заявлен). TASK-109..114 и TASK-116 закрыты; workspace quality gate 636/636; workload B повторён на финальном коде (5/5 seeds PASS, 259,2 млн тиков, 2,592 млрд решений, 0 failures/invariants). TASK-107/108 (архивное разделение I-8) ждут принятия ADR-001; TASK-115 (GUI visual/performance budgets) заблокирован решениями владельца и наблюдением человека; TASK-117 (beta gate) имеет packaging и collector receipt на candidate `40c7fa40`, но остаётся blocked без GUI и cap-crossing.
 
 ## Пакет TASK-106..117 (2026-12-16)
 
 | Task | Scope | Status | Current step | Зависимости |
 | --- | --- | --- | --- | --- |
-| [TASK-106](tasks/TASK-106.md) | Beta Qualification and Archival Hardening (родительская) | in_progress | impl / in_progress | — |
+| [TASK-106](tasks/TASK-106.md) | Beta Qualification and Archival Hardening (родительская) | done | done / completed | — |
 | [TASK-107](tasks/TASK-107.md) | Archival separation ADR и long-term state policy (I-8) | blocked | impl / blocked | TASK-106 |
 | [TASK-108](tasks/TASK-108.md) | Archival separation implementation + cap-crossing e2e (I-8) | blocked | spec / blocked | TASK-107 |
 | [TASK-109](tasks/TASK-109.md) | Population death retry terminal states + century failed-event root cause (N7) | done | done / completed | TASK-106 |
