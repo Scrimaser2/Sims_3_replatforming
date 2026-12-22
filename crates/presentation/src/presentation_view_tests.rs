@@ -1,5 +1,6 @@
 use super::*;
 use bevy::input::mouse::MouseScrollUnit;
+use replatform_world::{CellId, RegionId};
 
 fn snapshot_at_cells(cells: &[u32]) -> PresentationSnapshot {
     PresentationSnapshot {
@@ -11,7 +12,12 @@ fn snapshot_at_cells(cells: &[u32]) -> PresentationSnapshot {
             .map(|(index, cell)| SimProjection {
                 id: SimId(index as u64 + 1),
                 hunger: 0.5,
-                position: Some(CellId(*cell)),
+                location: Some(WorldLocation {
+                    region_id: RegionId(1),
+                    lot_id: LotId(1),
+                    building_id: None,
+                    cell_id: Some(CellId(*cell)),
+                }),
                 action: None,
             })
             .collect(),
@@ -22,11 +28,15 @@ fn snapshot_at_cells(cells: &[u32]) -> PresentationSnapshot {
 
 fn input_app(cursor: Vec2) -> (App, Entity) {
     let mut app = App::new();
-    app.insert_resource(CurrentPresentation {
-        snapshot: snapshot_at_cells(&[0, 66]),
-        sims: Vec::new(),
-        version: 1,
-    })
+    app.insert_resource(current_with(
+        frame_with(
+            snapshot_at_cells(&[0, 66]),
+            Vec::new(),
+            TimeControl::X1,
+            None,
+        ),
+        1,
+    ))
     .insert_resource(CameraFraming::default())
     .insert_resource(Time::<Real>::default())
     .insert_resource(ButtonInput::<KeyCode>::default())
@@ -65,11 +75,15 @@ fn send_wheel(app: &mut App, window: Entity, unit: MouseScrollUnit, y: f32) {
 #[test]
 fn camera_framing_keeps_all_rendered_sims_on_screen_and_out_of_panel() {
     let mut app = App::new();
-    app.insert_resource(CurrentPresentation {
-        snapshot: snapshot_at_cells(&[0, 7, 14, 21, 28, 35, 42, 49, 56, 66]),
-        sims: Vec::new(),
-        version: 1,
-    })
+    app.insert_resource(current_with(
+        frame_with(
+            snapshot_at_cells(&[0, 7, 14, 21, 28, 35, 42, 49, 56, 66]),
+            Vec::new(),
+            TimeControl::X1,
+            None,
+        ),
+        1,
+    ))
     .insert_resource(CameraFraming::default())
     .add_systems(Update, fit_camera_to_scene);
 
@@ -89,7 +103,13 @@ fn camera_framing_keeps_all_rendered_sims_on_screen_and_out_of_panel() {
 
     let transform = app.world().get::<Transform>(camera).unwrap();
     let projection = app.world().get::<OrthographicProjection>(camera).unwrap();
-    let (minimum, maximum) = scene_bounds(&app.world().resource::<CurrentPresentation>().snapshot);
+    let (minimum, maximum) = scene_bounds(
+        app.world()
+            .resource::<CurrentPresentation>()
+            .snapshot()
+            .expect("frame"),
+        None,
+    );
     for position in [minimum, maximum] {
         let screen_x = 640.0 + (position.x - transform.translation.x) / projection.scale;
         let screen_y = 360.0 + (position.y - transform.translation.y) / projection.scale;
@@ -165,11 +185,10 @@ fn pixel_wheel_scroll_is_normalized_to_logical_panel_pixels() {
 
 fn framing_app(cells: &[u32]) -> (App, Entity) {
     let mut app = App::new();
-    app.insert_resource(CurrentPresentation {
-        snapshot: snapshot_at_cells(cells),
-        sims: Vec::new(),
-        version: 1,
-    })
+    app.insert_resource(current_with(
+        frame_with(snapshot_at_cells(cells), Vec::new(), TimeControl::X1, None),
+        1,
+    ))
     .insert_resource(CameraFraming::default())
     .add_systems(Update, fit_camera_to_scene);
     let mut window = Window::default();
@@ -202,6 +221,9 @@ fn camera_refits_when_scene_bounds_change_without_viewport_change() {
     // first framing; the fit key must now include the new bounds.
     app.world_mut()
         .resource_mut::<CurrentPresentation>()
+        .frame
+        .as_mut()
+        .expect("frame")
         .snapshot = snapshot_at_cells(&[0, 66]);
     app.world_mut().run_schedule(Update);
     let second_scale = app

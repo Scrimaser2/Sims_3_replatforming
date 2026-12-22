@@ -1,9 +1,20 @@
 use super::*;
-use replatform_simulation::{enqueue_actions, Action, ActionId, ActionKind};
-use replatform_world::{RegionId, RegionLease, RegionResidency, RegionSnapshot};
+use crate::test_support::*;
+use replatform_simulation::{
+    demo_world, enqueue_actions, Action, ActionId, ActionKind, ActionStatus, EmotionState,
+    Household, HouseholdId, SimulationContext, SimulationSeed, SimulationTrace, Tick, Traits,
+    WorldState, TICKS_PER_SECOND,
+};
+use replatform_world::{
+    CellId, Lot, LotId, RegionId, RegionLease, RegionResidency, RegionSnapshot, ZoneId,
+};
+use replatform_world::{DistrictLayout, StreamingState, WorldObjectKind};
+use std::time::Duration;
 
 #[path = "presentation_navigation_tests.rs"]
 mod navigation_feedback;
+#[path = "presentation_panel_tests.rs"]
+mod panels;
 #[path = "presentation_schedule_tests.rs"]
 mod schedule;
 #[path = "presentation_sync_tests.rs"]
@@ -24,6 +35,8 @@ fn projection_maps_canonical_sim_objects_actions_and_streaming() {
         id: ObjectId(3),
         kind: WorldObjectKind::Fridge,
     });
+    let mut context = SimulationContext::new(SimulationSeed(42));
+    context.sim_lots.insert(SimId(1), LotId(1));
     let district = DistrictLayout {
         regions: [(
             RegionId(1),
@@ -31,6 +44,18 @@ fn projection_maps_canonical_sim_objects_actions_and_streaming() {
                 id: RegionId(1),
                 lot_ids: Vec::new(),
                 macro_link_ids: Vec::new(),
+            },
+        )]
+        .into_iter()
+        .collect(),
+        lots: [(
+            LotId(1),
+            Lot {
+                id: LotId(1),
+                region_id: RegionId(1),
+                building_id: None,
+                public_place_id: None,
+                zone_id: ZoneId(1),
             },
         )]
         .into_iter()
@@ -51,12 +76,20 @@ fn projection_maps_canonical_sim_objects_actions_and_streaming() {
         .collect(),
     };
     let trace = SimulationTrace::default();
-    let snapshot = project(&world, &trace, Some(&district), Some(&streaming));
+    let snapshot = project(&world, &context, &trace, Some(&district), Some(&streaming));
 
     assert_eq!(snapshot.tick, Tick(0));
     assert_eq!(snapshot.sims.len(), 1);
     assert_eq!(snapshot.sims[0].id, SimId(1));
-    assert_eq!(snapshot.sims[0].position, Some(CellId(4)));
+    assert_eq!(
+        snapshot.sims[0].location,
+        Some(WorldLocation {
+            region_id: RegionId(1),
+            lot_id: LotId(1),
+            building_id: None,
+            cell_id: Some(CellId(4)),
+        })
+    );
     assert_eq!(snapshot.sims[0].action.as_ref().unwrap().id, 1);
     assert_eq!(
         snapshot.sims[0].action.as_ref().unwrap().status,
@@ -85,8 +118,9 @@ fn projection_is_deterministic_and_does_not_mutate_canonical_world() {
     world.sims[0].hunger.value = 0.4;
     let before = world.clone();
     let trace = SimulationTrace::default();
-    let first = project(&world, &trace, None, None);
-    let second = project(&world, &trace, None, None);
+    let context = SimulationContext::new(SimulationSeed(42));
+    let first = project(&world, &context, &trace, None, None);
+    let second = project(&world, &context, &trace, None, None);
 
     assert_eq!(first, second);
     assert_eq!(world, before);
@@ -100,22 +134,132 @@ fn presentation_clock_uses_simulation_fixed_tick_duration() {
 
 #[test]
 fn scene_mapping_follows_canonical_sim_and_object_locations() {
+    let location = |lot: u32, cell: u32| {
+        Some(WorldLocation {
+            region_id: RegionId(1),
+            lot_id: LotId(lot),
+            building_id: None,
+            cell_id: Some(CellId(cell)),
+        })
+    };
     assert_eq!(
-        scene_position(Some(CellId(5)), 2.0),
-        Vec3::new(-140.0, -20.0, 2.0)
+        scene_position(location(1, 5), 2.0),
+        Vec3::new(884.0, -20.0, 2.0)
     );
     assert_eq!(
-        object_scene_position(
-            Some(WorldLocation {
-                region_id: RegionId(1),
-                lot_id: replatform_world::LotId(7),
-                building_id: None,
-                cell_id: Some(CellId(3)),
-            }),
-            1.0,
-        ),
-        Vec3::new(-188.0, -20.0, 1.0)
+        scene_position(location(2, 5), 2.0),
+        Vec3::new(1908.0, -20.0, 2.0)
     );
+    assert_ne!(
+        scene_position(location(1, 5), 2.0),
+        scene_position(location(2, 5), 2.0)
+    );
+    assert_eq!(
+        scene_position(location(1, 3), 1.0),
+        Vec3::new(836.0, -20.0, 1.0)
+    );
+}
+
+fn lot(id: u32) -> (LotId, Lot) {
+    (
+        LotId(id),
+        Lot {
+            id: LotId(id),
+            region_id: RegionId(1),
+            building_id: None,
+            public_place_id: None,
+            zone_id: ZoneId(1),
+        },
+    )
+}
+
+/// Two households with the same lot-local cell in different lots.
+fn multi_lot_fixture() -> (WorldState, SimulationContext, DistrictLayout) {
+    let mut world = demo_world();
+    let mut second = world.sims[0].clone();
+    second.id = SimId(2);
+    second.household = HouseholdId(2);
+    world.sims.push(second);
+    world.households.push(Household { id: HouseholdId(2) });
+    world.sim_positions.insert(SimId(1), CellId(0));
+    world.sim_positions.insert(SimId(2), CellId(0));
+    let mut context = SimulationContext::new(SimulationSeed(42));
+    context.sim_lots.insert(SimId(1), LotId(1));
+    context.sim_lots.insert(SimId(2), LotId(2));
+    context.household_homes.insert(HouseholdId(1), LotId(1));
+    context.household_homes.insert(HouseholdId(2), LotId(2));
+    let district = DistrictLayout {
+        lots: [lot(1), lot(2)].into_iter().collect(),
+        ..DistrictLayout::default()
+    };
+    (world, context, district)
+}
+
+#[test]
+fn projection_keeps_lot_local_locations_distinct() {
+    let (world, context, district) = multi_lot_fixture();
+    let snapshot = project(
+        &world,
+        &context,
+        &SimulationTrace::default(),
+        Some(&district),
+        None,
+    );
+    assert_eq!(snapshot.sims.len(), 2);
+    let first = snapshot.sims[0].location.expect("first location");
+    let second = snapshot.sims[1].location.expect("second location");
+    assert_eq!(first.lot_id, LotId(1));
+    assert_eq!(second.lot_id, LotId(2));
+    assert_eq!(first.cell_id, second.cell_id);
+    assert_ne!(
+        scene_position(snapshot.sims[0].location, 0.0),
+        scene_position(snapshot.sims[1].location, 0.0)
+    );
+    assert!(sim_in_lot(&snapshot.sims[0], Some(LotId(1))));
+    assert!(!sim_in_lot(&snapshot.sims[1], Some(LotId(1))));
+}
+
+#[test]
+fn overview_lists_canonical_lots_and_households() {
+    let (world, context, district) = multi_lot_fixture();
+    let overview = project_overview(&world, &context, &district);
+    assert_eq!(
+        overview.lots.iter().map(|lot| lot.id).collect::<Vec<_>>(),
+        vec![LotId(1), LotId(2)]
+    );
+    assert_eq!(overview.lots[0].household, Some(HouseholdId(1)));
+    assert_eq!(overview.lots[0].residents, vec![SimId(1)]);
+    assert_eq!(overview.lots[1].household, Some(HouseholdId(2)));
+    assert_eq!(overview.lots[1].residents, vec![SimId(2)]);
+    assert_eq!(
+        overview
+            .households
+            .iter()
+            .map(|household| household.id)
+            .collect::<Vec<_>>(),
+        vec![HouseholdId(1), HouseholdId(2)]
+    );
+    assert_eq!(overview.households[0].home_lot, Some(LotId(1)));
+    assert_eq!(overview.households[0].members, vec![SimId(1)]);
+    assert_eq!(overview.households[1].members, vec![SimId(2)]);
+}
+
+#[test]
+fn notifications_are_bounded_newest_first() {
+    let events = (0..10_u64)
+        .map(|index| StoryEvent {
+            key: format!("event-{index}"),
+            tick: Tick(index),
+            kind: StoryEventKind::Birth,
+            status: StoryEventStatus::Completed,
+            participants: Vec::new(),
+            summary: format!("event {index}"),
+        })
+        .collect();
+    let bounded = bounded_notifications(events);
+    assert_eq!(bounded.len(), MAX_NOTIFICATIONS);
+    assert_eq!(bounded[0].key, "event-9");
+    assert_eq!(bounded[MAX_NOTIFICATIONS - 1].key, "event-2");
 }
 
 #[test]
@@ -126,7 +270,12 @@ fn entity_sync_accepts_sim_and_object_queries_without_access_conflict() {
         sims: vec![SimProjection {
             id: SimId(1),
             hunger: 0.5,
-            position: Some(CellId(2)),
+            location: Some(WorldLocation {
+                region_id: RegionId(1),
+                lot_id: LotId(1),
+                building_id: None,
+                cell_id: Some(CellId(2)),
+            }),
             action: None,
         }],
         objects: vec![ObjectProjection {
@@ -142,11 +291,10 @@ fn entity_sync_accepts_sim_and_object_queries_without_access_conflict() {
         district: None,
     };
     let mut app = App::new();
-    app.insert_resource(CurrentPresentation {
-        snapshot,
-        sims: Vec::new(),
-        version: 1,
-    })
+    app.insert_resource(current_with(
+        frame_with(snapshot, Vec::new(), TimeControl::X1, None),
+        1,
+    ))
     .add_systems(Update, sync_entity_positions);
     app.world_mut()
         .spawn((PresentationSim(SimId(1)), Transform::default()));
@@ -220,7 +368,8 @@ fn sim_inspection_projection_reads_traits_emotions_household_and_location_withou
     let before_world = world.clone();
     let before_context = context.snapshot();
 
-    let projection = project_sim_inspection(&world, &context, &district);
+    let projection =
+        project_sim_inspection(&world, &context, &district, &StreamingState::default());
 
     assert_eq!(projection.len(), 1);
     assert_eq!(projection[0].id, id);
@@ -236,82 +385,54 @@ fn sim_inspection_projection_reads_traits_emotions_household_and_location_withou
 }
 
 #[test]
-fn typed_ui_commands_select_and_queue_existing_sim_actions() {
-    let mut world = demo_world();
-    // TASK-091 revalidation: Eat requires a Fridge in the world.
-    world.objects.push(replatform_simulation::WorldObject {
-        id: replatform_simulation::ObjectId(1),
-        kind: replatform_world::WorldObjectKind::Fridge,
-    });
+fn pending_intents_are_forwarded_to_driver_and_feedback_is_set() {
+    let world = demo_world();
     let sim_id = world.sims[0].id;
     let context = SimulationContext::new(SimulationSeed(42));
+    let (driver, handle) = TestDriver::new(world, context);
     let mut app = App::new();
     app.insert_resource(PendingCommands(vec![
-        UiCommand::Select(sim_id),
-        UiCommand::Queue(ActionKind::Eat),
+        UiIntent::Select(sim_id),
+        UiIntent::Queue(ActionKind::Eat),
     ]));
-    app.insert_resource(Time::<Virtual>::default());
     app.insert_resource(ProjectionDirty::default());
-    app.insert_resource(SelectedSim(None));
-    app.insert_resource(CurrentPresentation {
-        snapshot: project(&world, &SimulationTrace::default(), None, None),
-        sims: project_sim_inspection(&world, &context, &DistrictLayout::default()),
-        version: 1,
-    });
-    app.insert_resource(PresentationSimulation {
-        world,
-        context,
-        trace: SimulationTrace::default(),
-        scheduler: Scheduler::default(),
-        district: DistrictLayout::default(),
-        streaming: StreamingState::default(),
-    });
+    app.insert_resource(SessionDriverResource::new(driver));
+    app.insert_resource(CommandFeedback::default());
+    app.insert_resource(PanelState::default());
     app.add_systems(Update, apply_pending_commands);
 
     app.world_mut().run_schedule(Update);
 
-    let simulation = app.world().resource::<PresentationSimulation>();
-    assert_eq!(app.world().resource::<SelectedSim>().0, Some(sim_id));
-    assert_eq!(simulation.world.sims[0].actions.len(), 1);
-    assert_eq!(simulation.world.sims[0].actions[0].kind, ActionKind::Eat);
+    assert_eq!(
+        handle.intents(),
+        vec![UiIntent::Select(sim_id), UiIntent::Queue(ActionKind::Eat)]
+    );
     assert!(app.world().resource::<ProjectionDirty>().0);
+    assert!(app
+        .world()
+        .resource::<CommandFeedback>()
+        .0
+        .as_deref()
+        .is_some_and(|feedback| feedback.contains("Queued")));
 }
 
 #[test]
-fn invalid_sim_selection_does_not_queue_or_mutate_simulation() {
+fn stale_selection_intent_is_reported_without_owning_world_state() {
     let world = demo_world();
-    let before_world = world.clone();
     let context = SimulationContext::new(SimulationSeed(42));
+    let (driver, handle) = TestDriver::new(world, context);
     let mut app = App::new();
-    app.insert_resource(PendingCommands(vec![
-        UiCommand::Select(SimId(u64::MAX)),
-        UiCommand::Queue(ActionKind::Sleep),
-    ]));
-    app.insert_resource(Time::<Virtual>::default());
+    app.insert_resource(PendingCommands(vec![UiIntent::Select(SimId(u64::MAX))]));
     app.insert_resource(ProjectionDirty::default());
-    app.insert_resource(SelectedSim(Some(SimId(u64::MAX))));
-    app.insert_resource(CurrentPresentation {
-        snapshot: project(&world, &SimulationTrace::default(), None, None),
-        sims: project_sim_inspection(&world, &context, &DistrictLayout::default()),
-        version: 1,
-    });
-    app.insert_resource(PresentationSimulation {
-        world,
-        context,
-        trace: SimulationTrace::default(),
-        scheduler: Scheduler::default(),
-        district: DistrictLayout::default(),
-        streaming: StreamingState::default(),
-    });
+    app.insert_resource(SessionDriverResource::new(driver));
+    app.insert_resource(CommandFeedback::default());
+    app.insert_resource(PanelState::default());
     app.add_systems(Update, apply_pending_commands);
 
     app.world_mut().run_schedule(Update);
 
-    assert_eq!(app.world().resource::<SelectedSim>().0, None);
-    assert_eq!(
-        app.world().resource::<PresentationSimulation>().world,
-        before_world
-    );
+    assert_eq!(handle.controlled_sim(), None);
+    assert_eq!(handle.queue_len(SimId(1)), 0);
 }
 
 #[test]
@@ -519,93 +640,6 @@ fn story_projection_completed_birth_estate_and_work_have_correct_participants() 
         StoryEventStatus::Unsupported(_)
     ));
     let _ = &mut world;
-}
-
-#[test]
-fn player_queue_front_priority_revalidation_and_cancel() {
-    use replatform_simulation::{Action, ActionId, ActionKind, ActionStatus};
-    let mut world = demo_world();
-    // No fridge yet: Eat must be rejected without mutation.
-    world.objects.clear();
-    let before = world.sims[0].actions.len();
-    assert_eq!(
-        apply_player_queue(&mut world, SimId(1), ActionKind::Eat),
-        Err(PlayerQueueRejection::MissingFoodObject)
-    );
-    assert_eq!(world.sims[0].actions.len(), before);
-
-    world.objects.push(replatform_simulation::WorldObject {
-        id: replatform_simulation::ObjectId(9),
-        kind: replatform_world::WorldObjectKind::Fridge,
-    });
-    // Existing queued autonomy action: player action jumps to front.
-    world.sims[0]
-        .actions
-        .push_back(Action::new(ActionId(50), ActionKind::Sleep, 10));
-    let outcome = apply_player_queue(&mut world, SimId(1), ActionKind::Eat).unwrap();
-    assert!(matches!(outcome, PlayerQueueOutcome::QueuedFront(_)));
-    assert_eq!(world.sims[0].actions.front().unwrap().kind, ActionKind::Eat);
-
-    // Cancel removes the front queued player action.
-    let cancelled = apply_player_cancel_front_queued(&mut world, SimId(1)).unwrap();
-    assert_eq!(world.sims[0].actions.front().unwrap().id.0, 50);
-    assert!(cancelled != 50);
-
-    // Running front: player action appends behind it.
-    let sim = &mut world.sims[0];
-    sim.actions.front_mut().unwrap().status = ActionStatus::Running;
-    let outcome = apply_player_queue(&mut world, SimId(1), ActionKind::Eat).unwrap();
-    assert!(matches!(
-        outcome,
-        PlayerQueueOutcome::QueuedBehindRunning(_)
-    ));
-    // Cancel skips the running front and removes the queued one behind it.
-    let cancelled = apply_player_cancel_front_queued(&mut world, SimId(1)).unwrap();
-    assert_eq!(world.sims[0].actions.len(), 1);
-    assert!(cancelled != 50);
-    // No queued actions left.
-    assert_eq!(
-        apply_player_cancel_front_queued(&mut world, SimId(1)),
-        Err(PlayerCancelRejection::NoQueuedAction)
-    );
-    // Unknown Sim is typed in both commands.
-    assert_eq!(
-        apply_player_queue(&mut world, SimId(999), ActionKind::Eat),
-        Err(PlayerQueueRejection::MissingSim)
-    );
-    assert_eq!(
-        apply_player_cancel_front_queued(&mut world, SimId(999)),
-        Err(PlayerCancelRejection::MissingSim)
-    );
-
-    // Sleep without a Bed is rejected; unsupported kinds are rejected
-    // before allocation (next_action_id untouched in both cases).
-    let next_before = world.sims[0].next_action_id;
-    assert_eq!(
-        apply_player_queue(&mut world, SimId(1), ActionKind::Sleep),
-        Err(PlayerQueueRejection::MissingBedObject)
-    );
-    assert_eq!(
-        apply_player_queue(&mut world, SimId(1), ActionKind::UseObject),
-        Err(PlayerQueueRejection::UnsupportedKind)
-    );
-    assert_eq!(world.sims[0].next_action_id, next_before);
-
-    // Full queue: canonical cap rejects without allocation.
-    let sim = &mut world.sims[0];
-    while sim.actions.len() < replatform_simulation::MAX_SIM_ACTION_QUEUE_LENGTH {
-        sim.actions.push_back(Action::new(
-            replatform_simulation::ActionId(10_000 + sim.actions.len() as u64),
-            ActionKind::Sleep,
-            5,
-        ));
-    }
-    let next_before = world.sims[0].next_action_id;
-    assert_eq!(
-        apply_player_queue(&mut world, SimId(1), ActionKind::Eat),
-        Err(PlayerQueueRejection::QueueFull)
-    );
-    assert_eq!(world.sims[0].next_action_id, next_before);
 }
 
 #[test]

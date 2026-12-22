@@ -74,6 +74,25 @@ fn main() {
         }
         return;
     }
+    if arguments.iter().any(|arg| arg == "--playable-session") {
+        match replatform_app::session::run_playable_session_day() {
+            Ok(report) => {
+                println!(
+                    "Playable session completed: ticks={}, tick={}, replay_hash={}, controlled_sim={:?}, controlled_household={:?}",
+                    report.ticks,
+                    report.final_tick.0,
+                    report.replay_hash,
+                    report.controlled_sim,
+                    report.controlled_household,
+                );
+            }
+            Err(error) => {
+                eprintln!("playable session failed: {error:?}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if arguments.iter().any(|arg| arg == "--beta-autonomy") {
         let mut reports = Vec::new();
         for seed in replatform_app::BETA_AUTONOMY_SEEDS {

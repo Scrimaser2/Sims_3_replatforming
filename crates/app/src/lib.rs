@@ -29,6 +29,7 @@ pub mod mortality_risk;
 pub mod playable_save_load;
 pub mod relationship_policy;
 pub mod remote_social;
+pub mod session;
 pub mod story_progression;
 
 pub use daily::{

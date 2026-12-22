@@ -30,6 +30,7 @@ pub(crate) const BOOLEAN_FLAGS: &[&str] = &[
     "--integrated-alpha-day",
     "--household-routine-alpha",
     "--relationship-risk",
+    "--playable-session",
 ];
 
 pub(crate) const USAGE: &str = "\
@@ -69,6 +70,7 @@ Flags:
   --integrated-alpha-day           Integrated alpha day.
   --household-routine-alpha        Household routine alpha.
   --relationship-risk              Relationship risk scenario.
+  --playable-session               One game day through the app-owned playable session (shared with the GUI path).
   --help                           Print this help and exit.";
 
 /// Typed command-line validation failure; it is printed before the usage text.
