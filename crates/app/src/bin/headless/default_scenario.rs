@@ -2,7 +2,9 @@
 //! root; behavior-preserving, REPO-05 step 2). The replay hash/digest of
 //! this scenario is a golden contract verified by the binary tests.
 
-use replatform_app::{advance_daily_step_with_scheduler, InteractionCoordinator};
+use replatform_app::{
+    advance_daily_step_with_scheduler_and_runtime, DailyRuntime, InteractionCoordinator,
+};
 use replatform_autonomy::Planner;
 use replatform_navigation::{
     advance_reserved_movement, find_macro_route, find_route, start_macro_movement,
@@ -677,8 +679,9 @@ pub(crate) fn run_headless_scenario() -> HeadlessRun {
     let mut daily_home_steps = 0_u32;
     let mut daily_social_started = 0_u32;
     let mut daily_failures = 0_u32;
+    let mut daily_runtime = DailyRuntime::default();
     for _ in 0..TICKS_PER_DAY {
-        let report = advance_daily_step_with_scheduler(
+        let report = advance_daily_step_with_scheduler_and_runtime(
             &scheduler,
             &mut world,
             &mut context,
@@ -687,6 +690,7 @@ pub(crate) fn run_headless_scenario() -> HeadlessRun {
             &mut reservations,
             &mut interaction_coordinator,
             &mut trace,
+            &mut daily_runtime,
         );
         daily_decisions = daily_decisions.saturating_add(report.decisions);
         daily_actions = daily_actions.saturating_add(report.actions_enqueued);

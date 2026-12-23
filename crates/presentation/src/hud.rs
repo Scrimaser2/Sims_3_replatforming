@@ -521,6 +521,7 @@ pub(crate) fn need_reason_label(reason: Option<&'static str>) -> &'static str {
         Some("hunger_restored") => "meal",
         Some("relationship_changed") => "social",
         Some("sleep_completed") => "sleep",
+        Some(name) if name.starts_with("decision_need_") => "autonomy",
         _ => "decay",
     }
 }

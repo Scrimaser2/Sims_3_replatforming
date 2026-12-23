@@ -1,12 +1,27 @@
-//! Autonomy boundary; Utility AI and GOAP are implemented in a later task.
+//! Autonomy boundary: utility arbitration, daily routine and bounded
+//! interruption/stuck policy.
+//!
+//! Decision scoring lives here; domain mutation stays in `simulation` and is
+//! executed by the app daily loop.
 #![forbid(unsafe_code)]
 
 use replatform_simulation::{
-    affordances_for_need, affordances_for_object, Action, ActionId, ActionKind, ActionStatus,
-    ActivityLevel, AffordanceDefinition, DailyPhase, EmotionKind, HouseholdId, LotId, NeedKind,
-    ObjectId, ObjectSlotTable, SimId, SimulationContext, SimulationTrace, SocialInteractionKind,
-    TraceEvent, WorldObjectKind, WorldState, SOCIAL_NEED_INTENT_THRESHOLD,
+    Action, ActionId, ActionKind, DailyPhase, HouseholdId, LotId, NeedKind, SimId,
+    SimulationContext, SimulationTrace, SocialInteractionKind, Tick, WorldObjectKind, WorldState,
+    SOCIAL_NEED_INTENT_THRESHOLD,
 };
+
+mod arbitration;
+mod planning;
+use arbitration::decide;
+pub use arbitration::{
+    arbitrate_needs, critical_need, has_food_object, in_work_window, is_socially_active,
+    need_decision_trace_name, social_intent_target, trace_decision_reason, ActionMemory,
+    AutonomyManifest, AutonomyManifestError, GoalWeights, InterruptReason, NeedUtility,
+    RoutineWeights, StageWeights, UtilitySelection, UtilitySource,
+    AUTONOMY_MANIFEST_SCHEMA_VERSION, MAX_UTILITY_CANDIDATES, MAX_UTILITY_WEIGHT,
+};
+pub use planning::plan_for_need;
 
 pub const HUNGER_PLAN_THRESHOLD: f32 = NeedKind::Hunger.profile().urgency_threshold;
 pub const MAX_PLAN_LENGTH: usize = 3;
@@ -25,11 +40,39 @@ pub enum DecisionReason {
     NoEligibleAction,
     NoFoodObject,
     ActionQueueFull,
+    InterruptStuckAction,
+    AbandonStuckAction,
+    AbandonInterruptedAction,
+    PreemptCriticalNeed,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+impl DecisionReason {
+    /// Stable trace event name for this reason.
+    pub const fn trace_name(self) -> &'static str {
+        match self {
+            Self::ContinueAction => "decision_reason_continue_action",
+            Self::RecoverInterruptedAction => "decision_reason_recover_interrupted",
+            Self::ContinueMovement => "decision_reason_continue_movement",
+            Self::ReturnHome => "decision_reason_return_home",
+            Self::HungerNeed => "decision_reason_hunger",
+            Self::RestNeed => "decision_reason_rest",
+            Self::NeedAffordance => "decision_reason_affordance",
+            Self::SocialNeed => "decision_reason_social",
+            Self::NoEligibleAction => "decision_reason_no_eligible",
+            Self::NoFoodObject => "decision_reason_no_food",
+            Self::ActionQueueFull => "decision_reason_queue_full",
+            Self::InterruptStuckAction => "decision_reason_interrupt_stuck",
+            Self::AbandonStuckAction => "decision_reason_abandon_stuck",
+            Self::AbandonInterruptedAction => "decision_reason_abandon_interrupted",
+            Self::PreemptCriticalNeed => "decision_reason_preempt_critical",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum CandidateRejectionReason {
     NoFoodObject,
+    NoAffordance(NeedKind),
 }
 
 /// Typed rejection when a previously produced plan can no longer execute
@@ -45,12 +88,22 @@ pub enum PlanRevalidationFailure {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DailyDecisionDiagnostic {
     pub sim_id: SimId,
-    pub tick: replatform_simulation::Tick,
+    pub tick: Tick,
     pub reason: DecisionReason,
     pub hunger_milli: u16,
     pub social_need_milli: u16,
     pub sociability: i8,
     pub emotion_pressure: i16,
+    /// Need selected by utility arbitration, when one was considered.
+    pub selected_need: Option<NeedKind>,
+    /// Selected utility score in thousandths.
+    pub utility_milli: u16,
+    /// Routine weight of the selected need in thousandths.
+    pub phase_weight_milli: u16,
+    /// Bounded interruption attempts for the current front action.
+    pub interrupt_attempts: u8,
+    /// Ticks since observable progress of the current front action.
+    pub stuck_ticks: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,43 +119,6 @@ pub enum Goal {
     /// Need served by a content-backed affordance.
     SatisfyNeed(NeedKind),
 }
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Fact {
-    FoodSelected,
-    MealPrepared,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct ActionDefinition {
-    kind: ActionKind,
-    duration_ticks: u32,
-    preconditions: &'static [Fact],
-    effects: &'static [Fact],
-    cost: u32,
-}
-
-const SELECT_FOOD: ActionDefinition = ActionDefinition {
-    kind: ActionKind::SelectFood,
-    duration_ticks: 1,
-    preconditions: &[],
-    effects: &[Fact::FoodSelected],
-    cost: 1,
-};
-const PREPARE_EAT: ActionDefinition = ActionDefinition {
-    kind: ActionKind::PrepareEat,
-    duration_ticks: 1,
-    preconditions: &[Fact::FoodSelected],
-    effects: &[Fact::MealPrepared],
-    cost: 1,
-};
-const EAT: ActionDefinition = ActionDefinition {
-    kind: ActionKind::Eat,
-    duration_ticks: 1,
-    preconditions: &[Fact::MealPrepared],
-    effects: &[],
-    cost: 1,
-};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScoreFactor {
@@ -131,6 +147,28 @@ pub enum DailyDecision {
     },
     RecoverInterrupted {
         phase: DailyPhase,
+    },
+    /// Bounded retry limit reached: the front interrupted action must fail.
+    AbandonInterrupted {
+        phase: DailyPhase,
+        action: ActionId,
+    },
+    /// No progress within the stuck bound: interrupt for one bounded retry.
+    InterruptStuck {
+        phase: DailyPhase,
+        action: ActionId,
+    },
+    /// Stuck retry limit reached: the front action must fail.
+    AbandonStuck {
+        phase: DailyPhase,
+        action: ActionId,
+    },
+    /// A critical need replaces the current front action with a serving plan.
+    Preempt {
+        phase: DailyPhase,
+        need: NeedKind,
+        action: ActionId,
+        plan: ActionPlan,
     },
     ReturnHome {
         phase: DailyPhase,
@@ -161,104 +199,6 @@ pub struct SocialInteractionIntent {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Planner;
 
-#[derive(Clone, Copy)]
-struct DecisionThresholds {
-    hunger_priority: f32,
-    social_need: f32,
-}
-
-/// Per-kind maxima over non-expired emotions; the single aggregation shared
-/// by decision thresholds and the diagnostic pressure (M-A-02).
-#[derive(Clone, Copy, Debug, Default)]
-struct EmotionComponents {
-    anger: i16,
-    fear: i16,
-    joy: i16,
-}
-
-fn emotion_components(
-    context: &SimulationContext,
-    sim_id: SimId,
-    tick: replatform_simulation::Tick,
-) -> EmotionComponents {
-    let mut components = EmotionComponents::default();
-    for emotion in context.emotions.get(&sim_id).into_iter().flatten() {
-        if emotion.expires_at.is_some_and(|expires| expires <= tick) {
-            continue;
-        }
-        match emotion.kind {
-            EmotionKind::Anger => components.anger = components.anger.max(emotion.intensity.max(0)),
-            EmotionKind::Fear => components.fear = components.fear.max(emotion.intensity.max(0)),
-            EmotionKind::Joy => components.joy = components.joy.max(emotion.intensity.max(0)),
-            EmotionKind::Sadness | EmotionKind::Embarrassment => {}
-        }
-    }
-    components
-}
-
-/// Net pressure: capped Anger+Fear maxima offset by the Joy maximum. This is
-/// both the hunger-threshold input and the reported diagnostic value.
-fn emotion_pressure(components: EmotionComponents) -> i16 {
-    components
-        .anger
-        .saturating_add(components.fear)
-        .min(100)
-        .saturating_sub(components.joy)
-        .clamp(-100, 100)
-}
-
-fn decision_thresholds(
-    context: &SimulationContext,
-    sim_id: SimId,
-    tick: replatform_simulation::Tick,
-) -> DecisionThresholds {
-    let traits = context.traits.get(&sim_id).copied().unwrap_or_default();
-    let sociability = f32::from(traits.sociability) / 100.0;
-    let temper = f32::from(traits.temper) / 100.0;
-    let components = emotion_components(context, sim_id, tick);
-    let pressure = emotion_pressure(components);
-    DecisionThresholds {
-        hunger_priority: (HUNGER_PLAN_THRESHOLD
-            + f32::from(pressure) / 1_000.0
-            + temper.max(0.0) * 0.05)
-            .clamp(HUNGER_PLAN_THRESHOLD, 0.55),
-        social_need: (SOCIAL_NEED_INTENT_THRESHOLD
-            + sociability * 0.1
-            + f32::from(components.joy) / 2_000.0)
-            .clamp(0.35, 0.75),
-    }
-}
-
-fn explained(
-    world: &WorldState,
-    context: &SimulationContext,
-    sim_id: SimId,
-    reason: DecisionReason,
-    decision: DailyDecision,
-) -> ExplainedDailyDecision {
-    let sim = world.sims.iter().find(|sim| sim.id == sim_id);
-    let to_milli = |value: f32| (value.clamp(0.0, 1.0) * 1_000.0).round() as u16;
-    let traits = context.traits.get(&sim_id).copied().unwrap_or_default();
-    let diagnostic_pressure =
-        emotion_pressure(emotion_components(context, sim_id, world.time.tick));
-    ExplainedDailyDecision {
-        decision,
-        diagnostic: DailyDecisionDiagnostic {
-            sim_id,
-            tick: world.time.tick,
-            reason,
-            hunger_milli: sim.map_or(0, |sim| {
-                to_milli(sim.needs.value(NeedKind::Hunger, world.time))
-            }),
-            social_need_milli: sim.map_or(0, |sim| {
-                to_milli(sim.needs.value(NeedKind::Social, world.time))
-            }),
-            sociability: traits.sociability,
-            emotion_pressure: diagnostic_pressure,
-        },
-    }
-}
-
 impl Planner {
     pub fn choose_daily_decision(
         &self,
@@ -266,7 +206,7 @@ impl Planner {
         sim_id: SimId,
         context: &SimulationContext,
     ) -> Option<DailyDecision> {
-        self.choose_daily_decision_internal(world, sim_id, context, false)
+        self.choose_daily_decision_with_diagnostic(world, sim_id, context)
             .map(|result| result.decision)
     }
 
@@ -276,151 +216,35 @@ impl Planner {
         sim_id: SimId,
         context: &SimulationContext,
     ) -> Option<ExplainedDailyDecision> {
-        self.choose_daily_decision_internal(world, sim_id, context, true)
+        decide(world, sim_id, context, &AutonomyManifest::default(), None)
     }
 
-    fn choose_daily_decision_internal(
+    /// Plan-only entrypoint over the same utility arbitration.
+    pub fn choose_plan(
         &self,
         world: &WorldState,
         sim_id: SimId,
         context: &SimulationContext,
-        use_trait_emotion_priority: bool,
-    ) -> Option<ExplainedDailyDecision> {
+    ) -> Option<ActionPlan> {
         let sim = world.sims.iter().find(|sim| sim.id == sim_id)?;
-        let phase = DailyPhase::at(world.time);
-        // Recovery and the queue bound are unconditional guards (I-18): the
-        // trait/emotion flag only selects thresholds below, never these.
-        if sim
-            .actions
-            .front()
-            .is_some_and(|action| action.status == ActionStatus::Interrupted)
-        {
-            return Some(explained(
-                world,
-                context,
-                sim_id,
-                DecisionReason::RecoverInterruptedAction,
-                DailyDecision::RecoverInterrupted { phase },
-            ));
-        }
-        let current_action = sim.actions.front().is_some_and(|action| {
-            matches!(action.status, ActionStatus::Queued | ActionStatus::Running)
-        });
-        if current_action || world.movements.contains_key(&sim_id) {
-            let reason = if current_action {
-                DecisionReason::ContinueAction
-            } else {
-                DecisionReason::ContinueMovement
-            };
-            return Some(explained(
-                world,
-                context,
-                sim_id,
-                reason,
-                DailyDecision::ContinueCurrent { phase },
-            ));
-        }
-        if let (Some(home_lot), Some(current_lot)) = (
-            context.household_homes.get(&sim.household).copied(),
-            context.sim_lots.get(&sim_id).copied(),
-        ) {
-            if home_lot != current_lot {
-                return Some(explained(
-                    world,
-                    context,
-                    sim_id,
-                    DecisionReason::ReturnHome,
-                    DailyDecision::ReturnHome {
-                        phase,
-                        household: sim.household,
-                        from: current_lot,
-                        target: home_lot,
-                    },
-                ));
-            }
-        }
-        let thresholds = if use_trait_emotion_priority {
-            decision_thresholds(context, sim_id, world.time.tick)
-        } else {
-            DecisionThresholds {
-                hunger_priority: HUNGER_PLAN_THRESHOLD,
-                social_need: SOCIAL_NEED_INTENT_THRESHOLD,
-            }
-        };
-        if sim
-            .needs
-            .meets_threshold(NeedKind::Hunger, world.time, thresholds.hunger_priority)
-        {
-            if let Some(intent) = self.choose_social_intent_at_threshold(
-                world,
-                context,
-                sim_id,
-                thresholds.social_need,
-            ) {
-                return Some(explained(
-                    world,
-                    context,
-                    sim_id,
-                    DecisionReason::SocialNeed,
-                    DailyDecision::Social { phase, intent },
-                ));
-            }
-        }
-        if sim.actions.len() >= MAX_ACTION_QUEUE_LENGTH {
-            return Some(explained(
-                world,
-                context,
-                sim_id,
-                DecisionReason::ActionQueueFull,
-                DailyDecision::Idle { phase },
-            ));
-        }
-        if let Some(plan) =
-            self.choose_plan_with_priority(world, sim_id, context, use_trait_emotion_priority)
-        {
-            if sim.actions.len().saturating_add(plan.actions.len()) > MAX_ACTION_QUEUE_LENGTH {
-                return Some(explained(
-                    world,
-                    context,
-                    sim_id,
-                    DecisionReason::ActionQueueFull,
-                    DailyDecision::Idle { phase },
-                ));
-            }
-            let reason = match plan.explanation.selected_goal {
-                Some(Goal::SatisfyHunger) => DecisionReason::HungerNeed,
-                Some(Goal::Rest) => DecisionReason::RestNeed,
-                Some(Goal::SatisfyNeed(_)) => DecisionReason::NeedAffordance,
-                None if plan
-                    .explanation
-                    .typed_rejection_reasons
-                    .contains(&CandidateRejectionReason::NoFoodObject) =>
-                {
-                    DecisionReason::NoFoodObject
-                }
-                None => DecisionReason::NoEligibleAction,
-            };
-            return Some(explained(
-                world,
-                context,
-                sim_id,
-                reason,
-                DailyDecision::Action { phase, plan },
-            ));
-        }
-        let decision = self
-            .choose_social_intent_at_threshold(world, context, sim_id, thresholds.social_need)
-            .map(|intent| {
-                (
-                    DecisionReason::SocialNeed,
-                    DailyDecision::Social { phase, intent },
-                )
-            })
-            .unwrap_or((
-                DecisionReason::NoEligibleAction,
-                DailyDecision::Idle { phase },
-            ));
-        Some(explained(world, context, sim_id, decision.0, decision.1))
+        let selection = arbitrate_needs(world, sim, context, &AutonomyManifest::default());
+        planning::plan_for_selection(&selection).or_else(|| planning::no_food_fallback(&selection))
+    }
+
+    /// Runtime entry: applies the manifest and bounded cross-tick memory.
+    ///
+    /// The memory is observed and updated in place; the app owns its storage.
+    /// The caller owns manifest validation (`DailyRuntime::new` validates in
+    /// the app loop); this seam only reads it.
+    pub fn choose_daily_decision_with_runtime(
+        &self,
+        world: &WorldState,
+        sim_id: SimId,
+        context: &SimulationContext,
+        manifest: &AutonomyManifest,
+        memory: &mut ActionMemory,
+    ) -> Option<ExplainedDailyDecision> {
+        decide(world, sim_id, context, manifest, Some(memory))
     }
 
     pub fn choose_daily_plan(
@@ -431,11 +255,7 @@ impl Planner {
     ) -> Option<(DailyPhase, ActionPlan)> {
         match self.choose_daily_decision(world, sim_id, context)? {
             DailyDecision::Action { phase, plan } => Some((phase, plan)),
-            DailyDecision::ContinueCurrent { .. }
-            | DailyDecision::RecoverInterrupted { .. }
-            | DailyDecision::ReturnHome { .. }
-            | DailyDecision::Social { .. }
-            | DailyDecision::Idle { .. } => None,
+            _ => None,
         }
     }
 
@@ -445,152 +265,12 @@ impl Planner {
         context: &SimulationContext,
         actor_id: SimId,
     ) -> Option<SocialInteractionIntent> {
-        self.choose_social_intent_at_threshold(
-            world,
-            context,
-            actor_id,
-            SOCIAL_NEED_INTENT_THRESHOLD,
-        )
-    }
-
-    fn choose_social_intent_at_threshold(
-        &self,
-        world: &WorldState,
-        context: &SimulationContext,
-        actor_id: SimId,
-        social_need_threshold: f32,
-    ) -> Option<SocialInteractionIntent> {
-        let actor = world.sims.iter().find(|sim| sim.id == actor_id)?;
-        if actor
-            .needs
-            .meets_threshold(NeedKind::Social, world.time, social_need_threshold)
-            || !is_socially_active(context, actor_id)
-        {
-            return None;
-        }
-        let actor_lot = context.sim_lots.get(&actor_id)?;
-        world
-            .sims
-            .iter()
-            .filter(|candidate| candidate.id != actor_id)
-            .filter(|candidate| is_socially_active(context, candidate.id))
-            .filter(|candidate| context.sim_lots.get(&candidate.id) == Some(actor_lot))
-            .filter(|candidate| world.sim_positions.contains_key(&candidate.id))
-            .filter(|candidate| !world.movements.contains_key(&candidate.id))
-            .filter(|candidate| {
-                !candidate.actions.front().is_some_and(|action| {
-                    matches!(
-                        action.status,
-                        replatform_simulation::ActionStatus::Queued
-                            | replatform_simulation::ActionStatus::Running
-                    )
-                })
-            })
-            .min_by_key(|candidate| candidate.id)
-            .map(|candidate| SocialInteractionIntent {
-                actor: actor_id,
-                target: candidate.id,
-                kind: SocialInteractionKind::Greet,
-            })
-    }
-
-    pub fn choose_plan(
-        &self,
-        world: &WorldState,
-        sim_id: SimId,
-        context: &SimulationContext,
-    ) -> Option<ActionPlan> {
-        self.choose_plan_with_priority(world, sim_id, context, false)
-    }
-
-    fn choose_plan_with_priority(
-        &self,
-        world: &WorldState,
-        sim_id: SimId,
-        context: &SimulationContext,
-        use_trait_emotion_priority: bool,
-    ) -> Option<ActionPlan> {
-        let sim = world.sims.iter().find(|sim| sim.id == sim_id)?;
-
-        let hunger = sim.needs.value(NeedKind::Hunger, world.time);
-        let hunger_threshold = if use_trait_emotion_priority {
-            decision_thresholds(context, sim_id, world.time.tick).hunger_priority
-        } else {
-            HUNGER_PLAN_THRESHOLD
-        };
-        // Any object with a Hunger affordance can back the legacy food plan;
-        // the Fridge remains the canonical one.
-        let has_food_object = world.objects.iter().any(|object| {
-            object.kind == WorldObjectKind::Fridge
-                || affordances_for_object(object.kind)
-                    .any(|definition| definition.serves(NeedKind::Hunger))
-        });
-        let mut explanation = DecisionExplanation {
-            candidates: vec![ScoreFactor {
-                name: "hunger_deficit",
-                value: 1.0 - hunger,
-            }],
-            selected_goal: None,
-            rejection_reasons: Vec::new(),
-            typed_rejection_reasons: Vec::new(),
-        };
-
-        if !sim
-            .needs
-            .meets_threshold(NeedKind::Hunger, world.time, hunger_threshold)
-        {
-            if !has_food_object {
-                explanation.rejection_reasons.push("no_food_object");
-                explanation
-                    .typed_rejection_reasons
-                    .push(CandidateRejectionReason::NoFoodObject);
-                return Some(ActionPlan {
-                    actions: Vec::new(),
-                    explanation,
-                });
-            }
-            explanation.selected_goal = Some(Goal::SatisfyHunger);
-            return Some(ActionPlan {
-                actions: search_plan(&[SELECT_FOOD, PREPARE_EAT, EAT]),
-                explanation,
-            });
-        }
-
-        // Content-backed affordances: the most urgent need wins, with a
-        // deterministic tie-break by need order and the lowest free object id.
-        // Legacy hunger GOAP above stays intact until TASK-124 arbitrates it.
-        let slots = ObjectSlotTable::from_world(world);
-        let mut urgent = NeedKind::ALL
-            .into_iter()
-            .filter(|kind| sim.needs.is_urgent(*kind, world.time))
-            .collect::<Vec<_>>();
-        urgent.sort_by(|left, right| {
-            sim.needs
-                .value(*left, world.time)
-                .total_cmp(&sim.needs.value(*right, world.time))
-                .then_with(|| left.index().cmp(&right.index()))
-        });
-        for need in urgent {
-            let Some((definition, object_id)) = available_affordance(world, &slots, need) else {
-                continue;
-            };
-            explanation.selected_goal = Some(if need == NeedKind::Energy {
-                Goal::Rest
-            } else {
-                Goal::SatisfyNeed(need)
-            });
-            return Some(ActionPlan {
-                actions: vec![Action::new_targeted(
-                    ActionId(0),
-                    ActionKind::Interact(definition.id),
-                    object_id,
-                    definition.duration_ticks,
-                )],
-                explanation,
-            });
-        }
-
-        None
+        let target = social_intent_target(world, context, actor_id, SOCIAL_NEED_INTENT_THRESHOLD)?;
+        Some(SocialInteractionIntent {
+            actor: actor_id,
+            target,
+            kind: SocialInteractionKind::Greet,
+        })
     }
 }
 
@@ -650,102 +330,19 @@ pub fn revalidate_action_plan(
     Ok(())
 }
 
-fn is_socially_active(context: &SimulationContext, sim_id: SimId) -> bool {
-    !matches!(
-        context.activities.get(&sim_id).map(|state| state.level),
-        Some(ActivityLevel::Background | ActivityLevel::Historical)
-    )
-}
-
-fn search_plan(definitions: &[ActionDefinition]) -> Vec<Action> {
-    let mut best: Option<(u32, Vec<&ActionDefinition>)> = None;
-    search_plan_candidates(definitions, &[], &[], 0, &mut best);
-    best.map(|(_, definitions)| {
-        definitions
-            .into_iter()
-            .map(|definition| {
-                Action::new(
-                    replatform_simulation::ActionId(0),
-                    definition.kind,
-                    definition.duration_ticks,
-                )
-            })
-            .collect()
-    })
-    .unwrap_or_default()
-}
-
-fn search_plan_candidates<'a>(
-    definitions: &'a [ActionDefinition],
-    facts: &[Fact],
-    selected: &[&'a ActionDefinition],
-    cost: u32,
-    best: &mut Option<(u32, Vec<&'a ActionDefinition>)>,
-) {
-    if selected.len() >= MAX_PLAN_LENGTH {
-        return;
-    }
-    for definition in definitions {
-        if !definition
-            .preconditions
-            .iter()
-            .all(|fact| facts.contains(fact))
-        {
-            continue;
-        }
-        let mut next_facts = facts.to_vec();
-        next_facts.extend(definition.effects.iter().copied());
-        let mut next_selected = selected.to_vec();
-        next_selected.push(definition);
-        let next_cost = cost + definition.cost;
-        let goal_reached = definition.kind == ActionKind::Eat;
-        if goal_reached
-            && best
-                .as_ref()
-                .is_none_or(|(best_cost, _)| next_cost < *best_cost)
-        {
-            *best = Some((next_cost, next_selected.clone()));
-        }
-        if !goal_reached {
-            search_plan_candidates(definitions, &next_facts, &next_selected, next_cost, best);
-        }
-    }
-}
-
-/// First catalog affordance serving `need` whose object kind exists and has
-/// a free static slot. Catalog order and `ObjectId` order are deterministic.
-fn available_affordance(
-    world: &WorldState,
-    slots: &ObjectSlotTable,
-    need: NeedKind,
-) -> Option<(&'static AffordanceDefinition, ObjectId)> {
-    for definition in affordances_for_need(need) {
-        let object = world
-            .objects
-            .iter()
-            .filter(|object| object.kind == definition.object_kind)
-            .filter(|object| slots.is_free(object))
-            .min_by_key(|object| object.id);
-        if let Some(object) = object {
-            return Some((definition, object.id));
-        }
-    }
-    None
-}
-
 pub fn trace_decision(
     trace: &mut SimulationTrace,
-    tick: replatform_simulation::Tick,
+    tick: Tick,
     sim_id: SimId,
     explanation: &DecisionExplanation,
 ) {
-    trace.push(TraceEvent {
+    trace.push(replatform_simulation::TraceEvent {
         tick,
         name: "decision_selected",
         value: sim_id.0,
     });
     if let Some(goal) = explanation.selected_goal {
-        trace.push(TraceEvent {
+        trace.push(replatform_simulation::TraceEvent {
             tick,
             name: "decision_goal",
             value: match goal {
@@ -756,7 +353,7 @@ pub fn trace_decision(
         });
     }
     for reason in &explanation.rejection_reasons {
-        trace.push(TraceEvent {
+        trace.push(replatform_simulation::TraceEvent {
             tick,
             name: match *reason {
                 "no_food_object" => "decision_rejected_no_food",
@@ -766,7 +363,7 @@ pub fn trace_decision(
         });
     }
     for factor in &explanation.candidates {
-        trace.push(TraceEvent {
+        trace.push(replatform_simulation::TraceEvent {
             tick,
             name: factor.name,
             value: (factor.value.clamp(0.0, 1.0) * 1_000.0) as u64,
@@ -778,18 +375,18 @@ pub fn trace_decision(
 mod tests {
     use super::*;
     use replatform_simulation::{
-        ActionQueue, GameTime, Household, HouseholdId, Motive, ObjectId, Sim, SimulationTrace,
-        Tick, WorldObject, WorldState,
+        ActionQueue, ActionStatus, GameTime, Household, HouseholdId, Motive, ObjectId, Sim, Tick,
+        WorldObject, WorldState,
     };
 
     fn world_with_hunger(value: f32, has_fridge: bool) -> WorldState {
         WorldState {
-            time: GameTime::new(replatform_simulation::Tick(0)),
+            time: GameTime::new(Tick(0)),
             sims: vec![Sim {
                 id: SimId(1),
                 household: HouseholdId(1),
                 needs: replatform_simulation::Needs {
-                    hunger: Motive::new(value, 0.0, GameTime::new(replatform_simulation::Tick(0))),
+                    hunger: Motive::new(value, 0.0, GameTime::new(Tick(0))),
                     ..replatform_simulation::Needs::default()
                 },
                 actions: ActionQueue::new(),
@@ -1021,6 +618,9 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+#[path = "test_modules/arbitration.rs"]
+mod arbitration_tests;
 #[cfg(test)]
 #[path = "test_modules/daily_life.rs"]
 mod daily_life_tests;

@@ -344,3 +344,77 @@ fn try_enqueue_actions_reports_truncation_without_consuming_ids() {
         }
     );
 }
+
+#[test]
+fn action_serves_need_maps_legacy_interact_and_object_kinds() {
+    let objects = [
+        WorldObject {
+            id: ObjectId(1),
+            kind: WorldObjectKind::Bed,
+        },
+        WorldObject {
+            id: ObjectId(2),
+            kind: WorldObjectKind::Fridge,
+        },
+    ];
+
+    assert!(Action::new(ActionId(1), ActionKind::Eat, 1).serves_need(NeedKind::Hunger, &objects));
+    assert!(!Action::new(ActionId(1), ActionKind::Eat, 1).serves_need(NeedKind::Energy, &objects));
+    assert!(Action::new(ActionId(1), ActionKind::Sleep, 1).serves_need(NeedKind::Energy, &objects));
+    assert!(Action::new_targeted(
+        ActionId(1),
+        ActionKind::Interact(AFFORDANCE_TOILET_USE),
+        ObjectId(1),
+        1
+    )
+    .serves_need(NeedKind::Bladder, &objects));
+    assert!(
+        Action::new_targeted(ActionId(1), ActionKind::UseObject, ObjectId(1), 1)
+            .serves_need(NeedKind::Energy, &objects)
+    );
+    assert!(
+        Action::new_targeted(ActionId(1), ActionKind::UseObject, ObjectId(2), 1)
+            .serves_need(NeedKind::Hunger, &objects)
+    );
+    assert!(
+        !Action::new_targeted(ActionId(1), ActionKind::UseObject, ObjectId(2), 1)
+            .serves_need(NeedKind::Energy, &objects)
+    );
+}
+
+#[test]
+fn cancel_front_action_terminalizes_any_non_terminal_front_once() {
+    let mut world = WorldState {
+        sims: vec![Sim {
+            id: SimId(1),
+            household: HouseholdId(1),
+            needs: Needs::default(),
+            actions: VecDeque::from([
+                Action::new(ActionId(4), ActionKind::Sleep, 3),
+                Action::new(ActionId(5), ActionKind::Eat, 1),
+            ]),
+            next_action_id: 6,
+        }],
+        ..WorldState::default()
+    };
+    let mut trace = SimulationTrace::default();
+
+    assert_eq!(
+        cancel_front_action(&mut world, SimId(1), &mut trace),
+        Some(ActionId(4))
+    );
+    assert_eq!(
+        world.sims[0].actions.front().map(|action| action.status),
+        Some(ActionStatus::Failed)
+    );
+    assert_eq!(world.sims[0].actions.len(), 2);
+    assert_eq!(cancel_front_action(&mut world, SimId(1), &mut trace), None);
+    assert_eq!(cancel_front_action(&mut world, SimId(99), &mut trace), None);
+    assert_eq!(
+        trace
+            .events()
+            .filter(|event| event.name == "action_failed")
+            .count(),
+        1
+    );
+}

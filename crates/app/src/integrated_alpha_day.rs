@@ -1,6 +1,6 @@
 //! Shared-state, deterministic one-day alpha scenario.
 
-use crate::{build_alpha_neighborhood, AlphaNeighborhoodManifest};
+use crate::{build_alpha_neighborhood, AlphaNeighborhoodManifest, DailyRuntime};
 use replatform_navigation::{
     advance_macro_route_progress, find_macro_route, start_macro_route_progress,
     MacroLinkReservations, MacroRouteProgress, MacroRouteRequest, ReservationTable,
@@ -198,6 +198,7 @@ pub fn run_integrated_alpha_day(
         .copied()
         .unwrap_or_default()
         > 0;
+    let checkpoint_daily_runtime = restored.daily_runtime.clone();
     let checkpoint_bytes = encode(snapshot(
         &restored.world,
         &restored.context,
@@ -250,6 +251,7 @@ pub fn run_integrated_alpha_day(
         action_progress: std::collections::BTreeMap::new(),
         stalled_actions: std::collections::BTreeSet::new(),
         action_effects_by_sim: std::collections::BTreeMap::new(),
+        daily_runtime: checkpoint_daily_runtime,
     };
     let resumed_counts = run_to(&mut restored, target_ticks)?;
     let continuous_checkpoint_run = run_to(&mut continuous, checkpoint_tick_value)?;
@@ -487,6 +489,10 @@ struct DayState {
     action_progress: std::collections::BTreeMap<SimId, ActionProgress>,
     stalled_actions: std::collections::BTreeSet<SimId>,
     action_effects_by_sim: std::collections::BTreeMap<SimId, u64>,
+    /// Transient autonomy memory. It is not part of the save payload; the
+    /// checkpoint harness carries it in memory so branch continuation keeps
+    /// the same decisions (durable persistence is TASK-143).
+    daily_runtime: DailyRuntime,
 }
 
 struct RunCounts {
@@ -558,6 +564,7 @@ fn clone_fixture(source: &DayState) -> Result<DayState, IntegratedAlphaDayError>
         action_progress: source.action_progress.clone(),
         stalled_actions: source.stalled_actions.clone(),
         action_effects_by_sim: source.action_effects_by_sim.clone(),
+        daily_runtime: source.daily_runtime.clone(),
     })
 }
 
@@ -616,6 +623,7 @@ fn into_day_state(
         action_progress: std::collections::BTreeMap::new(),
         stalled_actions: std::collections::BTreeSet::new(),
         action_effects_by_sim: std::collections::BTreeMap::new(),
+        daily_runtime: DailyRuntime::default(),
     })
 }
 
@@ -907,7 +915,7 @@ fn run_to(state: &mut DayState, target_tick: u64) -> Result<RunCounts, Integrate
         }
         advance_trip_route(state, tick)?;
         let lots_before_daily_step = state.context.sim_lots.clone();
-        let report = crate::advance_daily_step_with_scheduler(
+        let report = crate::advance_daily_step_with_scheduler_and_runtime(
             &scheduler,
             &mut state.world,
             &mut state.context,
@@ -916,6 +924,7 @@ fn run_to(state: &mut DayState, target_tick: u64) -> Result<RunCounts, Integrate
             &mut state.reservations,
             &mut state.interactions,
             &mut state.trace,
+            &mut state.daily_runtime,
         );
         for (&sim_id, &lot_id) in &state.context.sim_lots {
             if lots_before_daily_step.get(&sim_id) == Some(&lot_id) {

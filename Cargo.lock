@@ -3093,6 +3093,8 @@ name = "replatform-autonomy"
 version = "0.1.0"
 dependencies = [
  "replatform-simulation",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

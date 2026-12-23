@@ -61,6 +61,69 @@ pub fn enqueue_actions(sim: &mut Sim, actions: impl IntoIterator<Item = Action>)
     let _ = try_enqueue_actions(sim, actions);
 }
 
+impl Action {
+    /// Whether completing this action restores `need`.
+    ///
+    /// Legacy kinds map to their historical need, content-backed
+    /// interactions resolve through the affordance catalog, and `UseObject`
+    /// resolves from the targeted object kind. The answer is read-only and
+    /// is used by autonomy interruption policy to avoid preempting the very
+    /// action that serves a critical need.
+    pub fn serves_need(&self, need: NeedKind, objects: &[WorldObject]) -> bool {
+        match self.kind {
+            ActionKind::SelectFood | ActionKind::PrepareEat | ActionKind::Eat => {
+                need == NeedKind::Hunger
+            }
+            ActionKind::Sleep => need == NeedKind::Energy,
+            ActionKind::Interact(affordance) => {
+                affordance_definition(affordance).is_some_and(|definition| definition.serves(need))
+            }
+            ActionKind::UseObject => self.target.is_some_and(|target| {
+                objects.iter().any(|object| {
+                    object.id == target
+                        && match object.kind {
+                            WorldObjectKind::Bed => need == NeedKind::Energy,
+                            WorldObjectKind::Fridge => need == NeedKind::Hunger,
+                            _ => false,
+                        }
+                })
+            }),
+        }
+    }
+}
+
+/// Terminalizes the front action as `Failed` for a bounded policy cancel.
+///
+/// Accepts `Queued`, `Running` and `Interrupted` fronts so one owner handles
+/// stuck and retry-exhausted cancellation. Derived resources (object slot,
+/// group membership) are released by their own owners: the Actions phase
+/// releases slots for terminal actions, and the decision boundary removes
+/// group membership. Returns the cancelled id, or `None` when there is no
+/// front action or it is already terminal.
+pub fn cancel_front_action(
+    world: &mut WorldState,
+    sim_id: SimId,
+    trace: &mut SimulationTrace,
+) -> Option<ActionId> {
+    let tick = world.time.tick;
+    let sim = world.sims.iter_mut().find(|sim| sim.id == sim_id)?;
+    let action = sim.actions.front_mut()?;
+    if matches!(
+        action.status,
+        ActionStatus::Completed | ActionStatus::Failed
+    ) {
+        return None;
+    }
+    let id = action.id;
+    action.status = ActionStatus::Failed;
+    trace.push(TraceEvent {
+        tick,
+        name: "action_failed",
+        value: id.0,
+    });
+    Some(id)
+}
+
 pub fn interrupt_current_action(
     world: &mut WorldState,
     sim_id: SimId,

@@ -202,6 +202,7 @@ fn multi_link_day_state() -> DayState {
         action_progress: BTreeMap::new(),
         stalled_actions: BTreeSet::new(),
         action_effects_by_sim: BTreeMap::new(),
+        daily_runtime: crate::DailyRuntime::default(),
     }
 }
 

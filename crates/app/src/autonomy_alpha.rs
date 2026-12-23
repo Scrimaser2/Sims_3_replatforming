@@ -192,6 +192,10 @@ fn digest_decision(digest: u64, diagnostic: &replatform_autonomy::DailyDecisionD
         DecisionReason::NoFoodObject => 9,
         DecisionReason::ActionQueueFull => 10,
         DecisionReason::NeedAffordance => 11,
+        DecisionReason::InterruptStuckAction => 12,
+        DecisionReason::AbandonStuckAction => 13,
+        DecisionReason::AbandonInterruptedAction => 14,
+        DecisionReason::PreemptCriticalNeed => 15,
     };
     digest
         .wrapping_mul(1_099_511_628_211)

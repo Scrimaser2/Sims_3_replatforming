@@ -1,14 +1,15 @@
 use crate::{InteractionCoordinator, InteractionFailure};
 use replatform_autonomy::{
-    revalidate_action_plan, DailyDecision, PlanRevalidationFailure, Planner,
+    revalidate_action_plan, trace_decision_reason, ActionMemory, AutonomyManifest, DailyDecision,
+    DecisionReason, PlanRevalidationFailure, Planner,
 };
 use replatform_navigation::{
     find_macro_route, start_macro_movement, MacroRouteFailure, MacroRoutePlan, MacroRouteRequest,
     ReservationTable,
 };
 use replatform_simulation::{
-    recover_interrupted_action, try_enqueue_actions, Scheduler, SimId, SimulationContext,
-    SimulationPhase, SimulationTrace, WorldState,
+    cancel_front_action, interrupt_current_action, recover_interrupted_action, try_enqueue_actions,
+    Scheduler, SimId, SimulationContext, SimulationPhase, SimulationTrace, WorldState,
 };
 use replatform_world::{DistrictLayout, StreamingState};
 use std::collections::BTreeMap;
@@ -32,6 +33,11 @@ pub enum DailyFailureKind {
     ActionQueueTruncated,
     StalePlan(PlanRevalidationFailure),
     InterruptedRecovery,
+    InterruptRejected,
+    PreemptionRejected,
+    AbandonRejected,
+    StuckAbandoned,
+    InterruptedAbandoned,
     ReturnHomeDistrictMissing,
     ReturnHomeStreamingMissing,
     ReturnHomeNoNavigation,
@@ -54,6 +60,10 @@ pub struct DailyStepReport {
     pub home_steps: u32,
     pub social_started: u32,
     pub failures: u32,
+    pub interrupts: u32,
+    pub preemptions: u32,
+    pub recoveries: u32,
+    pub abandoned: u32,
     pub failure_kinds: BTreeMap<DailyFailureKind, u32>,
 }
 
@@ -65,7 +75,112 @@ impl DailyStepReport {
     }
 }
 
+/// Bounded counters accumulated across daily runtime steps.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DailyRuntimeCounters {
+    pub interrupts: u32,
+    pub preemptions: u32,
+    pub recoveries: u32,
+    pub abandoned: u32,
+}
+
+/// Transient cross-tick autonomy memory for the daily loop.
+///
+/// Holds the serializable autonomy manifest and one bounded [`ActionMemory`]
+/// per Sim. It is runtime-only: durable session persistence belongs to
+/// TASK-143, and entries for Sims no longer in the world are pruned.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DailyRuntime {
+    manifest: AutonomyManifest,
+    memories: BTreeMap<SimId, ActionMemory>,
+    counters: DailyRuntimeCounters,
+}
+
+impl DailyRuntime {
+    /// Builds the runtime after validating the supplied manifest.
+    pub fn new(
+        manifest: AutonomyManifest,
+    ) -> Result<Self, replatform_autonomy::AutonomyManifestError> {
+        manifest.validate()?;
+        Ok(Self {
+            manifest,
+            ..Self::default()
+        })
+    }
+
+    pub fn manifest(&self) -> &AutonomyManifest {
+        &self.manifest
+    }
+
+    pub fn memory(&self, sim_id: SimId) -> Option<&ActionMemory> {
+        self.memories.get(&sim_id)
+    }
+
+    pub fn counters(&self) -> DailyRuntimeCounters {
+        self.counters
+    }
+
+    fn memory_mut(&mut self, sim_id: SimId) -> &mut ActionMemory {
+        self.memories.entry(sim_id).or_default()
+    }
+
+    fn prune(&mut self, world: &WorldState) {
+        self.memories
+            .retain(|sim_id, _| world.sims.iter().any(|sim| sim.id == *sim_id));
+    }
+}
+
 pub fn advance_daily_step(
+    world: &mut WorldState,
+    context: &mut SimulationContext,
+    district: Option<&DistrictLayout>,
+    streaming: Option<&mut StreamingState>,
+    reservations: &mut ReservationTable,
+    interactions: &mut InteractionCoordinator,
+    trace: &mut SimulationTrace,
+) -> DailyStepReport {
+    advance_daily_step_inner(
+        world,
+        context,
+        district,
+        streaming,
+        reservations,
+        interactions,
+        trace,
+        None,
+    )
+}
+
+/// Daily step with bounded interruption, stuck and preemption policy.
+// The seam keeps each mutable owner explicit instead of bundling unrelated
+// simulation/navigation/interaction/runtime references.
+#[allow(clippy::too_many_arguments)]
+pub fn advance_daily_step_with_runtime(
+    world: &mut WorldState,
+    context: &mut SimulationContext,
+    district: Option<&DistrictLayout>,
+    streaming: Option<&mut StreamingState>,
+    reservations: &mut ReservationTable,
+    interactions: &mut InteractionCoordinator,
+    trace: &mut SimulationTrace,
+    runtime: &mut DailyRuntime,
+) -> DailyStepReport {
+    advance_daily_step_inner(
+        world,
+        context,
+        district,
+        streaming,
+        reservations,
+        interactions,
+        trace,
+        Some(runtime),
+    )
+}
+
+// The scheduler seam keeps each mutable owner explicit; bundling these
+// references would obscure the simulation/navigation/interaction boundaries.
+#[allow(clippy::too_many_arguments)]
+fn advance_daily_step_inner(
     world: &mut WorldState,
     context: &mut SimulationContext,
     district: Option<&DistrictLayout>,
@@ -73,17 +188,34 @@ pub fn advance_daily_step(
     reservations: &mut ReservationTable,
     interactions: &mut InteractionCoordinator,
     trace: &mut SimulationTrace,
+    mut runtime: Option<&mut DailyRuntime>,
 ) -> DailyStepReport {
     let mut report = DailyStepReport::default();
     let mut sim_ids = world.sims.iter().map(|sim| sim.id).collect::<Vec<_>>();
     sim_ids.sort_unstable();
     let planner = Planner;
+    if let Some(runtime) = runtime.as_deref_mut() {
+        runtime.prune(world);
+    }
+    let manifest = runtime
+        .as_deref()
+        .map(|runtime| runtime.manifest.clone())
+        .unwrap_or_default();
     for sim_id in sim_ids {
-        let Some(decision) = planner.choose_daily_decision(world, sim_id, context) else {
+        let explained = match runtime.as_deref_mut() {
+            Some(runtime) => {
+                let memory = runtime.memory_mut(sim_id);
+                planner
+                    .choose_daily_decision_with_runtime(world, sim_id, context, &manifest, memory)
+            }
+            None => planner.choose_daily_decision_with_diagnostic(world, sim_id, context),
+        };
+        let Some(explained) = explained else {
             continue;
         };
         report.decisions = report.decisions.saturating_add(1);
-        match decision {
+        let tick = world.time.tick;
+        match explained.decision {
             DailyDecision::Action { plan, .. } => {
                 // Execution seam (M-A-01): never enqueue a plan whose Sim or
                 // required objects vanished after planning.
@@ -109,9 +241,120 @@ pub fn advance_daily_step(
                 }
             }
             DailyDecision::RecoverInterrupted { .. } => {
-                if !recover_interrupted_action(world, sim_id, trace) {
+                if recover_interrupted_action(world, sim_id, trace) {
+                    report.recoveries = report.recoveries.saturating_add(1);
+                    if let Some(runtime) = runtime.as_deref_mut() {
+                        runtime.counters.recoveries = runtime.counters.recoveries.saturating_add(1);
+                    }
+                } else {
                     report.record_failure(DailyFailureKind::InterruptedRecovery);
                 }
+                trace_decision_reason(
+                    trace,
+                    tick,
+                    sim_id,
+                    DecisionReason::RecoverInterruptedAction,
+                    None,
+                );
+            }
+            DailyDecision::InterruptStuck { .. } => {
+                if interrupt_current_action(world, sim_id, trace) {
+                    context.group_sessions.remove_sim(sim_id);
+                    report.interrupts = report.interrupts.saturating_add(1);
+                    if let Some(runtime) = runtime.as_deref_mut() {
+                        runtime.counters.interrupts = runtime.counters.interrupts.saturating_add(1);
+                    }
+                } else {
+                    report.record_failure(DailyFailureKind::InterruptRejected);
+                }
+                trace_decision_reason(
+                    trace,
+                    tick,
+                    sim_id,
+                    DecisionReason::InterruptStuckAction,
+                    None,
+                );
+            }
+            DailyDecision::AbandonStuck { .. } => {
+                if cancel_front_action(world, sim_id, trace).is_some() {
+                    context.group_sessions.remove_sim(sim_id);
+                    report.abandoned = report.abandoned.saturating_add(1);
+                    if let Some(runtime) = runtime.as_deref_mut() {
+                        runtime.counters.abandoned = runtime.counters.abandoned.saturating_add(1);
+                    }
+                    report.record_failure(DailyFailureKind::StuckAbandoned);
+                } else {
+                    report.record_failure(DailyFailureKind::AbandonRejected);
+                }
+                trace_decision_reason(
+                    trace,
+                    tick,
+                    sim_id,
+                    DecisionReason::AbandonStuckAction,
+                    None,
+                );
+            }
+            DailyDecision::AbandonInterrupted { .. } => {
+                let need = runtime
+                    .as_deref()
+                    .and_then(|runtime| runtime.memory(sim_id))
+                    .and_then(|memory| memory.last_interrupt_reason)
+                    .and_then(|reason| match reason {
+                        replatform_autonomy::InterruptReason::CriticalNeed(need) => Some(need),
+                        replatform_autonomy::InterruptReason::Stuck => None,
+                    });
+                if cancel_front_action(world, sim_id, trace).is_some() {
+                    context.group_sessions.remove_sim(sim_id);
+                    report.abandoned = report.abandoned.saturating_add(1);
+                    if let Some(runtime) = runtime.as_deref_mut() {
+                        runtime.counters.abandoned = runtime.counters.abandoned.saturating_add(1);
+                    }
+                    report.record_failure(DailyFailureKind::InterruptedAbandoned);
+                } else {
+                    report.record_failure(DailyFailureKind::AbandonRejected);
+                }
+                trace_decision_reason(
+                    trace,
+                    tick,
+                    sim_id,
+                    DecisionReason::AbandonInterruptedAction,
+                    need,
+                );
+            }
+            DailyDecision::Preempt { need, plan, .. } => {
+                match revalidate_action_plan(world, sim_id, &plan) {
+                    Ok(()) => {
+                        if cancel_front_action(world, sim_id, trace).is_some() {
+                            context.group_sessions.remove_sim(sim_id);
+                            if let Some(sim) = world.sims.iter_mut().find(|sim| sim.id == sim_id) {
+                                let outcome = try_enqueue_actions(sim, plan.actions);
+                                if outcome.truncated {
+                                    report.record_failure(DailyFailureKind::ActionQueueTruncated);
+                                }
+                                report.preemptions = report.preemptions.saturating_add(1);
+                                if let Some(runtime) = runtime.as_deref_mut() {
+                                    runtime.counters.preemptions =
+                                        runtime.counters.preemptions.saturating_add(1);
+                                }
+                            } else {
+                                report.record_failure(DailyFailureKind::ActionActorMissing);
+                            }
+                        } else {
+                            report.record_failure(DailyFailureKind::PreemptionRejected);
+                        }
+                    }
+                    Err(failure) => {
+                        tracing::debug!(sim_id = ?sim_id, ?failure, "daily preemption plan rejected");
+                        report.record_failure(DailyFailureKind::StalePlan(failure));
+                    }
+                }
+                trace_decision_reason(
+                    trace,
+                    tick,
+                    sim_id,
+                    DecisionReason::PreemptCriticalNeed,
+                    Some(need),
+                );
             }
             DailyDecision::ReturnHome { .. } => {
                 let Some(district) = district else {
@@ -130,7 +373,7 @@ pub fn advance_daily_step(
                     Some(district),
                     Some(streaming),
                     sim_id,
-                    &decision,
+                    &explained.decision,
                 );
                 let plan = match resolved {
                     Ok(DailyDecisionResolution::ReturnHomeReady { plan, .. }) => plan,
@@ -200,6 +443,57 @@ pub fn advance_daily_step_with_scheduler(
     interactions: &mut InteractionCoordinator,
     trace: &mut SimulationTrace,
 ) -> DailyStepReport {
+    advance_daily_step_with_scheduler_inner(
+        scheduler,
+        world,
+        context,
+        district,
+        streaming,
+        reservations,
+        interactions,
+        trace,
+        None,
+    )
+}
+
+/// Scheduler-bound daily step with bounded interruption policy.
+#[allow(clippy::too_many_arguments)]
+pub fn advance_daily_step_with_scheduler_and_runtime(
+    scheduler: &Scheduler,
+    world: &mut WorldState,
+    context: &mut SimulationContext,
+    district: Option<&DistrictLayout>,
+    streaming: Option<&mut StreamingState>,
+    reservations: &mut ReservationTable,
+    interactions: &mut InteractionCoordinator,
+    trace: &mut SimulationTrace,
+    runtime: &mut DailyRuntime,
+) -> DailyStepReport {
+    advance_daily_step_with_scheduler_inner(
+        scheduler,
+        world,
+        context,
+        district,
+        streaming,
+        reservations,
+        interactions,
+        trace,
+        Some(runtime),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn advance_daily_step_with_scheduler_inner(
+    scheduler: &Scheduler,
+    world: &mut WorldState,
+    context: &mut SimulationContext,
+    district: Option<&DistrictLayout>,
+    streaming: Option<&mut StreamingState>,
+    reservations: &mut ReservationTable,
+    interactions: &mut InteractionCoordinator,
+    trace: &mut SimulationTrace,
+    mut runtime: Option<&mut DailyRuntime>,
+) -> DailyStepReport {
     let mut report = DailyStepReport::default();
     let mut streaming = streaming;
     scheduler.step_with_external(
@@ -208,7 +502,7 @@ pub fn advance_daily_step_with_scheduler(
         trace,
         &mut |phase, world, context, trace| {
             if phase == SimulationPhase::Autonomy {
-                report = advance_daily_step(
+                report = advance_daily_step_inner(
                     world,
                     context,
                     district,
@@ -216,6 +510,7 @@ pub fn advance_daily_step_with_scheduler(
                     reservations,
                     interactions,
                     trace,
+                    runtime.as_deref_mut(),
                 );
             } else if phase == SimulationPhase::Movement && interactions.is_active() {
                 if let Err(failure) = interactions.advance(world, context, reservations, trace) {

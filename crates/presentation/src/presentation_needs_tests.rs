@@ -117,3 +117,32 @@ fn need_reason_labels_map_known_events_and_fall_back_to_decay() {
     );
     assert_eq!(crate::hud::need_reason_label(None), "decay");
 }
+
+#[test]
+fn decision_need_trace_events_are_attributed_and_labelled() {
+    let world = single_sim_world();
+    let context = SimulationContext::new(SimulationSeed(1));
+    let mut trace = SimulationTrace::new(8);
+    trace.push(TraceEvent {
+        tick: Tick(3),
+        name: "decision_need_bladder",
+        value: 1,
+    });
+
+    let sims = project_sim_inspection(
+        &world,
+        &context,
+        &DistrictLayout::default(),
+        &StreamingState::default(),
+        &trace,
+    );
+
+    assert_eq!(
+        sims[0].need_reasons.get(&NeedKind::Bladder),
+        Some(&"decision_need_bladder")
+    );
+    assert_eq!(
+        crate::hud::need_reason_label(Some("decision_need_bladder")),
+        "autonomy"
+    );
+}

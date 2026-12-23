@@ -64,10 +64,18 @@ fn need_values(needs: &Needs, time: GameTime) -> NeedValues {
 fn need_reasons(trace: &SimulationTrace) -> BTreeMap<SimId, BTreeMap<NeedKind, &'static str>> {
     let mut reasons: BTreeMap<SimId, BTreeMap<NeedKind, &'static str>> = BTreeMap::new();
     for event in trace.events() {
+        // `decision_need_*` names are the stable trace contract emitted by
+        // the autonomy reason tracing; presentation only labels them.
         let kind = match event.name {
             "hunger_restored" => NeedKind::Hunger,
             "relationship_changed" => NeedKind::Social,
             "sleep_completed" => NeedKind::Energy,
+            "decision_need_hunger" => NeedKind::Hunger,
+            "decision_need_social" => NeedKind::Social,
+            "decision_need_energy" => NeedKind::Energy,
+            "decision_need_hygiene" => NeedKind::Hygiene,
+            "decision_need_bladder" => NeedKind::Bladder,
+            "decision_need_fun" => NeedKind::Fun,
             _ => continue,
         };
         reasons
