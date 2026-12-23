@@ -14,9 +14,9 @@ pub use request::{
     STARTER_HOUSEHOLD_FUNDS,
 };
 pub use starter::{
-    build_starter_world, StarterNeighborhoodManifest, StarterWorld, StarterWorldError,
-    DEFAULT_STARTER_RESIDENTIAL_LOTS, MAX_STARTER_RESIDENTIAL_LOTS, MIN_STARTER_RESIDENTIAL_LOTS,
-    STARTER_NEIGHBORHOOD_SCHEMA_VERSION,
+    build_starter_world, install_starter_home_objects, StarterNeighborhoodManifest, StarterWorld,
+    StarterWorldError, DEFAULT_STARTER_RESIDENTIAL_LOTS, MAX_STARTER_RESIDENTIAL_LOTS,
+    MIN_STARTER_RESIDENTIAL_LOTS, STARTER_HOME_OBJECT_BASE_ID, STARTER_NEIGHBORHOOD_SCHEMA_VERSION,
 };
 
 #[cfg(test)]

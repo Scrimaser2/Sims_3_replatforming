@@ -231,11 +231,18 @@ pub fn advance_action_queues(
     trace: &mut SimulationTrace,
 ) {
     let time = world.time;
-    let object_ids = world
+    let object_kinds = world
         .objects
         .iter()
-        .map(|object| object.id)
-        .collect::<Vec<_>>();
+        .map(|object| (object.id, object.kind))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    // Group owners advance before Sim queues: a completed session applies its
+    // effects once and marks participant actions Completed.
+    context.group_sessions.reconcile(world);
+    context.group_sessions.tick(world, time);
+    // Occupancy is derived from front running actions; no separate owner.
+    let mut slots = ObjectSlotTable::from_world(world);
+
     for sim in &mut world.sims {
         trace.record_action_entity_visit(
             context
@@ -250,6 +257,94 @@ pub fn advance_action_queues(
 
         match action.status {
             ActionStatus::Queued => {
+                // Object-backed actions acquire a static slot before they run.
+                let object_backed = action.target.is_some()
+                    && matches!(action.kind, ActionKind::UseObject | ActionKind::Interact(_));
+                if object_backed {
+                    let target = action.target.expect("object-backed action has a target");
+                    let Some(kind) = object_kinds.get(&target).copied() else {
+                        action.status = ActionStatus::Failed;
+                        trace.push(TraceEvent {
+                            tick: time.tick,
+                            name: "action_failed",
+                            value: action.id.0,
+                        });
+                        sim.actions.pop_front();
+                        continue;
+                    };
+                    if let Err(failure) = slots.try_acquire(target, kind.static_slots(), sim.id) {
+                        action.status = ActionStatus::Failed;
+                        trace.push(TraceEvent {
+                            tick: time.tick,
+                            name: "action_slot_rejected",
+                            value: u64::from(failure_object(failure)),
+                        });
+                        sim.actions.pop_front();
+                        continue;
+                    }
+                }
+                if let ActionKind::Interact(affordance) = action.kind {
+                    let target = action.target.expect("interact action has a target");
+                    match affordance_definition(affordance) {
+                        Some(definition) => {
+                            if object_kinds.get(&target).copied() != Some(definition.object_kind) {
+                                slots.release(target, sim.id);
+                                action.status = ActionStatus::Failed;
+                                trace.push(TraceEvent {
+                                    tick: time.tick,
+                                    name: "action_failed_affordance_mismatch",
+                                    value: affordance.0 as u64,
+                                });
+                                sim.actions.pop_front();
+                                continue;
+                            }
+                            if definition.is_group() {
+                                let session = match context.group_sessions.find(affordance, target)
+                                {
+                                    Some(session_id) => context
+                                        .group_sessions
+                                        .join(session_id, sim.id, definition)
+                                        .map(|()| session_id),
+                                    None => {
+                                        context.group_sessions.start(definition, target, [sim.id])
+                                    }
+                                };
+                                match session {
+                                    Ok(session_id) => {
+                                        if let Some(remaining) =
+                                            context.group_sessions.remaining(session_id)
+                                        {
+                                            action.remaining_ticks = remaining;
+                                        }
+                                    }
+                                    Err(_) => {
+                                        slots.release(target, sim.id);
+                                        action.status = ActionStatus::Failed;
+                                        trace.push(TraceEvent {
+                                            tick: time.tick,
+                                            name: "action_failed_group_capacity",
+                                            value: affordance.0 as u64,
+                                        });
+                                        sim.actions.pop_front();
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        None => {
+                            // Unknown affordance: typed failure, no effect.
+                            slots.release(target, sim.id);
+                            action.status = ActionStatus::Failed;
+                            trace.push(TraceEvent {
+                                tick: time.tick,
+                                name: "action_failed_unknown_affordance",
+                                value: affordance.0 as u64,
+                            });
+                            sim.actions.pop_front();
+                            continue;
+                        }
+                    }
+                }
                 action.status = ActionStatus::Running;
                 trace.push(TraceEvent {
                     tick: time.tick,
@@ -258,8 +353,16 @@ pub fn advance_action_queues(
                 });
             }
             ActionStatus::Running => {}
-            ActionStatus::Interrupted => continue,
+            ActionStatus::Interrupted => {
+                if let Some(target) = action.target {
+                    slots.release(target, sim.id);
+                }
+                continue;
+            }
             ActionStatus::Failed => {
+                if let Some(target) = action.target {
+                    slots.release(target, sim.id);
+                }
                 trace.push(TraceEvent {
                     tick: time.tick,
                     name: "action_discarded",
@@ -269,12 +372,19 @@ pub fn advance_action_queues(
                 continue;
             }
             ActionStatus::Completed => {
+                if let Some(target) = action.target {
+                    slots.release(target, sim.id);
+                }
                 sim.actions.pop_front();
                 continue;
             }
         }
 
-        if action.remaining_ticks > 0 {
+        // A group participant's duration is owned by the session so every
+        // member finishes synchronously.
+        let group_participant = matches!(action.kind, ActionKind::Interact(_))
+            && context.group_sessions.participant_session(sim.id).is_some();
+        if action.remaining_ticks > 0 && !group_participant {
             action.remaining_ticks -= 1;
         }
 
@@ -282,7 +392,7 @@ pub fn advance_action_queues(
             if action.kind == ActionKind::UseObject
                 && !action
                     .target
-                    .is_some_and(|target| object_ids.contains(&target))
+                    .is_some_and(|target| object_kinds.contains_key(&target))
             {
                 action.status = ActionStatus::Failed;
                 trace.push(TraceEvent {
@@ -292,6 +402,35 @@ pub fn advance_action_queues(
                 });
                 sim.actions.pop_front();
                 continue;
+            }
+            if let ActionKind::Interact(affordance) = action.kind {
+                let Some(definition) = affordance_definition(affordance) else {
+                    action.status = ActionStatus::Failed;
+                    trace.push(TraceEvent {
+                        tick: time.tick,
+                        name: "action_failed_unknown_affordance",
+                        value: affordance.0 as u64,
+                    });
+                    sim.actions.pop_front();
+                    continue;
+                };
+                if group_participant {
+                    // The session completes the action; never finish early.
+                    if let Some((_, remaining)) = context.group_sessions.participant_session(sim.id)
+                    {
+                        action.remaining_ticks = remaining.max(1);
+                    }
+                    continue;
+                }
+                if !action.effect_applied {
+                    apply_affordance_effects(&mut sim.needs, definition, time);
+                    action.effect_applied = true;
+                    trace.push(TraceEvent {
+                        tick: time.tick,
+                        name: "affordance_effect",
+                        value: sim.id.0,
+                    });
+                }
             }
             action.status = ActionStatus::Completed;
             if action.kind == ActionKind::Eat && !action.effect_applied {
@@ -306,7 +445,7 @@ pub fn advance_action_queues(
             if action.kind == ActionKind::UseObject
                 && action
                     .target
-                    .is_some_and(|target| object_ids.contains(&target))
+                    .is_some_and(|target| object_kinds.contains_key(&target))
             {
                 trace.push(TraceEvent {
                     tick: time.tick,
@@ -314,8 +453,9 @@ pub fn advance_action_queues(
                     value: sim.id.0,
                 });
             }
-            if action.kind == ActionKind::Sleep {
+            if action.kind == ActionKind::Sleep && !action.effect_applied {
                 sim.needs.restore(NeedKind::Energy, time, 1.0);
+                action.effect_applied = true;
                 trace.push(TraceEvent {
                     tick: time.tick,
                     name: "sleep_completed",
@@ -329,5 +469,21 @@ pub fn advance_action_queues(
             });
             sim.actions.pop_front();
         }
+    }
+}
+
+fn failure_object(failure: AffordanceFailure) -> u32 {
+    match failure {
+        AffordanceFailure::SlotOccupied { object, .. } => object.0 as u32,
+        AffordanceFailure::UnknownObject(object) => object.0 as u32,
+        AffordanceFailure::UnknownAffordance(affordance)
+        | AffordanceFailure::NotGroupAffordance(affordance) => affordance.0,
+        AffordanceFailure::MissingTarget
+        | AffordanceFailure::ObjectKindMismatch { .. }
+        | AffordanceFailure::UnknownSession(_)
+        | AffordanceFailure::SessionCapacityExceeded
+        | AffordanceFailure::GroupCapacityExceeded { .. }
+        | AffordanceFailure::DuplicateParticipant(_)
+        | AffordanceFailure::EmptyParticipants => 0,
     }
 }

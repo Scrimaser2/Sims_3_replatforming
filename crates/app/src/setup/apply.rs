@@ -17,7 +17,10 @@ use crate::session::{playable_external, GameSession, SessionState, SetupFlow};
 use super::request::{
     HouseholdChoice, NewGameRequest, SetupError, SetupOutcome, MAX_SETUP_MEMBERS,
 };
-use super::starter::{build_starter_world, StarterNeighborhoodManifest, StarterWorldError};
+use super::starter::{
+    build_starter_world, install_starter_home_objects, StarterNeighborhoodManifest,
+    StarterWorldError,
+};
 
 /// Canonical known-lot set for a shell.
 fn known_lots(state: &SessionState) -> std::collections::BTreeSet<LotId> {
@@ -89,6 +92,17 @@ pub(crate) fn prepare_new_game(
         .get(&household)
         .copied()
         .ok_or(SetupError::HouseholdWithoutHome(household))?;
+    // Objects enter a home only through the canonical helper, keeping world
+    // objects, building object cells and district locations consistent.
+    install_starter_home_objects(&mut staged.world, &mut staged.district, home_lot).map_err(
+        |error| match error {
+            StarterWorldError::InvalidState(reason)
+            | StarterWorldError::InvalidManifest(reason) => SetupError::InvalidState(reason),
+            StarterWorldError::Streaming(_) => {
+                SetupError::InvalidState("starter home streaming is invalid")
+            }
+        },
+    )?;
     let available_cells = available_cells(&staged, home_lot);
     if available_cells.len() < request.members.len() {
         return Err(SetupError::LotCapacityExceeded {

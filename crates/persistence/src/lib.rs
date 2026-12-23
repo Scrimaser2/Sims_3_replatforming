@@ -4,16 +4,16 @@
 use replatform_simulation::{
     validate_economy_state, validate_genealogy_state, validate_lifecycle_state, validate_needs,
     validate_social_state, validate_work_state, Action, ActionId, ActionKind, ActivityLevel,
-    ActivityState, CareerId, EconomicState, EmotionState, GameTime, GenealogyState, Household,
-    HouseholdId, LifecycleState, NeedKind, Needs, PopulationState, RelationshipKey,
-    RelationshipState, ReplayExternalEvent, ScheduleId, Sim, SimId, SimulationContext,
-    SimulationContextSnapshot, SimulationSeed, SimulationTrace, Tick, Traits, WorkDefinition,
-    WorkEffect, WorkSchedule, WorkTransitionKey, WorkUnitId, WorldState,
+    ActivityState, AffordanceDefinition, CareerId, EconomicState, EmotionState, GameTime,
+    GenealogyState, Household, HouseholdId, LifecycleState, NeedKind, Needs, PopulationState,
+    RelationshipKey, RelationshipState, ReplayExternalEvent, ScheduleId, Sim, SimId,
+    SimulationContext, SimulationContextSnapshot, SimulationSeed, SimulationTrace, Tick, Traits,
+    WorkDefinition, WorkEffect, WorkSchedule, WorkTransitionKey, WorkUnitId, WorldState,
     LEGACY_SIMULATION_VERSIONS, SIMULATION_VERSION,
 };
 use replatform_world::{
-    CellId, DistrictLayout, HouseLayout, LotId, ObjectId, StreamingState, WorldObject,
-    WorldObjectKind,
+    AffordanceId, CellId, DistrictLayout, HouseLayout, LotId, ObjectId, StreamingState,
+    WorldObject, WorldObjectKind,
 };
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};

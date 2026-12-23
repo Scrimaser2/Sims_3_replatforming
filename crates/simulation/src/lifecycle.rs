@@ -382,6 +382,8 @@ pub fn retire_sim(
     context.identities.remove(&sim_id);
     context.emotions.remove(&sim_id);
     context.work_assignments.remove(&sim_id);
+    // Death releases every group slot and pending effect membership.
+    context.group_sessions.remove_sim(sim_id);
     if !terminal_schedule_ids.is_empty() {
         context.due_work.retain(|_, ids| {
             for schedule_id in &terminal_schedule_ids {

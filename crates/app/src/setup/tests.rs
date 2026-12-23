@@ -103,6 +103,38 @@ fn new_household_setup_creates_founders_through_owners() {
 }
 
 #[test]
+fn new_household_setup_installs_m1_starter_objects() {
+    let state = starter();
+    let (staged, outcome) =
+        prepare_new_game(&state, &request(LotId(1), vec![member("Ada")])).unwrap();
+    let home = staged.context.household_homes[&outcome.household];
+    let kinds = staged
+        .world
+        .objects
+        .iter()
+        .map(|object| object.kind)
+        .collect::<Vec<_>>();
+    for kind in replatform_world::WorldObjectKind::ALL {
+        assert!(kinds.contains(&kind), "starter home is missing {kind:?}");
+    }
+    replatform_world::validate_district_layout(&staged.district).unwrap();
+    let building_id = staged.district.lots[&home].building_id.unwrap();
+    for object in &staged.world.objects {
+        assert!(staged.district.buildings[&building_id]
+            .layout
+            .object_cells
+            .contains_key(&object.id));
+        assert!(staged.district.object_locations.contains_key(&object.id));
+    }
+
+    // Installing again for the same home is idempotent, never duplicating.
+    let mut world = staged.world.clone();
+    let mut district = staged.district.clone();
+    super::starter::install_starter_home_objects(&mut world, &mut district, home).unwrap();
+    assert_eq!(world.objects, staged.world.objects);
+}
+
+#[test]
 fn setup_rejects_invalid_requests_without_mutation() {
     let state = starter();
     let home = LotId(1);

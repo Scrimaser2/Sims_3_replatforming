@@ -10,8 +10,9 @@ use replatform_simulation::{
 };
 use replatform_world::{
     validate_district_layout, Building, BuildingId, CellId, DistrictId, DistrictLayout,
-    HouseLayout, Lot, LotId, Portal, PortalId, PublicPlaceId, RegionId, RegionSnapshot,
-    StreamFailure, StreamingState, Zone, ZoneId, ZoneKind,
+    HouseLayout, Lot, LotId, ObjectId, Portal, PortalId, PublicPlaceId, RegionId, RegionSnapshot,
+    StreamFailure, StreamingState, WorldLocation, WorldObject, WorldObjectKind, Zone, ZoneId,
+    ZoneKind,
 };
 use std::collections::BTreeSet;
 
@@ -222,4 +223,70 @@ pub fn build_starter_world(
         district,
         streaming,
     })
+}
+
+/// Deterministic object id base for starter-home content.
+pub const STARTER_HOME_OBJECT_BASE_ID: u64 = 10_000;
+
+/// Installs the M1 object catalog into one household home lot.
+///
+/// This is the canonical helper for starter objects: it keeps
+/// `world.objects`, the district building layout and
+/// `district.object_locations` in sync and revalidates topology. GUI code and
+/// fixtures must call it instead of pushing `world.objects` directly. Repeated
+/// installation for the same lot is a no-op when the objects already exist.
+pub fn install_starter_home_objects(
+    world: &mut WorldState,
+    district: &mut DistrictLayout,
+    home_lot: LotId,
+) -> Result<Vec<ObjectId>, StarterWorldError> {
+    let lot = district
+        .lots
+        .get(&home_lot)
+        .ok_or(StarterWorldError::InvalidState("home lot is unknown"))?;
+    let building_id = lot
+        .building_id
+        .ok_or(StarterWorldError::InvalidState("home lot has no building"))?;
+    let region_id = lot.region_id;
+    let cells = district
+        .lot_cells
+        .get(&home_lot)
+        .cloned()
+        .unwrap_or_default();
+    if cells.is_empty() {
+        return Err(StarterWorldError::InvalidState("home lot has no cells"));
+    }
+    let mut installed = Vec::new();
+    for (index, kind) in WorldObjectKind::ALL.into_iter().enumerate() {
+        let id = ObjectId(STARTER_HOME_OBJECT_BASE_ID + u64::from(home_lot.0) * 100 + index as u64);
+        let cell = cells[index % cells.len()];
+        if let Some(existing) = world.objects.iter().find(|object| object.id == id) {
+            if existing.kind != kind {
+                return Err(StarterWorldError::InvalidState(
+                    "starter object id is already used by another kind",
+                ));
+            }
+            installed.push(id);
+            continue;
+        }
+        let building = district
+            .buildings
+            .get_mut(&building_id)
+            .ok_or(StarterWorldError::InvalidState("home building is unknown"))?;
+        building.layout.object_cells.insert(id, cell);
+        district.object_locations.insert(
+            id,
+            WorldLocation {
+                region_id,
+                lot_id: home_lot,
+                building_id: Some(building_id),
+                cell_id: Some(cell),
+            },
+        );
+        world.objects.push(WorldObject { id, kind });
+        installed.push(id);
+    }
+    validate_district_layout(district)
+        .map_err(|_| StarterWorldError::InvalidState("starter home topology is invalid"))?;
+    Ok(installed)
 }

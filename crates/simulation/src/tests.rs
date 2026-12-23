@@ -41,6 +41,8 @@ mod actions;
 mod activity;
 #[path = "test_modules/activity_system.rs"]
 mod activity_system;
+#[path = "test_modules/affordance.rs"]
+mod affordance;
 #[path = "test_modules/career.rs"]
 mod career;
 #[path = "test_modules/counters.rs"]

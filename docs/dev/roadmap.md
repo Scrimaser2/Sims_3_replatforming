@@ -1,6 +1,6 @@
 # Roadmap
 
-Current Focus: Фаза **Playable Life Cycle & Autonomous Society** открыта 2026-12-21 (TASK-118): целевая архитектура в `docs/GAMEPLAY_PHASE_ARCHITECTURE.md`, декомпозиция TASK-119..146, milestones M1–M8. Предыдущая beta-программа TASK-106 закрыта 2026-12-17 с verdict **INCOMPLETE/BLOCKED** (PASS не заявлен); TASK-107/108 (архивное разделение I-8), TASK-115 (GUI visual/performance budgets) и TASK-117 (beta gate) остаются в roadmap и не являются глобальными блокерами старта геймплея. Текущий фокус: TASK-122 (Needs Foundation & Legacy Migration) закрыта 2026-12-23; следующий кандидат — TASK-123 (Affordance Catalog & Autonomous Object Use).
+Current Focus: Фаза **Playable Life Cycle & Autonomous Society** открыта 2026-12-21 (TASK-118): целевая архитектура в `docs/GAMEPLAY_PHASE_ARCHITECTURE.md`, декомпозиция TASK-119..146, milestones M1–M8. Предыдущая beta-программа TASK-106 закрыта 2026-12-17 с verdict **INCOMPLETE/BLOCKED** (PASS не заявлен); TASK-107/108 (архивное разделение I-8), TASK-115 (GUI visual/performance budgets) и TASK-117 (beta gate) остаются в roadmap и не являются глобальными блокерами старта геймплея. Текущий фокус: TASK-123 (Affordance Catalog & Autonomous Object Use) закрыта 2026-12-23; следующий кандидат — TASK-124 (Daily Routine, Interruption & Recovery).
 
 ## Фаза Playable Life Cycle & Autonomous Society (2026-12-21)
 
@@ -14,7 +14,7 @@ Milestones: M1 TASK-125, M2 TASK-127, M3 TASK-129, M4 TASK-133, M5 TASK-137, M6 
 | [TASK-120](tasks/TASK-120.md) | Player Command Boundary & Presentation Shell | done | done / completed | TASK-119 |
 | [TASK-121](tasks/TASK-121.md) | Character, Household & Starter Home Setup | done | done / completed | TASK-119, TASK-120 |
 | [TASK-122](tasks/TASK-122.md) | Needs Foundation & Legacy Migration | done | done / completed | TASK-119 |
-| [TASK-123](tasks/TASK-123.md) | Affordance Catalog & Autonomous Object Use | pending | spec / ready | TASK-122 |
+| [TASK-123](tasks/TASK-123.md) | Affordance Catalog & Autonomous Object Use | done | done / completed | TASK-122 |
 | [TASK-124](tasks/TASK-124.md) | Daily Routine, Interruption & Recovery | pending | spec / ready | TASK-123 |
 | [TASK-125](tasks/TASK-125.md) | **Milestone M1: Playable Game Day** | pending | spec / ready | TASK-120..124 |
 | [TASK-126](tasks/TASK-126.md) | Work, Household Economy & Purchases | pending | spec / ready | TASK-125 |

@@ -51,10 +51,16 @@ impl SimulationPhase {
     }
 }
 
-fn cleanup_for_fast_forward(world: &mut WorldState, trace: &mut SimulationTrace) {
+fn cleanup_for_fast_forward(
+    world: &mut WorldState,
+    context: &mut SimulationContext,
+    trace: &mut SimulationTrace,
+) {
     let sim_ids = world.sims.iter().map(|sim| sim.id).collect::<Vec<_>>();
     for sim_id in sim_ids {
         interrupt_current_action(world, sim_id, trace);
+        // An interrupted action releases its group membership with its slot.
+        context.group_sessions.remove_sim(sim_id);
     }
 
     let movement_ids = world.movements.keys().copied().collect::<Vec<_>>();
@@ -162,7 +168,7 @@ impl Scheduler {
         // bounded by the scheduled-work capacity.
         context.autonomous_decision_tick = Some(current);
         world.time = target;
-        cleanup_for_fast_forward(world, trace);
+        cleanup_for_fast_forward(world, context, trace);
         for phase in [
             SimulationPhase::Time,
             SimulationPhase::Motives,

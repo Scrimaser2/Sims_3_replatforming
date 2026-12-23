@@ -408,6 +408,9 @@ pub fn materialize_compacted(snapshot: &CompactedSnapshot) -> Result<SavePayload
             estate_decisions: snapshot.estate_decisions.clone(),
             autonomous_decision_tick: None,
             identities: snapshot.identities.clone(),
+            // Transient runtime ownership: a compacted continuation has no
+            // actions, so it cannot carry group sessions either.
+            group_sessions: replatform_simulation::GroupAffordanceSessions::default(),
         },
         district: snapshot.district.clone(),
         streaming: None,

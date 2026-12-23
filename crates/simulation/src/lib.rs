@@ -2,7 +2,8 @@
 #![forbid(unsafe_code)]
 
 pub use replatform_world::{
-    CellId, HouseLayout, LotId, ObjectId, Portal, PortalId, RegionId, WorldObject, WorldObjectKind,
+    AffordanceId, CellId, HouseLayout, LotId, ObjectId, Portal, PortalId, RegionId, WorldObject,
+    WorldObjectKind,
 };
 
 pub const SIMULATION_VERSION: &str = "0.2.0-needs";
@@ -23,6 +24,8 @@ mod replay;
 pub use replay::*;
 mod needs;
 pub use needs::*;
+mod affordance;
+pub use affordance::*;
 mod social;
 pub use social::*;
 mod activity;

@@ -19,6 +19,8 @@ fn fixture() -> (WorldState, SimulationContext) {
     )
 }
 
+#[path = "test_modules/affordance.rs"]
+mod affordance;
 #[path = "test_modules/compaction.rs"]
 mod compaction;
 #[path = "test_modules/content_validation.rs"]

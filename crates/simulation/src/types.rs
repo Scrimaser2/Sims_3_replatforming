@@ -273,6 +273,10 @@ pub enum ActionKind {
     Eat,
     Sleep,
     UseObject,
+    /// Content-backed interaction with one object affordance.
+    ///
+    /// Additive variant: legacy saves decode the earlier variants unchanged.
+    Interact(AffordanceId),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -575,6 +579,10 @@ pub struct SimulationContextSnapshot {
     /// legacy artifact re-encodes to its original bytes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub identities: BTreeMap<SimId, SimIdentity>,
+    /// Bounded multi-Sim affordance sessions. Defaulted and skipped when
+    /// empty so a legacy artifact re-encodes to its original bytes.
+    #[serde(default, skip_serializing_if = "GroupAffordanceSessions::is_empty")]
+    pub group_sessions: GroupAffordanceSessions,
 }
 
 pub struct SimulationContext {
@@ -612,6 +620,7 @@ pub struct SimulationContext {
     pub estate_decisions: BTreeMap<SimId, EstateDecision>,
     pub(crate) autonomous_decision_tick: Option<Tick>,
     pub identities: BTreeMap<SimId, SimIdentity>,
+    pub group_sessions: GroupAffordanceSessions,
 }
 
 impl fmt::Debug for SimulationContext {
@@ -670,6 +679,7 @@ impl SimulationContext {
             estate_decisions: BTreeMap::new(),
             autonomous_decision_tick: None,
             identities: BTreeMap::new(),
+            group_sessions: GroupAffordanceSessions::default(),
         }
     }
 
@@ -713,6 +723,7 @@ impl SimulationContext {
             estate_decisions: self.estate_decisions.clone(),
             autonomous_decision_tick: self.autonomous_decision_tick,
             identities: self.identities.clone(),
+            group_sessions: self.group_sessions.clone(),
         }
     }
 
@@ -754,6 +765,7 @@ impl SimulationContext {
             estate_decisions: snapshot.estate_decisions,
             autonomous_decision_tick: snapshot.autonomous_decision_tick,
             identities: snapshot.identities,
+            group_sessions: snapshot.group_sessions,
         }
     }
 }

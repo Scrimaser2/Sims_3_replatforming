@@ -388,7 +388,9 @@ fn stale_plans_are_rejected_typed_without_mutation() {
     );
 
     // Rest plan: bed object removed, then bed kind changed under the plan.
+    // Energy must be urgent for the affordance path to produce a rest plan.
     let mut rest_world = world_at(0, 0.9, WorldObjectKind::Fridge);
+    rest_world.sims[0].needs.energy = Motive::new(0.1, 0.0, rest_world.time);
     rest_world.objects.push(WorldObject {
         id: ObjectId(2),
         kind: WorldObjectKind::Bed,

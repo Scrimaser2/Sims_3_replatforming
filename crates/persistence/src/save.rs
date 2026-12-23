@@ -811,24 +811,68 @@ pub fn validate(payload: &SavePayload) -> Result<(), SaveError> {
                     "action ID is not below the Sim next action ID".to_owned(),
                 ));
             }
-            if action.kind == ActionKind::UseObject {
-                let Some(target) = action.target else {
-                    return Err(SaveError::InvalidPayload(
-                        "object action has no target".to_owned(),
-                    ));
-                };
-                if !object_ids.contains(&target) {
-                    return Err(SaveError::InvalidPayload(
-                        "action references an unknown object".to_owned(),
-                    ));
+            match action.kind {
+                ActionKind::UseObject => {
+                    let Some(target) = action.target else {
+                        return Err(SaveError::InvalidPayload(
+                            "object action has no target".to_owned(),
+                        ));
+                    };
+                    if !object_ids.contains(&target) {
+                        return Err(SaveError::InvalidPayload(
+                            "action references an unknown object".to_owned(),
+                        ));
+                    }
                 }
-            } else if action.target.is_some() {
-                return Err(SaveError::InvalidPayload(
-                    "non-object action has an object target".to_owned(),
-                ));
+                ActionKind::Interact(affordance) => {
+                    let Some(target) = action.target else {
+                        return Err(SaveError::InvalidPayload(
+                            "interact action has no target".to_owned(),
+                        ));
+                    };
+                    let Some(object) = payload
+                        .world
+                        .objects
+                        .iter()
+                        .find(|object| object.id == target)
+                    else {
+                        return Err(SaveError::InvalidPayload(
+                            "interact action references an unknown object".to_owned(),
+                        ));
+                    };
+                    let Some(definition) = replatform_simulation::affordance_definition(affordance)
+                    else {
+                        return Err(SaveError::InvalidPayload(
+                            "interact action references an unknown affordance".to_owned(),
+                        ));
+                    };
+                    if object.kind != definition.object_kind {
+                        return Err(SaveError::InvalidPayload(
+                            "interact affordance does not match the object kind".to_owned(),
+                        ));
+                    }
+                }
+                _ => {
+                    if action.target.is_some() {
+                        return Err(SaveError::InvalidPayload(
+                            "non-object action has an object target".to_owned(),
+                        ));
+                    }
+                }
             }
         }
     }
+    // Slots are transient and derived from front running actions, so a
+    // restored payload must agree with `Sim.actions` instead of carrying a
+    // second occupancy owner.
+    replatform_simulation::ObjectSlotTable::from_world(&payload.world)
+        .validate(&payload.world)
+        .map_err(|error| SaveError::InvalidPayload(error.to_owned()))?;
+    payload
+        .context
+        .group_sessions
+        .validate(&payload.world)
+        .map_err(|error| SaveError::InvalidPayload(error.to_owned()))?;
     if payload
         .world
         .sim_positions

@@ -10,10 +10,88 @@ pub use topology::*;
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct ObjectId(pub u64);
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+/// Stable identity of one affordance offered by world objects.
+///
+/// `world` owns only the identity type: what an affordance means, how long it
+/// takes and which needs it restores belongs to `simulation`.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct AffordanceId(pub u32);
+
+/// Authored object catalog of one home.
+///
+/// The variant order is canonical and used by projections and diagnostics.
+/// Object kinds carry no need semantics: static slot capacity is the only
+/// behavior `world` owns.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub enum WorldObjectKind {
     Fridge,
+    DiningTable,
     Bed,
+    Toilet,
+    Shower,
+    Bath,
+    Sink,
+    Sofa,
+    Tv,
+    Desk,
+    Crib,
+    ToyBox,
+}
+
+impl WorldObjectKind {
+    /// Every authored kind in canonical order.
+    pub const ALL: [Self; 12] = [
+        Self::Fridge,
+        Self::DiningTable,
+        Self::Bed,
+        Self::Toilet,
+        Self::Shower,
+        Self::Bath,
+        Self::Sink,
+        Self::Sofa,
+        Self::Tv,
+        Self::Desk,
+        Self::Crib,
+        Self::ToyBox,
+    ];
+
+    /// Static number of Sims that can use the object at the same time.
+    ///
+    /// Shared objects (dining table, sofa, TV, toy box) allow a small group;
+    /// everything else is single-user. Runtime slot occupancy is owned by
+    /// `simulation` and never persisted separately.
+    pub const fn static_slots(self) -> u16 {
+        match self {
+            Self::DiningTable => 4,
+            Self::Sofa | Self::Tv | Self::ToyBox => 2,
+            Self::Fridge
+            | Self::Bed
+            | Self::Toilet
+            | Self::Shower
+            | Self::Bath
+            | Self::Sink
+            | Self::Desk
+            | Self::Crib => 1,
+        }
+    }
+
+    /// Human-readable name used by projections and diagnostics.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fridge => "Fridge",
+            Self::DiningTable => "Dining table",
+            Self::Bed => "Bed",
+            Self::Toilet => "Toilet",
+            Self::Shower => "Shower",
+            Self::Bath => "Bath",
+            Self::Sink => "Sink",
+            Self::Sofa => "Sofa",
+            Self::Tv => "TV",
+            Self::Desk => "Desk",
+            Self::Crib => "Crib",
+            Self::ToyBox => "Toy box",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -646,6 +724,24 @@ mod tests {
 
         assert_eq!(object.id, ObjectId(1));
         assert_eq!(object.kind, WorldObjectKind::Bed);
+    }
+
+    #[test]
+    fn object_catalog_is_canonical_and_carries_static_slots() {
+        let mut seen = std::collections::BTreeSet::new();
+        for kind in WorldObjectKind::ALL {
+            assert!(seen.insert(kind), "duplicate kind in catalog");
+            assert!(kind.static_slots() >= 1);
+            assert!(!kind.label().is_empty());
+        }
+        assert_eq!(seen.len(), WorldObjectKind::ALL.len());
+        // Shared objects admit a group; private ones stay single-user.
+        assert!(WorldObjectKind::DiningTable.static_slots() > 1);
+        assert_eq!(WorldObjectKind::Toilet.static_slots(), 1);
+
+        let affordance = AffordanceId(7);
+        assert_eq!(affordance, AffordanceId(7));
+        assert!(AffordanceId(1) < affordance);
     }
 
     #[test]

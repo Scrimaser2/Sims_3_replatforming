@@ -50,7 +50,12 @@ impl ActionDefinition {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum ActionEffect {
     TraceMarker(String),
-    RestoreMotive { need: NeedKind, amount_milli: i32 },
+    RestoreMotive {
+        need: NeedKind,
+        amount_milli: i32,
+    },
+    /// Applies a catalog affordance through the simulation effect owner.
+    ApplyAffordance(AffordanceId),
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -67,6 +72,7 @@ pub enum ContentExecutionError {
     UnknownSim(SimId),
     MissingTarget,
     UnknownObject(ObjectId),
+    UnknownAffordance(AffordanceId),
 }
 
 pub fn execute_data_action(
@@ -89,6 +95,15 @@ pub fn execute_data_action_with_target(
     target: Option<ObjectId>,
     tick: Tick,
 ) -> Result<(), ContentExecutionError> {
+    // Resolve every referenced affordance before the first mutation so an
+    // unknown id cannot leave a partially applied effect list.
+    for effect in &action.effects {
+        if let ActionEffect::ApplyAffordance(affordance) = effect {
+            if replatform_simulation::affordance_definition(*affordance).is_none() {
+                return Err(ContentExecutionError::UnknownAffordance(*affordance));
+            }
+        }
+    }
     let Some(sim) = world.sims.iter_mut().find(|sim| sim.id == sim_id) else {
         return Err(ContentExecutionError::UnknownSim(sim_id));
     };
@@ -117,6 +132,15 @@ pub fn execute_data_action_with_target(
                     *amount_milli as f32 / 1_000.0,
                 );
             }
+            ActionEffect::ApplyAffordance(affordance) => {
+                let definition = replatform_simulation::affordance_definition(*affordance)
+                    .expect("affordance resolved before mutation");
+                replatform_simulation::apply_affordance_effects(
+                    &mut sim.needs,
+                    definition,
+                    replatform_simulation::GameTime::new(tick),
+                );
+            }
         }
         trace.push(replatform_simulation::TraceEvent {
             tick,
@@ -131,6 +155,10 @@ pub fn execute_data_action_with_target(
 pub struct ContentRegistry {
     pub objects: BTreeMap<ContentId, ObjectDefinition>,
     pub actions: BTreeMap<ContentId, ActionDefinition>,
+    /// Affordances use the simulation-owned definition type; the registry
+    /// only stores and validates them.
+    #[serde(default)]
+    pub affordances: BTreeMap<AffordanceId, AffordanceDefinition>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -138,6 +166,8 @@ pub enum ContentError {
     DuplicateId(ContentId),
     EmptyName(ContentId),
     InvalidDuration(ContentId),
+    InvalidAffordance(AffordanceId),
+    DuplicateAffordance(AffordanceId),
 }
 
 impl ContentRegistry {
@@ -163,6 +193,30 @@ impl ContentRegistry {
             return Err(ContentError::DuplicateId(definition.id));
         }
         self.actions.insert(definition.id, definition);
+        Ok(())
+    }
+
+    /// Registers one affordance definition under its own identity.
+    pub fn register_affordance(
+        &mut self,
+        definition: AffordanceDefinition,
+    ) -> Result<(), ContentError> {
+        if definition.name.trim().is_empty()
+            || definition.capacity == 0
+            || definition.capacity > definition.object_kind.static_slots()
+            || definition.duration_ticks == 0
+            || definition.effects.iter().any(|effect| match effect {
+                replatform_simulation::AffordanceEffect::RestoreMotive { amount_milli, .. } => {
+                    *amount_milli <= 0
+                }
+            })
+        {
+            return Err(ContentError::InvalidAffordance(definition.id));
+        }
+        if self.affordances.contains_key(&definition.id) {
+            return Err(ContentError::DuplicateAffordance(definition.id));
+        }
+        self.affordances.insert(definition.id, definition);
         Ok(())
     }
 }

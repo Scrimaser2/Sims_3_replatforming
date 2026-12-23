@@ -2,9 +2,10 @@
 #![forbid(unsafe_code)]
 
 use replatform_simulation::{
-    Action, ActionKind, ActionStatus, ActivityLevel, DailyPhase, EmotionKind, HouseholdId, LotId,
-    NeedKind, SimId, SimulationContext, SimulationTrace, SocialInteractionKind, TraceEvent,
-    WorldObjectKind, WorldState, SOCIAL_NEED_INTENT_THRESHOLD,
+    affordances_for_need, affordances_for_object, Action, ActionId, ActionKind, ActionStatus,
+    ActivityLevel, AffordanceDefinition, DailyPhase, EmotionKind, HouseholdId, LotId, NeedKind,
+    ObjectId, ObjectSlotTable, SimId, SimulationContext, SimulationTrace, SocialInteractionKind,
+    TraceEvent, WorldObjectKind, WorldState, SOCIAL_NEED_INTENT_THRESHOLD,
 };
 
 pub const HUNGER_PLAN_THRESHOLD: f32 = NeedKind::Hunger.profile().urgency_threshold;
@@ -19,6 +20,7 @@ pub enum DecisionReason {
     ReturnHome,
     HungerNeed,
     RestNeed,
+    NeedAffordance,
     SocialNeed,
     NoEligibleAction,
     NoFoodObject,
@@ -61,6 +63,8 @@ pub struct ExplainedDailyDecision {
 pub enum Goal {
     SatisfyHunger,
     Rest,
+    /// Need served by a content-backed affordance.
+    SatisfyNeed(NeedKind),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -386,6 +390,7 @@ impl Planner {
             let reason = match plan.explanation.selected_goal {
                 Some(Goal::SatisfyHunger) => DecisionReason::HungerNeed,
                 Some(Goal::Rest) => DecisionReason::RestNeed,
+                Some(Goal::SatisfyNeed(_)) => DecisionReason::NeedAffordance,
                 None if plan
                     .explanation
                     .typed_rejection_reasons
@@ -513,10 +518,13 @@ impl Planner {
         } else {
             HUNGER_PLAN_THRESHOLD
         };
-        let has_food_object = world
-            .objects
-            .iter()
-            .any(|object| object.kind == WorldObjectKind::Fridge);
+        // Any object with a Hunger affordance can back the legacy food plan;
+        // the Fridge remains the canonical one.
+        let has_food_object = world.objects.iter().any(|object| {
+            object.kind == WorldObjectKind::Fridge
+                || affordances_for_object(object.kind)
+                    .any(|definition| definition.serves(NeedKind::Hunger))
+        });
         let mut explanation = DecisionExplanation {
             candidates: vec![ScoreFactor {
                 name: "hunger_deficit",
@@ -548,27 +556,36 @@ impl Planner {
             });
         }
 
-        if world
-            .objects
-            .iter()
-            .any(|object| object.kind == WorldObjectKind::Bed)
-        {
-            explanation.selected_goal = Some(Goal::Rest);
-            let bed_id = world
-                .objects
-                .iter()
-                .find(|object| object.kind == WorldObjectKind::Bed)
-                .map(|object| object.id)?;
+        // Content-backed affordances: the most urgent need wins, with a
+        // deterministic tie-break by need order and the lowest free object id.
+        // Legacy hunger GOAP above stays intact until TASK-124 arbitrates it.
+        let slots = ObjectSlotTable::from_world(world);
+        let mut urgent = NeedKind::ALL
+            .into_iter()
+            .filter(|kind| sim.needs.is_urgent(*kind, world.time))
+            .collect::<Vec<_>>();
+        urgent.sort_by(|left, right| {
+            sim.needs
+                .value(*left, world.time)
+                .total_cmp(&sim.needs.value(*right, world.time))
+                .then_with(|| left.index().cmp(&right.index()))
+        });
+        for need in urgent {
+            let Some((definition, object_id)) = available_affordance(world, &slots, need) else {
+                continue;
+            };
+            explanation.selected_goal = Some(if need == NeedKind::Energy {
+                Goal::Rest
+            } else {
+                Goal::SatisfyNeed(need)
+            });
             return Some(ActionPlan {
-                actions: vec![
-                    Action::new_targeted(
-                        replatform_simulation::ActionId(0),
-                        ActionKind::UseObject,
-                        bed_id,
-                        1,
-                    ),
-                    Action::new(replatform_simulation::ActionId(0), ActionKind::Sleep, 20),
-                ],
+                actions: vec![Action::new_targeted(
+                    ActionId(0),
+                    ActionKind::Interact(definition.id),
+                    object_id,
+                    definition.duration_ticks,
+                )],
                 explanation,
             });
         }
@@ -591,7 +608,7 @@ pub fn revalidate_action_plan(
         return Err(PlanRevalidationFailure::MissingSim);
     }
     for action in &plan.actions {
-        if action.kind == ActionKind::UseObject
+        if matches!(action.kind, ActionKind::UseObject | ActionKind::Interact(_))
             && !action
                 .target
                 .is_some_and(|target| world.objects.iter().any(|object| object.id == target))
@@ -609,11 +626,14 @@ pub fn revalidate_action_plan(
                 return Err(PlanRevalidationFailure::MissingFoodObject);
             }
         }
+        Some(Goal::SatisfyNeed(_)) => {}
         Some(Goal::Rest) => {
             let bed_target = plan
                 .actions
                 .iter()
-                .find(|action| action.kind == ActionKind::UseObject)
+                .find(|action| {
+                    matches!(action.kind, ActionKind::UseObject | ActionKind::Interact(_))
+                })
                 .and_then(|action| action.target);
             let bed_present = bed_target.is_some_and(|target| {
                 world
@@ -692,6 +712,27 @@ fn search_plan_candidates<'a>(
     }
 }
 
+/// First catalog affordance serving `need` whose object kind exists and has
+/// a free static slot. Catalog order and `ObjectId` order are deterministic.
+fn available_affordance(
+    world: &WorldState,
+    slots: &ObjectSlotTable,
+    need: NeedKind,
+) -> Option<(&'static AffordanceDefinition, ObjectId)> {
+    for definition in affordances_for_need(need) {
+        let object = world
+            .objects
+            .iter()
+            .filter(|object| object.kind == definition.object_kind)
+            .filter(|object| slots.is_free(object))
+            .min_by_key(|object| object.id);
+        if let Some(object) = object {
+            return Some((definition, object.id));
+        }
+    }
+    None
+}
+
 pub fn trace_decision(
     trace: &mut SimulationTrace,
     tick: replatform_simulation::Tick,
@@ -710,6 +751,7 @@ pub fn trace_decision(
             value: match goal {
                 Goal::SatisfyHunger => 1,
                 Goal::Rest => 2,
+                Goal::SatisfyNeed(kind) => 10 + kind.index() as u64,
             },
         });
     }
@@ -798,8 +840,9 @@ mod tests {
     }
 
     #[test]
-    fn bed_object_gets_rest_plan_with_use_and_sleep_actions() {
+    fn bed_object_gets_sleep_affordance_plan() {
         let mut world = world_with_hunger(0.9, false);
+        world.sims[0].needs.energy = Motive::new(0.1, 0.0, world.time);
         world.objects.push(WorldObject {
             id: ObjectId(2),
             kind: WorldObjectKind::Bed,
@@ -811,13 +854,16 @@ mod tests {
             .expect("bed should provide a rest plan");
 
         assert_eq!(plan.explanation.selected_goal, Some(Goal::Rest));
-        assert_eq!(plan.actions[0].kind, ActionKind::UseObject);
+        assert_eq!(
+            plan.actions[0].kind,
+            ActionKind::Interact(replatform_simulation::AFFORDANCE_BED_SLEEP)
+        );
         assert_eq!(plan.actions[0].target, Some(ObjectId(2)));
-        assert_eq!(plan.actions[1].kind, ActionKind::Sleep);
+        assert_eq!(plan.actions.len(), 1);
     }
 
     #[test]
-    fn one_sim_completes_food_then_bed_and_sleep_plan() {
+    fn one_sim_completes_food_then_sleep_affordance_plan() {
         let mut world = world_with_hunger(0.1, true);
         world.objects.push(WorldObject {
             id: ObjectId(2),
@@ -836,9 +882,10 @@ mod tests {
             scheduler.step(&mut world, &mut context, &mut trace);
         }
 
+        world.sims[0].needs.energy = Motive::new(0.1, 0.0, world.time);
         let rest_plan = Planner
             .choose_plan(&world, SimId(1), &context)
-            .expect("fed Sim should receive a rest plan");
+            .expect("tired Sim should receive a rest plan");
         replatform_simulation::enqueue_actions(&mut world.sims[0], rest_plan.actions);
         for _ in 0..21 {
             scheduler.step(&mut world, &mut context, &mut trace);
@@ -846,8 +893,10 @@ mod tests {
 
         assert!(world.sims[0].actions.is_empty());
         assert_eq!(world.sims[0].needs.hunger.value, 1.0);
-        assert!(trace.events().any(|event| event.name == "object_used"));
-        assert!(trace.events().any(|event| event.name == "sleep_completed"));
+        assert_eq!(world.sims[0].needs.energy.value, 1.0);
+        assert!(trace
+            .events()
+            .any(|event| event.name == "affordance_effect"));
     }
 
     #[test]
@@ -884,6 +933,91 @@ mod tests {
         assert!(trace
             .events()
             .any(|event| { event.name == "decision_rejected_no_food" && event.value == 1 }));
+    }
+
+    #[test]
+    fn urgent_bladder_selects_toilet_affordance() {
+        let mut world = world_with_hunger(0.9, false);
+        world.sims[0].needs.bladder = Motive::new(0.1, 0.0, world.time);
+        world.objects.push(WorldObject {
+            id: ObjectId(7),
+            kind: WorldObjectKind::Toilet,
+        });
+        let context = SimulationContext::new(replatform_simulation::SimulationSeed(42));
+
+        let plan = Planner
+            .choose_plan(&world, SimId(1), &context)
+            .expect("urgent bladder should produce a toilet plan");
+
+        assert_eq!(plan.actions.len(), 1);
+        assert_eq!(
+            plan.actions[0].kind,
+            ActionKind::Interact(replatform_simulation::AFFORDANCE_TOILET_USE)
+        );
+        assert_eq!(plan.actions[0].target, Some(ObjectId(7)));
+        assert_eq!(
+            plan.explanation.selected_goal,
+            Some(Goal::SatisfyNeed(NeedKind::Bladder))
+        );
+    }
+
+    #[test]
+    fn occupied_object_is_skipped_for_a_free_one() {
+        let mut world = world_with_hunger(0.9, false);
+        world.sims[0].needs.bladder = Motive::new(0.1, 0.0, world.time);
+        world.objects = vec![
+            WorldObject {
+                id: ObjectId(1),
+                kind: WorldObjectKind::Toilet,
+            },
+            WorldObject {
+                id: ObjectId(2),
+                kind: WorldObjectKind::Toilet,
+            },
+        ];
+        let mut busy = Action::new_targeted(
+            ActionId(1),
+            ActionKind::Interact(replatform_simulation::AFFORDANCE_TOILET_USE),
+            ObjectId(1),
+            5,
+        );
+        busy.status = ActionStatus::Running;
+        let mut actions = ActionQueue::new();
+        actions.push_back(busy);
+        world.sims.push(Sim {
+            id: SimId(2),
+            household: HouseholdId(1),
+            needs: replatform_simulation::Needs::default(),
+            actions,
+            next_action_id: 2,
+        });
+        let context = SimulationContext::new(replatform_simulation::SimulationSeed(42));
+
+        let plan = Planner
+            .choose_plan(&world, SimId(1), &context)
+            .expect("the free toilet should be selected");
+
+        assert_eq!(plan.actions[0].target, Some(ObjectId(2)));
+    }
+
+    #[test]
+    fn affordance_plan_is_revalidated_against_the_current_world() {
+        let mut world = world_with_hunger(0.9, false);
+        world.sims[0].needs.bladder = Motive::new(0.1, 0.0, world.time);
+        world.objects.push(WorldObject {
+            id: ObjectId(7),
+            kind: WorldObjectKind::Toilet,
+        });
+        let context = SimulationContext::new(replatform_simulation::SimulationSeed(42));
+        let plan = Planner
+            .choose_plan(&world, SimId(1), &context)
+            .expect("toilet plan");
+        world.objects.clear();
+
+        assert_eq!(
+            revalidate_action_plan(&world, SimId(1), &plan),
+            Err(PlanRevalidationFailure::MissingTargetObject)
+        );
     }
 }
 
