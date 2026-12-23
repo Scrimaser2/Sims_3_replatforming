@@ -125,6 +125,7 @@ pub(crate) fn frame_with(
         controlled_sim,
         controlled_household: None,
         story_summary: None,
+        setup: None,
     }
 }
 
@@ -211,6 +212,7 @@ impl SessionDriver for TestDriver {
             controlled_sim: state.controlled_sim,
             controlled_household: state.controlled_household,
             story_summary,
+            setup: None,
         }
     }
 
@@ -361,6 +363,7 @@ impl SessionDriver for TestDriver {
                 }
                 UiIntent::Save => IntentOutcome::SaveRejected(SaveLoadRejection::NotYetAvailable),
                 UiIntent::Load => IntentOutcome::LoadRejected(SaveLoadRejection::NotYetAvailable),
+                UiIntent::Setup(_) => IntentOutcome::SetupChanged,
                 UiIntent::OpenPanel(_) => IntentOutcome::PresentationOnly,
                 UiIntent::Queue(_) => match state.controlled_sim {
                     Some(_) => IntentOutcome::QueueApplied(PlayerQueueOutcome::QueuedFront(0)),

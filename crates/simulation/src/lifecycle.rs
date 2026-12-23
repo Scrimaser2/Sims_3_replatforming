@@ -379,6 +379,7 @@ pub fn retire_sim(
     context.activities.remove(&sim_id);
     context.sim_lots.remove(&sim_id);
     context.traits.remove(&sim_id);
+    context.identities.remove(&sim_id);
     context.emotions.remove(&sim_id);
     context.work_assignments.remove(&sim_id);
     if !terminal_schedule_ids.is_empty() {

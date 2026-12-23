@@ -37,6 +37,8 @@ pub struct SimProjection {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SimInspectionProjection {
     pub id: SimId,
+    /// Authored name; `None` keeps the legacy "Sim N" label.
+    pub display_name: Option<String>,
     pub social_need: f32,
     pub household: HouseholdId,
     pub traits: Traits,
@@ -238,6 +240,11 @@ pub fn project_sim_inspection(
             });
             SimInspectionProjection {
                 id: sim.id,
+                display_name: context
+                    .identities
+                    .get(&sim.id)
+                    .map(|identity| identity.display_name.clone())
+                    .filter(|name| !name.is_empty()),
                 social_need: sim.social_need.value_at(GameTime::new(world.time.tick)),
                 household: sim.household,
                 traits: context.traits.get(&sim.id).copied().unwrap_or_default(),

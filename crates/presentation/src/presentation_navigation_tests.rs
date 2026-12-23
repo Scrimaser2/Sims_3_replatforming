@@ -3,6 +3,7 @@ use super::*;
 fn inspection(sim_id: SimId, region_residency: Option<RegionResidency>) -> SimInspectionProjection {
     SimInspectionProjection {
         id: sim_id,
+        display_name: None,
         social_need: 1.0,
         household: HouseholdId(1),
         traits: Traits::default(),

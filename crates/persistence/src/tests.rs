@@ -1,5 +1,5 @@
 use super::*;
-use replatform_simulation::{trace_tick, Scheduler, TraceEvent, TICKS_PER_SECOND};
+use replatform_simulation::{trace_tick, Scheduler, SimIdentity, TraceEvent, TICKS_PER_SECOND};
 
 fn fixture() -> (WorldState, SimulationContext) {
     (

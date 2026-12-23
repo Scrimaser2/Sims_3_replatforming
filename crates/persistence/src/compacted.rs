@@ -53,6 +53,8 @@ pub struct CompactedSnapshot {
     pub autonomous_birth_last: BTreeMap<RelationshipKey, Tick>,
     #[serde(default)]
     pub estate_decisions: BTreeMap<SimId, replatform_simulation::EstateDecision>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub identities: BTreeMap<SimId, replatform_simulation::SimIdentity>,
     pub traits: BTreeMap<SimId, Traits>,
     pub relationships: BTreeMap<RelationshipKey, RelationshipState>,
     #[serde(default)]
@@ -197,6 +199,7 @@ pub fn compact(
         autonomous_mortality: payload.context.autonomous_mortality.clone(),
         autonomous_birth_last: payload.context.autonomous_birth_last.clone(),
         estate_decisions: payload.context.estate_decisions.clone(),
+        identities: payload.context.identities.clone(),
         traits: payload.context.traits.clone(),
         relationships: payload.context.relationships.clone(),
         social_decay_last: payload.context.social_decay_last.clone(),
@@ -352,6 +355,7 @@ pub fn materialize_compacted(snapshot: &CompactedSnapshot) -> Result<SavePayload
             autonomous_birth_last: snapshot.autonomous_birth_last.clone(),
             estate_decisions: snapshot.estate_decisions.clone(),
             autonomous_decision_tick: None,
+            identities: snapshot.identities.clone(),
         },
         district: snapshot.district.clone(),
         streaming: None,
@@ -724,10 +728,18 @@ fn validate_compacted(
         || snapshot.activities.keys().any(|id| !sim_ids.contains(id))
         || snapshot.sim_lots.keys().any(|id| !sim_ids.contains(id))
         || snapshot.traits.keys().any(|id| !sim_ids.contains(id))
+        || snapshot.identities.keys().any(|id| !sim_ids.contains(id))
         || snapshot.emotions.keys().any(|id| !sim_ids.contains(id))
     {
         return Err(CompactionError::InvalidSnapshot(
             "compacted state references unknown Sim".to_owned(),
+        ));
+    }
+    if snapshot.identities.values().any(|identity| {
+        replatform_simulation::validate_persisted_display_name(&identity.display_name).is_err()
+    }) {
+        return Err(CompactionError::InvalidSnapshot(
+            "compacted identity has an invalid display name".to_owned(),
         ));
     }
     if snapshot

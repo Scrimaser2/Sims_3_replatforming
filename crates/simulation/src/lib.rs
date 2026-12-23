@@ -51,6 +51,8 @@ pub use actions::*;
 
 mod types;
 pub use types::*;
+mod identity;
+pub use identity::*;
 mod fixtures;
 pub use fixtures::*;
 

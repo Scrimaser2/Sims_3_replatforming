@@ -1458,3 +1458,27 @@ fn population_snapshot_roundtrips_cancelled_and_retry_state() {
     assert!(legacy.population.retry_attempts.is_empty());
     assert_eq!(legacy.population.pending.len(), 1);
 }
+
+#[test]
+fn next_sim_id_avoids_active_and_historical_ids_without_mutating() {
+    let mut world = demo_world();
+    let mut context = SimulationContext::new(SimulationSeed(7));
+    assert_eq!(next_sim_id(&world, &context), Some(SimId(2)));
+
+    context.lifecycle.records.insert(
+        SimId(5),
+        SimLifecycle {
+            birth_tick: Tick(0),
+            stage: LifeStage::Adult,
+            death_tick: Some(Tick(0)),
+            death_cause: Some(DeathCause::Natural),
+        },
+    );
+    assert_eq!(next_sim_id(&world, &context), Some(SimId(6)));
+
+    context.population.next_sim_id = 9;
+    assert_eq!(next_sim_id(&world, &context), Some(SimId(9)));
+    assert_eq!(context.population.next_sim_id, 9);
+    world.sims.push(child(9));
+    assert_eq!(next_sim_id(&world, &context), Some(SimId(10)));
+}

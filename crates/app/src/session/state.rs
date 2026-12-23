@@ -9,6 +9,7 @@ use crate::InteractionCoordinator;
 
 /// Canonical state the session owns. Every field has exactly one owner:
 /// `GameSession`.
+#[derive(Debug)]
 pub struct SessionState {
     pub world: WorldState,
     pub context: SimulationContext,

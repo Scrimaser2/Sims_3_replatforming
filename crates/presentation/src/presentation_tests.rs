@@ -17,6 +17,8 @@ mod navigation_feedback;
 mod panels;
 #[path = "presentation_schedule_tests.rs"]
 mod schedule;
+#[path = "presentation_setup_tests.rs"]
+mod setup;
 #[path = "presentation_sync_tests.rs"]
 mod sync;
 #[path = "presentation_view_tests.rs"]

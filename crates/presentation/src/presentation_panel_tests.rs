@@ -25,6 +25,7 @@ fn shell_frame() -> PresentationFrame {
         },
         vec![SimInspectionProjection {
             id: sim,
+            display_name: None,
             social_need: 0.75,
             household: HouseholdId(1),
             traits: Traits::default(),

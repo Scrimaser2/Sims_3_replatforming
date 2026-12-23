@@ -358,7 +358,13 @@ pub fn allocate_event_id(
     Ok(id)
 }
 
-fn next_sim_id_candidate(world: &WorldState, context: &SimulationContext) -> Option<SimId> {
+/// Next unused SimId without mutating the allocator.
+///
+/// The candidate is the maximum of active Sims, lifecycle records and the
+/// persisted `next_sim_id`, plus one. Callers that register the Sim advance
+/// `PopulationState.next_sim_id` after a successful commit, like birth
+/// processing does.
+pub fn next_sim_id(world: &WorldState, context: &SimulationContext) -> Option<SimId> {
     let max_existing = world
         .sims
         .iter()
@@ -806,8 +812,8 @@ fn apply_event(
             {
                 return Err(PopulationFailureCode::PolicyBoundExceeded);
             }
-            let child_id = next_sim_id_candidate(world, context)
-                .ok_or(PopulationFailureCode::AllocatorExhausted)?;
+            let child_id =
+                next_sim_id(world, context).ok_or(PopulationFailureCode::AllocatorExhausted)?;
             let child = Sim {
                 id: child_id,
                 household: *household_id,

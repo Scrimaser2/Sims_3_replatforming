@@ -12,20 +12,25 @@ mod external;
 mod intent;
 mod playable;
 mod projection;
+mod setup_flow;
 mod state;
 mod time;
 
 #[cfg(test)]
 mod command_tests;
 #[cfg(test)]
+mod setup_flow_tests;
+#[cfg(test)]
 mod tests;
 
 pub use assembly::build_alpha_session;
 pub use command::PlayerCommand;
+pub(crate) use external::playable_external;
 pub use external::{SessionExternalSystem, SessionStep};
 pub use intent::{cancel_front_queued, queue_action};
 pub use playable::{run_playable_session_day, PlayableSessionError, PlayableSessionReport};
 pub use projection::{SemanticProjection, TransientBoundary};
+pub(crate) use setup_flow::SetupFlow;
 pub use state::{ControlledScope, SessionError, SessionState, TransientRuntime};
 pub use time::MAX_TICKS_PER_ADVANCE;
 
@@ -48,6 +53,8 @@ pub struct GameSession {
     transients: TransientRuntime,
     external: Box<SessionExternalSystem>,
     frame_version: u64,
+    /// New-game draft; present until the first character is committed.
+    setup: Option<SetupFlow>,
 }
 
 impl GameSession {
@@ -66,6 +73,7 @@ impl GameSession {
             transients: TransientRuntime::default(),
             external,
             frame_version: 1,
+            setup: None,
         }
     }
 
@@ -204,6 +212,7 @@ impl GameSession {
             controlled_sim: self.controlled.sim,
             controlled_household: self.controlled.household,
             story_summary,
+            setup: self.setup.as_ref().map(|flow| flow.projection(&self.state)),
         }
     }
 

@@ -671,3 +671,62 @@ fn invalid_payload_does_not_mutate_live_state() {
     assert_eq!(world, original_world);
     assert_eq!(context.snapshot(), original_context);
 }
+
+#[test]
+fn identity_roundtrips_and_stays_absent_when_empty() {
+    let (world, mut context) = fixture();
+    let empty = encode(snapshot(&world, &context, None, None)).unwrap();
+    let empty_value: serde_json::Value = serde_json::from_slice(&empty).unwrap();
+    assert!(empty_value["payload"]["context"]
+        .get("identities")
+        .is_none());
+    assert!(decode(&empty).unwrap().context.identities.is_empty());
+
+    context.identities.insert(
+        SimId(1),
+        SimIdentity {
+            display_name: "Ada".to_owned(),
+        },
+    );
+    let restored =
+        restore(decode(&encode(snapshot(&world, &context, None, None)).unwrap()).unwrap()).unwrap();
+    assert_eq!(restored.context.identities, context.identities);
+}
+
+#[test]
+fn save_rejects_unknown_or_malformed_identity() {
+    let (world, mut context) = fixture();
+    context.identities.insert(
+        SimId(99),
+        SimIdentity {
+            display_name: "Ghost".to_owned(),
+        },
+    );
+    assert!(matches!(
+        encode(snapshot(&world, &context, None, None)),
+        Err(SaveError::InvalidPayload(_))
+    ));
+
+    context.identities.clear();
+    context.identities.insert(
+        SimId(1),
+        SimIdentity {
+            display_name: "x".repeat(replatform_simulation::MAX_DISPLAY_NAME_CHARS + 1),
+        },
+    );
+    assert!(matches!(
+        encode(snapshot(&world, &context, None, None)),
+        Err(SaveError::InvalidPayload(_))
+    ));
+
+    context.identities.insert(
+        SimId(1),
+        SimIdentity {
+            display_name: "bad\nname".to_owned(),
+        },
+    );
+    assert!(matches!(
+        encode(snapshot(&world, &context, None, None)),
+        Err(SaveError::InvalidPayload(_))
+    ));
+}

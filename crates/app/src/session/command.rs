@@ -7,17 +7,19 @@
 
 use replatform_presentation::{
     HouseholdControlRejection, IntentOutcome, PlayerCancelRejection, PlayerQueueRejection,
-    SaveLoadRejection, TimeControl, UiIntent,
+    SaveLoadRejection, SetupIntent, TimeControl, UiIntent,
 };
 use replatform_simulation::{ActionKind, HouseholdId, SimId};
 
-use super::{intent, time, GameSession, SessionError};
+use super::{intent, setup_flow, time, GameSession, SessionError};
 
 /// Normalized player command applied by `GameSession`.
 ///
 /// Commands carry explicit targets instead of resolving "the controlled Sim"
 /// at application time, so validation and tests can name exactly what changes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Setup commands carry presentation's `Copy` setup vocabulary; the draft they
+/// edit belongs to the session.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PlayerCommand {
     TogglePause,
     SetSpeed(u8),
@@ -28,6 +30,7 @@ pub enum PlayerCommand {
     ControlHousehold(HouseholdId),
     Save,
     Load,
+    Setup(SetupIntent),
 }
 
 /// Maps a presentation intent to a command.
@@ -60,6 +63,7 @@ pub(crate) fn command_from_intent(
         UiIntent::SwitchHousehold(household) => Ok(PlayerCommand::ControlHousehold(household)),
         UiIntent::Save => Ok(PlayerCommand::Save),
         UiIntent::Load => Ok(PlayerCommand::Load),
+        UiIntent::Setup(intent) => Ok(PlayerCommand::Setup(intent)),
         // Panel state belongs to presentation and is consumed before the
         // driver; reaching the session is a boundary violation, not a command.
         UiIntent::OpenPanel(_) => Err(IntentOutcome::PresentationOnly),
@@ -122,6 +126,7 @@ pub(crate) fn apply_command(session: &mut GameSession, command: PlayerCommand) -
         },
         PlayerCommand::Save => IntentOutcome::SaveRejected(SaveLoadRejection::NotYetAvailable),
         PlayerCommand::Load => IntentOutcome::LoadRejected(SaveLoadRejection::NotYetAvailable),
+        PlayerCommand::Setup(intent) => setup_flow::apply_setup_intent(session, intent),
     }
 }
 

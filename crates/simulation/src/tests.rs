@@ -56,6 +56,8 @@ mod genealogy;
 mod household;
 #[path = "test_modules/household_join.rs"]
 mod household_join;
+#[path = "test_modules/identity.rs"]
+mod identity;
 #[path = "test_modules/lifecycle.rs"]
 mod lifecycle;
 #[path = "test_modules/policy.rs"]

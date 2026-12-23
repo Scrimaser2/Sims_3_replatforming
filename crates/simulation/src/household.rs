@@ -19,6 +19,14 @@ pub struct HouseholdJoinRequest {
     pub member_id: SimId,
 }
 
+/// Request to create one household with a home lot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HouseholdRegistration {
+    pub household: HouseholdId,
+    pub home_lot: LotId,
+    pub topology_epoch: u64,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HouseholdTransitionError {
     UnknownSourceHousehold(HouseholdId),
@@ -208,22 +216,81 @@ pub fn split_household(
     if source_members.len() <= selected.len() {
         return Err(HouseholdTransitionError::EmptySourceHousehold);
     }
+    register_household(
+        world,
+        context,
+        &HouseholdRegistration {
+            household: request.destination_household,
+            home_lot: request.destination_home,
+            topology_epoch: request.topology_epoch,
+        },
+        known_lots,
+    )?;
+    for sim in &mut world.sims {
+        if selected.contains(&sim.id) {
+            sim.household = request.destination_household;
+        }
+    }
+    Ok(())
+}
+
+/// Allocates the next unused HouseholdId without mutating any state.
+///
+/// Households are never removed from a world (an emptied household is kept
+/// for its history and home), so `max + 1` cannot resurrect an earlier ID.
+/// Returns `None` when the ID space is exhausted.
+pub fn allocate_household_id(world: &WorldState) -> Option<HouseholdId> {
+    let mut candidate = world
+        .households
+        .iter()
+        .map(|household| household.id.0)
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)?;
+    while world
+        .households
+        .iter()
+        .any(|household| household.id.0 == candidate)
+    {
+        candidate = candidate.checked_add(1)?;
+    }
+    Some(HouseholdId(candidate))
+}
+
+/// Creates one household and assigns its home lot.
+///
+/// This is the single owner of a fresh household insert; `split_household`
+/// delegates its insert here after its member-selection checks. Validation
+/// before mutation mirrors the split path: known and unoccupied home, current
+/// topology epoch, population bound, transition capacity and existing
+/// household/economy invariants.
+pub fn register_household(
+    world: &mut WorldState,
+    context: &mut SimulationContext,
+    request: &HouseholdRegistration,
+    known_lots: Option<&BTreeSet<LotId>>,
+) -> Result<(), HouseholdTransitionError> {
+    if world
+        .households
+        .iter()
+        .any(|household| household.id == request.household)
+    {
+        return Err(HouseholdTransitionError::DuplicateDestinationHousehold(
+            request.household,
+        ));
+    }
     let Some(known_lots) = known_lots else {
         return Err(HouseholdTransitionError::MissingKnownLots);
     };
-    if !known_lots.contains(&request.destination_home) {
-        return Err(HouseholdTransitionError::UnknownHomeLot(
-            request.destination_home,
-        ));
+    if !known_lots.contains(&request.home_lot) {
+        return Err(HouseholdTransitionError::UnknownHomeLot(request.home_lot));
     }
     if context
         .household_homes
         .values()
-        .any(|home_lot| *home_lot == request.destination_home)
+        .any(|home_lot| *home_lot == request.home_lot)
     {
-        return Err(HouseholdTransitionError::OccupiedHomeLot(
-            request.destination_home,
-        ));
+        return Err(HouseholdTransitionError::OccupiedHomeLot(request.home_lot));
     }
     if context.population.policy.topology_epoch != Some(request.topology_epoch) {
         return Err(HouseholdTransitionError::StaleTopology);
@@ -245,18 +312,12 @@ pub fn split_household(
     if crate::validate_economy_state(world, context).is_err() {
         return Err(HouseholdTransitionError::InvalidEconomyState);
     }
-
     world.households.push(crate::Household {
-        id: request.destination_household,
+        id: request.household,
     });
-    for sim in &mut world.sims {
-        if selected.contains(&sim.id) {
-            sim.household = request.destination_household;
-        }
-    }
     context
         .household_homes
-        .insert(request.destination_household, request.destination_home);
+        .insert(request.household, request.home_lot);
     Ok(())
 }
 

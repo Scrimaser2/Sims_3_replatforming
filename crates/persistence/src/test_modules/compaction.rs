@@ -585,3 +585,34 @@ fn legacy_compacted_sim_without_social_need_uses_social_default() {
     assert_eq!(social_need.value, 1.0);
     assert_eq!(social_need.rate_per_tick, -0.00005);
 }
+
+#[test]
+fn compacted_roundtrip_preserves_identity_and_rejects_unknown_sim() {
+    let (world, mut context) = fixture();
+    context.identities.insert(
+        SimId(1),
+        SimIdentity {
+            display_name: "Ada".to_owned(),
+        },
+    );
+    let payload = snapshot(&world, &context, None, None);
+    let compacted = compact(
+        &payload,
+        Vec::new(),
+        Vec::new(),
+        CompactionPolicy::default(),
+    )
+    .unwrap();
+    assert_eq!(compacted.identities, context.identities);
+    let materialized = materialize_compacted(&compacted).unwrap();
+    assert_eq!(materialized.context.identities, context.identities);
+
+    let mut tampered = compacted;
+    tampered.identities.insert(
+        SimId(99),
+        SimIdentity {
+            display_name: "Ghost".to_owned(),
+        },
+    );
+    assert!(materialize_compacted(&tampered).is_err());
+}

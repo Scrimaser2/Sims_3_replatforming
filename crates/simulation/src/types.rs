@@ -615,6 +615,10 @@ pub struct SimulationContextSnapshot {
     /// continuation cannot silently change autonomous career decisions.
     #[serde(default)]
     pub autonomous_decision_tick: Option<Tick>,
+    /// Optional per-Sim identity. Appended last and skipped when empty so a
+    /// legacy artifact re-encodes to its original bytes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub identities: BTreeMap<SimId, SimIdentity>,
 }
 
 pub struct SimulationContext {
@@ -651,6 +655,7 @@ pub struct SimulationContext {
     pub autonomous_birth_last: BTreeMap<RelationshipKey, Tick>,
     pub estate_decisions: BTreeMap<SimId, EstateDecision>,
     pub(crate) autonomous_decision_tick: Option<Tick>,
+    pub identities: BTreeMap<SimId, SimIdentity>,
 }
 
 impl fmt::Debug for SimulationContext {
@@ -708,6 +713,7 @@ impl SimulationContext {
             autonomous_birth_last: BTreeMap::new(),
             estate_decisions: BTreeMap::new(),
             autonomous_decision_tick: None,
+            identities: BTreeMap::new(),
         }
     }
 
@@ -750,6 +756,7 @@ impl SimulationContext {
             autonomous_birth_last: self.autonomous_birth_last.clone(),
             estate_decisions: self.estate_decisions.clone(),
             autonomous_decision_tick: self.autonomous_decision_tick,
+            identities: self.identities.clone(),
         }
     }
 
@@ -790,6 +797,7 @@ impl SimulationContext {
             autonomous_birth_last: snapshot.autonomous_birth_last,
             estate_decisions: snapshot.estate_decisions,
             autonomous_decision_tick: snapshot.autonomous_decision_tick,
+            identities: snapshot.identities,
         }
     }
 }

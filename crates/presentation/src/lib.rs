@@ -10,6 +10,7 @@ mod hud;
 mod pacing;
 mod projection;
 mod session;
+mod setup;
 
 pub(crate) use hud::*;
 
@@ -20,6 +21,7 @@ pub use session::{
     NextEventReason, PanelKind, PresentationFrame, SaveLoadRejection, SessionDriver,
     SessionDriverResource, TimeControl, TimeControlError, UiIntent,
 };
+pub use setup::{SetupIntent, SetupNameEdit, SetupProjection, SetupRejection};
 
 const CONTROL_PANEL_MARGIN_PX: f32 = 12.0;
 const CONTROL_PANEL_WIDTH_PX: f32 = 340.0;
@@ -143,6 +145,10 @@ impl CurrentPresentation {
             .map_or(TimeControl::X1, |frame| frame.time_control)
     }
 
+    fn setup(&self) -> Option<&SetupProjection> {
+        self.frame.as_ref().and_then(|frame| frame.setup.as_ref())
+    }
+
     /// Lot currently rendered by the scene.
     ///
     /// Follows the controlled Sim, then the controlled household's home,
@@ -203,12 +209,16 @@ fn configure_presentation_schedule(app: &mut App) -> &mut App {
     app.add_systems(
         Update,
         (
-            handle_keyboard_controls,
-            handle_ui_commands,
-            apply_pending_commands,
-            apply_panel_visibility,
-            advance_session,
-            refresh_projection,
+            (
+                handle_keyboard_controls,
+                handle_setup_text_input,
+                handle_ui_commands,
+                apply_pending_commands,
+                apply_panel_visibility,
+                advance_session,
+                refresh_projection,
+                refresh_setup_panel,
+            ),
             refresh_hud,
             refresh_needs_panel,
             refresh_queue_panel,
@@ -265,6 +275,10 @@ fn handle_keyboard_controls(
     current: Res<CurrentPresentation>,
     mut pending: ResMut<PendingCommands>,
 ) {
+    // The setup form owns keyboard input while it is active.
+    if current.setup().is_some() {
+        return;
+    }
     if keys.just_pressed(KeyCode::Space) {
         pending.0.push(UiIntent::TogglePause);
     }
@@ -366,11 +380,17 @@ fn refresh_projection(
 /// maps canonical positions into presentation coordinates.
 fn update_camera_controls(
     keys: Res<ButtonInput<KeyCode>>,
+    current: Res<CurrentPresentation>,
     mut wheel: EventReader<MouseWheel>,
     mut cameras: Query<(&mut Transform, &mut OrthographicProjection), With<Camera2d>>,
     real_time: Res<Time<Real>>,
     windows: Query<&Window, With<PrimaryWindow>>,
 ) {
+    // WASD belongs to the setup name field while the form is active.
+    if current.setup().is_some() {
+        wheel.clear();
+        return;
+    }
     let wheel_events: Vec<_> = wheel.read().copied().collect();
     let Ok((mut transform, mut projection)) = cameras.get_single_mut() else {
         return;

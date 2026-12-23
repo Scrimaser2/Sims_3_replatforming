@@ -48,6 +48,12 @@ fn retirement_cleans_active_runtime_state_and_is_idempotent() {
         .insert(Tick(2), BTreeSet::from([SimId(2)]));
     context.sim_lots.insert(SimId(2), LotId(1));
     context.traits.insert(SimId(2), Traits::default());
+    context.identities.insert(
+        SimId(2),
+        SimIdentity {
+            display_name: "Retiring".to_owned(),
+        },
+    );
     world.sim_positions.insert(SimId(2), CellId(1));
     let mut trace = SimulationTrace::default();
 
@@ -76,6 +82,7 @@ fn retirement_cleans_active_runtime_state_and_is_idempotent() {
         .values()
         .flatten()
         .any(|id| *id == SimId(2)));
+    assert!(!context.identities.contains_key(&SimId(2)));
     assert_eq!(
         context.lifecycle.records[&SimId(2)].death_cause,
         Some(DeathCause::Scenario)

@@ -30,6 +30,7 @@ pub mod playable_save_load;
 pub mod relationship_policy;
 pub mod remote_social;
 pub mod session;
+pub mod setup;
 pub mod story_progression;
 
 pub use daily::{

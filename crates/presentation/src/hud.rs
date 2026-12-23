@@ -8,7 +8,9 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
-use replatform_simulation::SimId;
+use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::ButtonState;
+use replatform_simulation::{SimId, TraitKind};
 use replatform_world::{RegionId, RegionResidency};
 
 use super::*;
@@ -126,6 +128,28 @@ pub(crate) struct NotificationsLabel;
 #[derive(Component)]
 pub(crate) struct OverviewLabel;
 
+/// Root of the new-game setup form; hidden once setup completes.
+#[derive(Component)]
+pub(crate) struct SetupSection;
+
+/// One dynamic setup text slot (one query keeps mutable Text access disjoint).
+#[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SetupText {
+    Name,
+    Trait(TraitKind),
+    Household,
+    Home,
+    Feedback,
+}
+
+/// Container whose children are rebuilt when household choices change.
+#[derive(Component)]
+pub(crate) struct SetupHouseholdList;
+
+/// Container whose children are rebuilt when free lots change.
+#[derive(Component)]
+pub(crate) struct SetupHomeList;
+
 /// Latest typed player-command outcome shown in the HUD.
 ///
 /// Field `0` is the rendered message; field `1` is a change generation used
@@ -167,6 +191,13 @@ pub(crate) fn format_intent_outcome(outcome: &IntentOutcome) -> String {
         IntentOutcome::LoadRejected(reason) => {
             format!("Load unavailable: {reason:?} (TASK-143)")
         }
+        IntentOutcome::SetupChanged => "Setup: draft updated".to_owned(),
+        IntentOutcome::SetupCompleted {
+            household,
+            controlled,
+        } => format!("New game: household {household:?}, controlling {controlled:?}"),
+        IntentOutcome::SetupRejected(rejection) => format!("Setup rejected: {rejection:?}"),
+        IntentOutcome::SetupCancelled => "Setup cancelled".to_owned(),
         IntentOutcome::PresentationOnly => "UI-only action".to_owned(),
     }
 }
@@ -193,6 +224,112 @@ pub(crate) fn setup_ui(mut commands: Commands) {
         .with_children(|panel| {
             panel.spawn((Text::new("REPLATFORM  •  ALPHA"), text_style(19.0)));
             panel.spawn((Text::new("Tick 0 | 1x"), text_style(15.0), ClockLabel));
+
+            panel
+                .spawn((
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(4.0),
+                        width: Val::Percent(100.0),
+                        ..default()
+                    },
+                    SetupSection,
+                ))
+                .with_children(|section| {
+                    section.spawn((Text::new("New game setup"), text_style(16.0)));
+                    section.spawn((
+                        Text::new("Name: ▌"),
+                        text_style(PANEL_TEXT_SIZE),
+                        SetupText::Name,
+                    ));
+                    section
+                        .spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            column_gap: Val::Px(6.0),
+                            ..default()
+                        })
+                        .with_children(|row| {
+                            button(
+                                row,
+                                "Backspace",
+                                UiIntent::Setup(SetupIntent::Name(SetupNameEdit::Backspace)),
+                            );
+                            button(
+                                row,
+                                "Clear",
+                                UiIntent::Setup(SetupIntent::Name(SetupNameEdit::Clear)),
+                            );
+                        });
+                    for kind in [
+                        TraitKind::Empathy,
+                        TraitKind::Assertiveness,
+                        TraitKind::Sociability,
+                        TraitKind::Honesty,
+                        TraitKind::Temper,
+                    ] {
+                        section
+                            .spawn(Node {
+                                flex_direction: FlexDirection::Row,
+                                column_gap: Val::Px(6.0),
+                                align_items: AlignItems::Center,
+                                ..default()
+                            })
+                            .with_children(|row| {
+                                row.spawn((
+                                    Text::new(format!("{} 0", trait_label(kind))),
+                                    text_style(PANEL_TEXT_SIZE),
+                                    SetupText::Trait(kind),
+                                ));
+                                button(
+                                    row,
+                                    "-",
+                                    UiIntent::Setup(SetupIntent::Trait { kind, delta: -10 }),
+                                );
+                                button(
+                                    row,
+                                    "+",
+                                    UiIntent::Setup(SetupIntent::Trait { kind, delta: 10 }),
+                                );
+                            });
+                    }
+                    section.spawn((
+                        Text::new("Household: new"),
+                        text_style(PANEL_TEXT_SIZE),
+                        SetupText::Household,
+                    ));
+                    section.spawn((
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            row_gap: Val::Px(4.0),
+                            ..default()
+                        },
+                        SetupHouseholdList,
+                    ));
+                    section.spawn((
+                        Text::new("Home lot: -"),
+                        text_style(PANEL_TEXT_SIZE),
+                        SetupText::Home,
+                    ));
+                    section.spawn((
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            row_gap: Val::Px(4.0),
+                            ..default()
+                        },
+                        SetupHomeList,
+                    ));
+                    section
+                        .spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            column_gap: Val::Px(6.0),
+                            ..default()
+                        })
+                        .with_children(|row| {
+                            button(row, "Start game", UiIntent::Setup(SetupIntent::Start));
+                            button(row, "Cancel", UiIntent::Setup(SetupIntent::Cancel));
+                        });
+                    section.spawn((Text::new(""), text_style(12.0), SetupText::Feedback));
+                });
 
             panel.spawn((Text::new("Selected Sim"), text_style(15.0)));
             panel.spawn((Text::new("Loading…"), text_style(14.0), SimDetails));
@@ -624,6 +761,7 @@ pub(crate) fn refresh_sim_buttons(
     for sim in current.sims() {
         sim.id.0.hash(&mut hasher);
         sim.household.0.hash(&mut hasher);
+        sim.display_name.hash(&mut hasher);
     }
     let signature = hasher.finish();
     if *cached == Some(signature) {
@@ -637,9 +775,13 @@ pub(crate) fn refresh_sim_buttons(
     let sims = current.sims().to_vec();
     commands.entity(list).with_children(|parent| {
         for sim in &sims {
+            let identity = sim.display_name.as_deref().map_or_else(
+                || format!("Sim {}", sim.id.0),
+                |name| format!("{name}  •  Sim {}", sim.id.0),
+            );
             button(
                 parent,
-                &format!("Sim {}  •  Household {}", sim.id.0, sim.household.0),
+                &format!("{identity}  •  Household {}", sim.household.0),
                 UiIntent::Select(sim.id),
             );
         }
@@ -803,9 +945,12 @@ pub(crate) fn refresh_hud(
                         )
                     },
                 );
+                let identity = sim.display_name.as_deref().map_or_else(
+                    || format!("Sim {}", sim.id.0),
+                    |name| format!("{name} (Sim {})", sim.id.0),
+                );
                 format!(
-                    "Sim {}\nHousehold {}\nHunger {:.2}  Social {:.2}\nTraits E{} A{} S{} H{} T{}\nEmotions {}\nQueue {}\nLocation {}",
-                    sim.id.0,
+                    "{identity}\nHousehold {}\nHunger {:.2}  Social {:.2}\nTraits E{} A{} S{} H{} T{}\nEmotions {}\nQueue {}\nLocation {}",
                     sim.household.0,
                     hunger,
                     sim.social_need,
@@ -855,5 +1000,155 @@ pub(crate) fn refresh_hud(
             }
             NavigationFeedback::Unavailable => "Navigation: location unavailable".to_owned(),
         };
+    }
+}
+
+fn trait_label(kind: TraitKind) -> &'static str {
+    match kind {
+        TraitKind::Empathy => "Empathy",
+        TraitKind::Assertiveness => "Assertiveness",
+        TraitKind::Sociability => "Sociability",
+        TraitKind::Honesty => "Honesty",
+        TraitKind::Temper => "Temper",
+    }
+}
+
+/// Renders the setup draft into the form, hides it after completion and
+/// rebuilds the household/home button lists only when their content changes.
+pub(crate) fn refresh_setup_panel(
+    mut commands: Commands,
+    current: Res<CurrentPresentation>,
+    mut sections: Query<&mut Node, With<SetupSection>>,
+    mut texts: Query<(&SetupText, &mut Text)>,
+    household_lists: Query<Entity, With<SetupHouseholdList>>,
+    home_lists: Query<Entity, With<SetupHomeList>>,
+    mut cached: Local<Option<u64>>,
+) {
+    if !current.is_changed() {
+        return;
+    }
+    let setup = current.setup().cloned();
+    for mut node in &mut sections {
+        node.display = if setup.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    let Some(setup) = setup else {
+        *cached = None;
+        return;
+    };
+    for (slot, mut text) in &mut texts {
+        text.0 = match slot {
+            SetupText::Name => format!("Name: {}▌", setup.display_name),
+            SetupText::Trait(kind) => {
+                format!("{} {}", trait_label(*kind), setup.traits.value(*kind))
+            }
+            SetupText::Household => match setup.household {
+                None => "Household: new".to_owned(),
+                Some(household) => format!("Household: {} (existing)", household.0),
+            },
+            SetupText::Home => setup.home_lot.map_or_else(
+                || "Home lot: -".to_owned(),
+                |lot| format!("Home lot: {}", lot.0),
+            ),
+            SetupText::Feedback => setup
+                .last_rejection
+                .map_or_else(String::new, |rejection| format!("{rejection:?}")),
+        };
+    }
+    let mut hasher = DefaultHasher::new();
+    setup.household.hash(&mut hasher);
+    setup.existing_households.hash(&mut hasher);
+    setup.home_lot.hash(&mut hasher);
+    setup.free_lots.hash(&mut hasher);
+    let signature = hasher.finish();
+    if *cached == Some(signature) {
+        return;
+    }
+    *cached = Some(signature);
+    if let Ok(list) = household_lists.get_single() {
+        commands.entity(list).despawn_descendants();
+        let households = setup.existing_households.clone();
+        let selected = setup.household;
+        commands.entity(list).with_children(|parent| {
+            let marker = if selected.is_none() {
+                "  •  selected"
+            } else {
+                ""
+            };
+            button(
+                parent,
+                &format!("New household{marker}"),
+                UiIntent::Setup(SetupIntent::Household(None)),
+            );
+            for household in households {
+                let marker = if selected == Some(household) {
+                    "  •  selected"
+                } else {
+                    ""
+                };
+                button(
+                    parent,
+                    &format!("Household {}{marker}", household.0),
+                    UiIntent::Setup(SetupIntent::Household(Some(household))),
+                );
+            }
+        });
+    }
+    if let Ok(list) = home_lists.get_single() {
+        commands.entity(list).despawn_descendants();
+        let lots = setup.free_lots.clone();
+        let selected = setup.home_lot;
+        commands.entity(list).with_children(|parent| {
+            for lot in lots {
+                let marker = if selected == Some(lot) {
+                    "  •  selected"
+                } else {
+                    ""
+                };
+                button(
+                    parent,
+                    &format!("Lot {}{marker}", lot.0),
+                    UiIntent::Setup(SetupIntent::Home(lot)),
+                );
+            }
+        });
+    }
+}
+
+/// Bounded text input for the setup name field.
+///
+/// While setup is active, game hotkeys are suppressed by
+/// `handle_keyboard_controls`; here Bevy's logical key events become the same
+/// `Copy` setup intents as the buttons. The application owns the length bound.
+pub(crate) fn handle_setup_text_input(
+    mut keyboard: EventReader<KeyboardInput>,
+    current: Res<CurrentPresentation>,
+    mut pending: ResMut<PendingCommands>,
+) {
+    let setup_active = current.setup().is_some();
+    for event in keyboard.read() {
+        if !setup_active || event.state != ButtonState::Pressed || event.repeat {
+            continue;
+        }
+        match &event.logical_key {
+            Key::Character(text) => {
+                for character in text.chars().filter(|character| !character.is_control()) {
+                    pending
+                        .0
+                        .push(UiIntent::Setup(SetupIntent::Name(SetupNameEdit::Push(
+                            character,
+                        ))));
+                }
+            }
+            Key::Backspace => pending
+                .0
+                .push(UiIntent::Setup(SetupIntent::Name(SetupNameEdit::Backspace))),
+            Key::Enter => pending.0.push(UiIntent::Setup(SetupIntent::Start)),
+            Key::Escape => pending.0.push(UiIntent::Setup(SetupIntent::Cancel)),
+            _ => {}
+        }
     }
 }

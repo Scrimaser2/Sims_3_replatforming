@@ -227,3 +227,105 @@ fn household_validation_rejects_duplicate_home_lots() {
         Err(HouseholdValidationError::DuplicateHomeLot(LotId(1)))
     );
 }
+
+#[test]
+fn register_household_creates_home_and_rejects_invalid_requests() {
+    let mut world = demo_world();
+    let mut context = SimulationContext::new(SimulationSeed(3));
+    context.population.policy.topology_epoch = Some(7);
+    context.population.policy.max_households = Some(2);
+    context.household_homes.insert(HouseholdId(1), LotId(1));
+    let known = BTreeSet::from([LotId(1), LotId(2), LotId(3)]);
+    let request = HouseholdRegistration {
+        household: HouseholdId(2),
+        home_lot: LotId(2),
+        topology_epoch: 7,
+    };
+    let before_world = world.clone();
+    let before_context = context.snapshot();
+
+    assert_eq!(
+        register_household(&mut world, &mut context, &request, None),
+        Err(HouseholdTransitionError::MissingKnownLots)
+    );
+    assert_eq!(
+        register_household(
+            &mut world,
+            &mut context,
+            &HouseholdRegistration {
+                home_lot: LotId(99),
+                ..request
+            },
+            Some(&known)
+        ),
+        Err(HouseholdTransitionError::UnknownHomeLot(LotId(99)))
+    );
+    assert_eq!(
+        register_household(
+            &mut world,
+            &mut context,
+            &HouseholdRegistration {
+                home_lot: LotId(1),
+                ..request
+            },
+            Some(&known)
+        ),
+        Err(HouseholdTransitionError::OccupiedHomeLot(LotId(1)))
+    );
+    assert_eq!(
+        register_household(
+            &mut world,
+            &mut context,
+            &HouseholdRegistration {
+                topology_epoch: 6,
+                ..request
+            },
+            Some(&known)
+        ),
+        Err(HouseholdTransitionError::StaleTopology)
+    );
+    assert_eq!(
+        register_household(
+            &mut world,
+            &mut context,
+            &HouseholdRegistration {
+                household: HouseholdId(1),
+                ..request
+            },
+            Some(&known)
+        ),
+        Err(HouseholdTransitionError::DuplicateDestinationHousehold(
+            HouseholdId(1)
+        ))
+    );
+    assert_eq!(world, before_world);
+    assert_eq!(context.snapshot(), before_context);
+
+    register_household(&mut world, &mut context, &request, Some(&known)).unwrap();
+    assert_eq!(household_home(&context, HouseholdId(2)), Some(LotId(2)));
+    assert_eq!(
+        register_household(
+            &mut world,
+            &mut context,
+            &HouseholdRegistration {
+                household: HouseholdId(3),
+                home_lot: LotId(3),
+                topology_epoch: 7,
+            },
+            Some(&known)
+        ),
+        Err(HouseholdTransitionError::HouseholdCapacityExceeded)
+    );
+}
+
+#[test]
+fn allocate_household_id_is_monotonic_and_exhausts() {
+    let mut world = demo_world();
+    assert_eq!(allocate_household_id(&world), Some(HouseholdId(2)));
+    world.households.push(Household { id: HouseholdId(7) });
+    assert_eq!(allocate_household_id(&world), Some(HouseholdId(8)));
+    world.households.push(Household {
+        id: HouseholdId(u64::MAX),
+    });
+    assert_eq!(allocate_household_id(&world), None);
+}

@@ -13,7 +13,8 @@ use replatform_simulation::{ActionKind, HouseholdId, SimId, Tick};
 
 use crate::{
     OverviewProjection, PlayerCancelRejection, PlayerQueueOutcome, PlayerQueueRejection,
-    PresentationSnapshot, SimInspectionProjection, StoryEvent,
+    PresentationSnapshot, SetupIntent, SetupProjection, SetupRejection, SimInspectionProjection,
+    StoryEvent,
 };
 
 /// Speed/pause authority of a playable session.
@@ -111,6 +112,8 @@ pub enum UiIntent {
     /// Save/load intents exist in the shell but are implemented by TASK-143.
     Save,
     Load,
+    /// Edit or start the new-game setup form.
+    Setup(SetupIntent),
     /// Toggle a HUD section; consumed by presentation, never forwarded.
     OpenPanel(PanelKind),
 }
@@ -129,6 +132,17 @@ pub enum IntentOutcome {
     HouseholdRejected(HouseholdControlRejection),
     SaveRejected(SaveLoadRejection),
     LoadRejected(SaveLoadRejection),
+    /// One setup edit was accepted into the draft.
+    SetupChanged,
+    /// Setup completed and the session now has a playable household.
+    SetupCompleted {
+        household: HouseholdId,
+        controlled: SimId,
+    },
+    /// Setup edit or start was rejected; canonical state is unchanged.
+    SetupRejected(SetupRejection),
+    /// The draft was discarded.
+    SetupCancelled,
     /// Defensive no-op for an intent that belongs to presentation. The GUI
     /// consumes these before the driver; reaching the session changes nothing.
     PresentationOnly,
@@ -197,6 +211,8 @@ pub struct PresentationFrame {
     pub controlled_sim: Option<SimId>,
     pub controlled_household: Option<HouseholdId>,
     pub story_summary: Option<String>,
+    /// Present while the session waits for new-game setup input.
+    pub setup: Option<SetupProjection>,
 }
 
 /// Read-only command/observation boundary implemented by the application.

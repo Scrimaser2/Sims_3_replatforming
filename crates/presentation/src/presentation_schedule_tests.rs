@@ -206,6 +206,7 @@ fn frame_with_sims(sim_ids: &[SimId], controlled_sim: Option<SimId>) -> Presenta
             .iter()
             .map(|id| SimInspectionProjection {
                 id: *id,
+                display_name: None,
                 social_need: 1.0,
                 household: HouseholdId(1),
                 traits: Traits::default(),
@@ -221,6 +222,7 @@ fn frame_with_sims(sim_ids: &[SimId], controlled_sim: Option<SimId>) -> Presenta
         overview: OverviewProjection::default(),
         notifications: Vec::new(),
         story_summary: None,
+        setup: None,
     }
 }
 
@@ -247,6 +249,7 @@ fn empty_world_projection_and_setup_do_not_panic() {
             overview: OverviewProjection::default(),
             notifications: Vec::new(),
             story_summary: None,
+            setup: None,
         }),
     })
     .insert_resource(CameraFraming::default())

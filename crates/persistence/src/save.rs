@@ -655,6 +655,8 @@ pub fn validate(payload: &SavePayload) -> Result<(), SaveError> {
         .map(|district| district.lots.keys().copied().collect::<BTreeSet<_>>());
     validate_work_state(&payload.world, &context)
         .map_err(|error| SaveError::InvalidPayload(error.to_owned()))?;
+    replatform_simulation::validate_identity_state(&payload.world, &context)
+        .map_err(|error| SaveError::InvalidPayload(error.to_owned()))?;
     validate_economy_state(&payload.world, &context)
         .map_err(|error| SaveError::InvalidPayload(error.to_owned()))?;
     validate_lifecycle_state(&payload.world, &context)
@@ -799,6 +801,7 @@ pub fn validate(payload: &SavePayload) -> Result<(), SaveError> {
     }
     validate_sim_map(&sim_ids, payload.context.activities.keys(), "activity")?;
     validate_sim_map(&sim_ids, payload.context.traits.keys(), "trait")?;
+    validate_sim_map(&sim_ids, payload.context.identities.keys(), "identity")?;
     validate_sim_map(&sim_ids, payload.context.emotions.keys(), "emotion")?;
     validate_sim_map(&sim_ids, payload.context.sim_lots.keys(), "lot")?;
     for key in payload.context.relationships.keys() {
