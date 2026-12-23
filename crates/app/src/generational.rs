@@ -423,7 +423,7 @@ pub fn run_autonomous_generational_pre_adult_scenario(
             household: HouseholdId(1),
             ..template.clone()
         };
-        sim.social_need = Motive::new(0.2, 0.0, world.time);
+        sim.needs.social = Motive::new(0.2, 0.0, world.time);
         register_birth(&mut world, &mut context, sim, Tick(0))
             .map_err(|_| "parent lifecycle registration failed")?;
         context.sim_lots.insert(id, LotId(2));

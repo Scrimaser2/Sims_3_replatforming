@@ -3,11 +3,11 @@
 
 use replatform_simulation::{
     Action, ActionKind, ActionStatus, ActivityLevel, DailyPhase, EmotionKind, HouseholdId, LotId,
-    SimId, SimulationContext, SimulationTrace, SocialInteractionKind, TraceEvent, WorldObjectKind,
-    WorldState, SOCIAL_NEED_INTENT_THRESHOLD,
+    NeedKind, SimId, SimulationContext, SimulationTrace, SocialInteractionKind, TraceEvent,
+    WorldObjectKind, WorldState, SOCIAL_NEED_INTENT_THRESHOLD,
 };
 
-pub const HUNGER_PLAN_THRESHOLD: f32 = 0.4;
+pub const HUNGER_PLAN_THRESHOLD: f32 = NeedKind::Hunger.profile().urgency_threshold;
 pub const MAX_PLAN_LENGTH: usize = 3;
 pub const MAX_ACTION_QUEUE_LENGTH: usize = 3;
 
@@ -243,8 +243,12 @@ fn explained(
             sim_id,
             tick: world.time.tick,
             reason,
-            hunger_milli: sim.map_or(0, |sim| to_milli(sim.hunger.value_at(world.time))),
-            social_need_milli: sim.map_or(0, |sim| to_milli(sim.social_need.value_at(world.time))),
+            hunger_milli: sim.map_or(0, |sim| {
+                to_milli(sim.needs.value(NeedKind::Hunger, world.time))
+            }),
+            social_need_milli: sim.map_or(0, |sim| {
+                to_milli(sim.needs.value(NeedKind::Social, world.time))
+            }),
             sociability: traits.sociability,
             emotion_pressure: diagnostic_pressure,
         },
@@ -339,7 +343,10 @@ impl Planner {
                 social_need: SOCIAL_NEED_INTENT_THRESHOLD,
             }
         };
-        if sim.hunger.value_at(world.time) >= thresholds.hunger_priority {
+        if sim
+            .needs
+            .meets_threshold(NeedKind::Hunger, world.time, thresholds.hunger_priority)
+        {
             if let Some(intent) = self.choose_social_intent_at_threshold(
                 world,
                 context,
@@ -449,7 +456,9 @@ impl Planner {
         social_need_threshold: f32,
     ) -> Option<SocialInteractionIntent> {
         let actor = world.sims.iter().find(|sim| sim.id == actor_id)?;
-        if actor.social_need.value_at(world.time) >= social_need_threshold
+        if actor
+            .needs
+            .meets_threshold(NeedKind::Social, world.time, social_need_threshold)
             || !is_socially_active(context, actor_id)
         {
             return None;
@@ -498,7 +507,7 @@ impl Planner {
     ) -> Option<ActionPlan> {
         let sim = world.sims.iter().find(|sim| sim.id == sim_id)?;
 
-        let hunger = sim.hunger.value_at(world.time);
+        let hunger = sim.needs.value(NeedKind::Hunger, world.time);
         let hunger_threshold = if use_trait_emotion_priority {
             decision_thresholds(context, sim_id, world.time.tick).hunger_priority
         } else {
@@ -518,7 +527,10 @@ impl Planner {
             typed_rejection_reasons: Vec::new(),
         };
 
-        if hunger < hunger_threshold {
+        if !sim
+            .needs
+            .meets_threshold(NeedKind::Hunger, world.time, hunger_threshold)
+        {
             if !has_food_object {
                 explanation.rejection_reasons.push("no_food_object");
                 explanation
@@ -734,8 +746,10 @@ mod tests {
             sims: vec![Sim {
                 id: SimId(1),
                 household: HouseholdId(1),
-                hunger: Motive::new(value, 0.0, GameTime::new(replatform_simulation::Tick(0))),
-                social_need: Motive::default(),
+                needs: replatform_simulation::Needs {
+                    hunger: Motive::new(value, 0.0, GameTime::new(replatform_simulation::Tick(0))),
+                    ..replatform_simulation::Needs::default()
+                },
                 actions: ActionQueue::new(),
                 next_action_id: 1,
             }],
@@ -831,7 +845,7 @@ mod tests {
         }
 
         assert!(world.sims[0].actions.is_empty());
-        assert_eq!(world.sims[0].hunger.value, 1.0);
+        assert_eq!(world.sims[0].needs.hunger.value, 1.0);
         assert!(trace.events().any(|event| event.name == "object_used"));
         assert!(trace.events().any(|event| event.name == "sleep_completed"));
     }

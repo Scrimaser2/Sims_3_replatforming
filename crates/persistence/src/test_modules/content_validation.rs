@@ -109,7 +109,7 @@ fn streaming_validation_rejects_unknown_district_region() {
 #[test]
 fn data_driven_effects_execute_against_live_simulation() {
     let (mut world, mut context) = fixture();
-    world.sims[0].hunger.value = 0.5;
+    world.sims[0].needs.hunger.value = 0.5;
     let action = DataDrivenAction {
         id: ContentId(7),
         name: "Recover".to_owned(),
@@ -117,7 +117,10 @@ fn data_driven_effects_execute_against_live_simulation() {
         target_required: false,
         effects: vec![
             ActionEffect::TraceMarker("recover".to_owned()),
-            ActionEffect::RestoreMotive { amount_milli: 250 },
+            ActionEffect::RestoreMotive {
+                need: replatform_simulation::NeedKind::Hunger,
+                amount_milli: 250,
+            },
         ],
     };
     let mut trace = SimulationTrace::default();
@@ -131,7 +134,7 @@ fn data_driven_effects_execute_against_live_simulation() {
         replatform_simulation::Tick(0),
     )
     .unwrap();
-    assert!(world.sims[0].hunger.value > 0.5);
+    assert!(world.sims[0].needs.hunger.value > 0.5);
     assert_eq!(trace.events().count(), 2);
     assert_eq!(
         query_content_events(&trace, Some(sim_id), Some(ContentId(7)), Some("recover")).len(),
@@ -211,21 +214,21 @@ fn validation_rejects_invalid_action_queue_and_motive_state() {
     ));
 
     let mut payload = snapshot(&world, &context, None, None);
-    payload.world.sims[0].hunger.value = f32::NAN;
+    payload.world.sims[0].needs.hunger.value = f32::NAN;
     assert!(matches!(
         encode(payload),
         Err(SaveError::InvalidPayload(message))
-            if message.contains("motive state is outside its valid range")
+            if message.contains("need state is outside its valid range")
     ));
 
-    // Both f32-carrying motive fields are validated, which is the invariant
-    // that makes the manual `Eq` impls on population types sound (M-S-08).
+    // Every need motive is validated, which is the invariant that makes the
+    // manual `Eq` impls on population types sound (M-S-08).
     let mut payload = snapshot(&world, &context, None, None);
-    payload.world.sims[0].social_need.value = f32::NAN;
+    payload.world.sims[0].needs.social.value = f32::NAN;
     assert!(matches!(
         encode(payload),
         Err(SaveError::InvalidPayload(message))
-            if message.contains("social need state is outside its valid range")
+            if message.contains("need state is outside its valid range")
     ));
 }
 
@@ -235,8 +238,7 @@ fn validation_rejects_non_canonical_relationship_keys() {
     world.sims.push(Sim {
         id: SimId(2),
         household: world.sims[0].household,
-        hunger: replatform_simulation::Motive::default(),
-        social_need: replatform_simulation::Motive::default(),
+        needs: replatform_simulation::Needs::default(),
         actions: std::collections::VecDeque::new(),
         next_action_id: 1,
     });
@@ -250,4 +252,36 @@ fn validation_rejects_non_canonical_relationship_keys() {
         Err(SaveError::InvalidPayload(message))
             if message.contains("relationship key is not canonical")
     ));
+}
+
+#[test]
+fn restore_motive_targets_the_declared_need_and_rejects_unknown_kinds() {
+    let (mut world, mut context) = fixture();
+    world.sims[0].needs.energy.value = 0.1;
+    let action = DataDrivenAction {
+        id: ContentId(8),
+        name: "Rest".to_owned(),
+        duration_ticks: 1,
+        target_required: false,
+        effects: vec![ActionEffect::RestoreMotive {
+            need: replatform_simulation::NeedKind::Energy,
+            amount_milli: 500,
+        }],
+    };
+    let sim_id = world.sims[0].id;
+    execute_data_action(
+        &mut world,
+        &mut context,
+        &mut SimulationTrace::default(),
+        &action,
+        sim_id,
+        replatform_simulation::Tick(0),
+    )
+    .unwrap();
+    assert!((world.sims[0].needs.energy.value - 0.6).abs() < f32::EPSILON);
+    assert_eq!(world.sims[0].needs.hunger.value, 1.0);
+
+    // A malformed kind is a typed decode rejection, never a silent Hunger.
+    let malformed = r#"{"RestoreMotive":{"need":"Comfort","amount_milli":250}}"#;
+    assert!(serde_json::from_str::<ActionEffect>(malformed).is_err());
 }

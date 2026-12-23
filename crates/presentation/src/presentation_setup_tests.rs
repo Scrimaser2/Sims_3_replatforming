@@ -198,6 +198,7 @@ fn inspection_projection_carries_the_authored_display_name() {
         &context,
         &DistrictLayout::default(),
         &StreamingState::default(),
+        &Default::default(),
     );
     assert_eq!(projected[0].display_name, Some("Ada".to_owned()));
 
@@ -207,6 +208,7 @@ fn inspection_projection_carries_the_authored_display_name() {
         &context,
         &DistrictLayout::default(),
         &StreamingState::default(),
+        &Default::default(),
     );
     assert_eq!(projected[0].display_name, None);
 }

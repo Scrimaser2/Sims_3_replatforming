@@ -3,7 +3,7 @@ use replatform_persistence::{
 };
 use replatform_simulation::{
     advance_autonomous_policy_system, demo_world, enqueue_event, process_due_events,
-    AutonomousBirthConfig, AutonomousPolicyStage, GameTime, HouseholdId, Motive, PopulationEvent,
+    AutonomousBirthConfig, AutonomousPolicyStage, GameTime, HouseholdId, Needs, PopulationEvent,
     PopulationEventId, PopulationEventKind, PopulationFailure, PopulationFailureCode,
     RelationshipKey, RelationshipState, SimId, SimulationContext, SimulationSeed, SimulationTrace,
     Tick, WorldState,
@@ -120,8 +120,7 @@ fn run_birth_residual_risk_once(
     world.sims.push(replatform_simulation::Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::full_at(world.time),
         actions: template.actions.clone(),
         next_action_id: 1,
     });
@@ -138,7 +137,7 @@ fn run_birth_residual_risk_once(
             },
         );
         if let Some(sim) = world.sims.iter_mut().find(|sim| sim.id == id) {
-            sim.social_need = Motive::default();
+            sim.needs.social = replatform_simulation::Needs::default().social;
         }
     }
     context.relationships.insert(

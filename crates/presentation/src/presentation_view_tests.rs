@@ -11,7 +11,7 @@ fn snapshot_at_cells(cells: &[u32]) -> PresentationSnapshot {
             .enumerate()
             .map(|(index, cell)| SimProjection {
                 id: SimId(index as u64 + 1),
-                hunger: 0.5,
+                needs: NeedValues::full(0.5),
                 location: Some(WorldLocation {
                     region_id: RegionId(1),
                     lot_id: LotId(1),

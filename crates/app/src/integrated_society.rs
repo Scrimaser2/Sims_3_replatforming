@@ -11,8 +11,9 @@ use replatform_simulation::{
     advance_population_system, advance_work_system, demo_world, validate_estate_decisions,
     validate_genealogy_state, validate_households, validate_lifecycle_state, validate_population,
     AutonomousBirthConfig, AutonomousCareerConfig, AutonomousPolicyStage, GameTime, Household,
-    HouseholdId, LifeStage, LifeStagePolicy, Motive, Sim, SimId, SimLifecycle, SimulationContext,
-    SimulationContextSnapshot, SimulationSeed, SimulationTrace, Tick, Traits, WorldState,
+    HouseholdId, LifeStage, LifeStagePolicy, Motive, Needs, Sim, SimId, SimLifecycle,
+    SimulationContext, SimulationContextSnapshot, SimulationSeed, SimulationTrace, Tick, Traits,
+    WorldState,
 };
 use replatform_world::{CellId, DistrictLayout, RegionId, StreamingState};
 
@@ -494,7 +495,10 @@ fn fixture(
         .map(|id| Sim {
             id: SimId(id),
             household: HouseholdId(id),
-            social_need: Motive::new(0.2, 0.0, GameTime::new(Tick(0))),
+            needs: Needs {
+                social: Motive::new(0.2, 0.0, GameTime::new(Tick(0))),
+                ..template.needs
+            },
             ..template.clone()
         })
         .collect();
@@ -625,7 +629,7 @@ fn run(
     for _ in start_step..end_step {
         let current_time = world.time;
         for sim in &mut world.sims {
-            sim.social_need = Motive::new(0.2, 0.0, current_time);
+            sim.needs.social = Motive::new(0.2, 0.0, current_time);
         }
         let relationship = advance_autonomous_relationship_policy(
             &mut world,

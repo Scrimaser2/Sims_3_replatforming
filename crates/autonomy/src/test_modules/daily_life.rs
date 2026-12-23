@@ -1,7 +1,7 @@
 use super::*;
 use replatform_simulation::{
     Action, ActionId, ActionKind, ActionQueue, ActionStatus, GameTime, Household, HouseholdId,
-    LotId, Motive, ObjectId, Sim, SimulationSeed, Tick, WorldObject, WorldObjectKind,
+    LotId, Motive, Needs, ObjectId, Sim, SimulationSeed, Tick, WorldObject, WorldObjectKind,
 };
 
 fn world_at(tick: u64, hunger: f32, object: WorldObjectKind) -> WorldState {
@@ -10,8 +10,10 @@ fn world_at(tick: u64, hunger: f32, object: WorldObjectKind) -> WorldState {
         sims: vec![Sim {
             id: SimId(1),
             household: HouseholdId(1),
-            hunger: Motive::new(hunger, 0.0, GameTime::new(Tick(tick))),
-            social_need: Motive::default(),
+            needs: Needs {
+                hunger: Motive::new(hunger, 0.0, GameTime::new(Tick(tick))),
+                ..Needs::default()
+            },
             actions: ActionQueue::new(),
             next_action_id: 1,
         }],
@@ -79,10 +81,10 @@ fn different_current_lot_returns_a_deterministic_home_intent() {
 #[test]
 fn sociability_and_expiring_joy_change_social_decision_threshold() {
     let mut world = world_at(0, 0.8, WorldObjectKind::Fridge);
-    world.sims[0].social_need.value = 0.605;
+    world.sims[0].needs.social.value = 0.605;
     let mut target = world.sims[0].clone();
     target.id = SimId(2);
-    target.social_need.value = 0.9;
+    target.needs.social.value = 0.9;
     world.sims.push(target);
     world
         .sim_positions
@@ -337,7 +339,7 @@ fn diagnostic_emotion_pressure_matches_hunger_decision_input() {
 
     // Negative control: without Joy the same maxima give pressure 70, the
     // threshold rises to 0.47, and the same hunger value earns the plan.
-    world.sims[0].hunger = Motive::new(0.45, 0.0, world.time);
+    world.sims[0].needs.hunger = Motive::new(0.45, 0.0, world.time);
     context.emotions.insert(
         SimId(1),
         vec![

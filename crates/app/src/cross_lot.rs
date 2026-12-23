@@ -147,7 +147,7 @@ fn run_cross_lot_navigation_execution(
     ));
     replatform_simulation::advance_lifecycle(&world, &mut context, &mut SimulationTrace::default());
     if let Some(actor) = world.sims.iter_mut().find(|sim| sim.id == child_id) {
-        actor.social_need = Motive::new(0.2, -0.00005, world.time);
+        actor.needs.social = Motive::new(0.2, -0.00005, world.time);
     }
     context.sim_lots.insert(child_id, actor_started_lot);
     context
@@ -661,5 +661,5 @@ fn social_snapshot(
         .sims
         .iter()
         .find(|sim| sim.id == replatform_simulation::SimId(1))?;
-    Some((child.social_need, target.social_need))
+    Some((child.needs.social, target.needs.social))
 }

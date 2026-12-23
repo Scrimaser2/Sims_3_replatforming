@@ -34,7 +34,20 @@ pub fn encode_replay_fixture(fixture: &ReplayFixture) -> Result<Vec<u8>, ReplayF
 }
 
 pub fn decode_replay_fixture(bytes: &[u8]) -> Result<ReplayFixture, ReplayFixtureError> {
-    let value = parse_json_unique(bytes).map_err(ReplayFixtureError::InvalidEncoding)?;
+    let mut value = parse_json_unique(bytes).map_err(ReplayFixtureError::InvalidEncoding)?;
+    let version = value
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| {
+            ReplayFixtureError::InvalidPayload("replay fixture has no schema_version".to_owned())
+        })?;
+    if version == u64::from(CURRENT_REPLAY_FIXTURE_VERSION - 1) {
+        migrate_replay_fixture(&mut value)?;
+    } else if version != u64::from(CURRENT_REPLAY_FIXTURE_VERSION) {
+        return Err(ReplayFixtureError::UnsupportedVersion(
+            u16::try_from(version).unwrap_or(u16::MAX),
+        ));
+    }
     let fixture: ReplayFixture = serde_json::from_value(value)
         .map_err(|error| ReplayFixtureError::InvalidEncoding(error.to_string()))?;
     if fixture.schema_version != CURRENT_REPLAY_FIXTURE_VERSION {
@@ -47,6 +60,49 @@ pub fn decode_replay_fixture(bytes: &[u8]) -> Result<ReplayFixture, ReplayFixtur
     }
     validate_replay_fixture(&fixture)?;
     Ok(fixture)
+}
+
+/// Rewrites a schema-(current-1) replay fixture in place.
+///
+/// Replay fixtures carry no checksum, so the legacy Sim shape is migrated
+/// directly on the parsed value: motives are converted to `needs`, and the
+/// embedded schema/simulation version fields are stamped with the current
+/// values before typed decode.
+fn migrate_replay_fixture(value: &mut serde_json::Value) -> Result<(), ReplayFixtureError> {
+    let simulation_version = value
+        .get("simulation_version")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if simulation_version != SIMULATION_VERSION
+        && !LEGACY_SIMULATION_VERSIONS.contains(&simulation_version)
+    {
+        return Err(ReplayFixtureError::IncompatibleSimulationVersion);
+    }
+    let world_tick = migration::world_tick(value)
+        .map_err(|error| ReplayFixtureError::InvalidPayload(error.message().to_owned()))?;
+    migration::migrate_legacy_sims(value, world_tick)
+        .map_err(|error| ReplayFixtureError::InvalidPayload(error.message().to_owned()))?;
+    value["schema_version"] = serde_json::json!(CURRENT_REPLAY_FIXTURE_VERSION);
+    value["simulation_version"] = serde_json::json!(SIMULATION_VERSION);
+    let context = value
+        .get_mut("context")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or_else(|| {
+            ReplayFixtureError::InvalidPayload("replay fixture has no context".to_owned())
+        })?;
+    let context_version = context
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if context_version == SIMULATION_VERSION
+        || LEGACY_SIMULATION_VERSIONS.contains(&context_version)
+    {
+        context.insert(
+            "version".to_owned(),
+            serde_json::Value::String(SIMULATION_VERSION.to_owned()),
+        );
+    }
+    Ok(())
 }
 
 fn validate_replay_fixture(fixture: &ReplayFixture) -> Result<(), ReplayFixtureError> {
@@ -257,12 +313,12 @@ pub enum SaveError {
 
 /// Save schema versions this crate can read.
 ///
-/// Version 0 is migrated to the current envelope and version 1 is current.
-/// Both are accepted only when the stored checksum matches the canonical
-/// encoding; artifacts that predate later payload fields are rejected as
-/// [`SaveError::LegacyChecksumUnverified`] because their checksum cannot be
-/// verified without an authentic historical fixture.
-pub const SUPPORTED_SAVE_SCHEMA_VERSIONS: &[u16] = &[0, CURRENT_SCHEMA_VERSION];
+/// Version 0 and version 1 are migrated to the current envelope, which is
+/// version 2. All versions are accepted only when the stored checksum matches
+/// the exact payload bytes; artifacts that predate later payload fields are
+/// rejected as [`SaveError::LegacyChecksumUnverified`] because their checksum
+/// cannot be verified without an authentic historical fixture.
+pub const SUPPORTED_SAVE_SCHEMA_VERSIONS: &[u16] = &[0, 1, CURRENT_SCHEMA_VERSION];
 
 pub fn snapshot(
     world: &WorldState,
@@ -451,6 +507,7 @@ fn validate_save_envelope_shape(
     let allowed: &[&str] = if schema_version == 0 {
         &SAVE_PAYLOAD_V0_FIELDS
     } else {
+        // v1 and v2 share the four-field payload; v2 only changes the Sim shape.
         &SAVE_PAYLOAD_V1_FIELDS
     };
     if let Some(field) = payload
@@ -466,79 +523,113 @@ fn validate_save_envelope_shape(
 
 /// Migrates a save artifact to the current schema and validates the result.
 ///
-/// Error typing is shared by the v0 and v1 paths: undecodable bytes and
-/// envelope shape violations are [`SaveError::InvalidEncoding`], an
-/// unsupported schema is [`SaveError::UnsupportedVersion`], a foreign
-/// simulation version is [`SaveError::IncompatibleSimulationVersion`], a
-/// checksum mismatch is [`SaveError::IntegrityFailure`] when the payload
-/// carries later policy fields and [`SaveError::LegacyChecksumUnverified`]
-/// when it may predate them, and a payload that fails domain validation is
-/// [`SaveError::InvalidPayload`]. A successful return therefore always
-/// describes a payload that `validate` accepts.
+/// Legacy payloads (schema 0 and 1) are rewritten on the raw JSON before
+/// typed decode: the stored checksum is verified against the exact payload
+/// bytes, every legacy Sim shape is converted to `needs`, and the envelope is
+/// re-encoded with the current schema version and a fresh checksum. Error
+/// typing keeps the previous policy: undecodable bytes and shape violations
+/// are [`SaveError::InvalidEncoding`], unsupported schema
+/// [`SaveError::UnsupportedVersion`], foreign simulation version
+/// [`SaveError::IncompatibleSimulationVersion`], checksum mismatch
+/// [`SaveError::IntegrityFailure`] when the payload carries later policy
+/// fields and [`SaveError::LegacyChecksumUnverified`] otherwise, and payloads
+/// failing domain validation [`SaveError::InvalidPayload`].
 pub fn migrate(bytes: &[u8]) -> Result<Vec<u8>, SaveError> {
     let value = parse_json_unique(bytes).map_err(SaveError::InvalidEncoding)?;
     let version = value
         .get("schema_version")
         .and_then(serde_json::Value::as_u64)
         .ok_or_else(|| SaveError::MigrationFailed("missing schema_version".to_owned()))?;
-    match version {
-        0 => {
-            validate_save_envelope_shape(&value, 0)?;
-            let legacy_payload_value = value.get("payload").cloned().ok_or_else(|| {
-                SaveError::InvalidEncoding("save envelope has no payload".to_owned())
-            })?;
-            let legacy: SaveEnvelopeV0 = serde_json::from_value(value)
-                .map_err(|error| SaveError::InvalidEncoding(error.to_string()))?;
-            if legacy.schema_version != 0 {
-                return Err(SaveError::UnsupportedVersion(u64::from(
-                    legacy.schema_version,
-                )));
-            }
-            if legacy.simulation_version != SIMULATION_VERSION {
-                return Err(SaveError::IncompatibleSimulationVersion);
-            }
-            let current_payload_bytes = serde_json::to_vec(&legacy.payload)
-                .map_err(|error| SaveError::InvalidEncoding(error.to_string()))?;
-            let current_checksum = checksum(&current_payload_bytes);
-            if current_checksum != legacy.checksum {
-                if has_autonomous_policy_fields(&legacy_payload_value) {
-                    return Err(SaveError::IntegrityFailure);
-                }
-                return Err(SaveError::LegacyChecksumUnverified(0));
-            }
-            let payload = SavePayload {
-                world: legacy.payload.world,
-                context: legacy.payload.context,
-                district: None,
-                streaming: None,
-            };
-            validate(&payload)?;
-            let payload_bytes = serde_json::to_vec(&payload)
-                .map_err(|error| SaveError::InvalidEncoding(error.to_string()))?;
-            serde_json::to_vec(&SaveEnvelope {
-                schema_version: CURRENT_SCHEMA_VERSION,
-                simulation_version: SIMULATION_VERSION.to_owned(),
-                checksum: checksum(&payload_bytes),
-                payload,
-            })
-            .map_err(|error| SaveError::InvalidEncoding(error.to_string()))
+    if version == u64::from(CURRENT_SCHEMA_VERSION) {
+        validate_save_envelope_shape(&value, version)?;
+        let envelope: SaveEnvelope = serde_json::from_value(value)
+            .map_err(|error| SaveError::InvalidEncoding(error.to_string()))?;
+        if envelope.simulation_version != SIMULATION_VERSION {
+            return Err(SaveError::IncompatibleSimulationVersion);
         }
-        version if version == u64::from(CURRENT_SCHEMA_VERSION) => {
-            validate_save_envelope_shape(&value, version)?;
-            let envelope: SaveEnvelope = serde_json::from_value(value)
-                .map_err(|error| SaveError::InvalidEncoding(error.to_string()))?;
-            if envelope.schema_version != CURRENT_SCHEMA_VERSION {
-                return Err(SaveError::UnsupportedVersion(u64::from(
-                    envelope.schema_version,
-                )));
-            }
-            if envelope.simulation_version != SIMULATION_VERSION {
-                return Err(SaveError::IncompatibleSimulationVersion);
-            }
-            validate(&envelope.payload)?;
-            Ok(bytes.to_vec())
+        validate(&envelope.payload)?;
+        return Ok(bytes.to_vec());
+    }
+    if version > 1 {
+        return Err(SaveError::UnsupportedVersion(version));
+    }
+    validate_save_envelope_shape(&value, version)?;
+    let raw: RawSaveEnvelope<'_> = serde_json::from_slice(bytes)
+        .map_err(|error| SaveError::InvalidEncoding(error.to_string()))?;
+    if raw.schema_version != version {
+        return Err(SaveError::MigrationFailed(
+            "schema_version changed while parsing".to_owned(),
+        ));
+    }
+    let mut payload_value = migration::payload_value(raw.payload)?;
+    // Raw-byte verification first: the legacy writer hashed the payload exactly
+    // as stored, and no typed view of the old Sim shape exists anymore.
+    if !migration::verify_raw_checksum(raw.payload, raw.checksum) {
+        if has_autonomous_policy_fields(&payload_value) {
+            return Err(SaveError::IntegrityFailure);
         }
-        other => Err(SaveError::UnsupportedVersion(other)),
+        return Err(SaveError::LegacyChecksumUnverified(version));
+    }
+    let version_is_current = raw.simulation_version == SIMULATION_VERSION;
+    let version_is_legacy = LEGACY_SIMULATION_VERSIONS.contains(&raw.simulation_version.as_str());
+    if !version_is_current && !version_is_legacy {
+        return Err(SaveError::IncompatibleSimulationVersion);
+    }
+    let world_tick = migration::world_tick(&payload_value)?;
+    migration::migrate_legacy_sims(&mut payload_value, world_tick)?;
+    let context = payload_value
+        .get_mut("context")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or_else(|| SaveError::MigrationFailed("legacy payload has no context".to_owned()))?;
+    let context_version = context
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if context_version == SIMULATION_VERSION
+        || LEGACY_SIMULATION_VERSIONS.contains(&context_version)
+    {
+        context.insert(
+            "version".to_owned(),
+            serde_json::Value::String(SIMULATION_VERSION.to_owned()),
+        );
+    }
+    let payload = if version == 0 {
+        let legacy: SavePayloadV0 = serde_json::from_value(payload_value)
+            .map_err(|error| SaveError::InvalidEncoding(error.to_string()))?;
+        SavePayload {
+            world: legacy.world,
+            context: legacy.context,
+            district: None,
+            streaming: None,
+        }
+    } else {
+        serde_json::from_value::<SavePayload>(payload_value)
+            .map_err(|error| SaveError::InvalidEncoding(error.to_string()))?
+    };
+    validate(&payload)?;
+    let payload_bytes = serde_json::to_vec(&payload)
+        .map_err(|error| SaveError::InvalidEncoding(error.to_string()))?;
+    serde_json::to_vec(&SaveEnvelope {
+        schema_version: CURRENT_SCHEMA_VERSION,
+        simulation_version: SIMULATION_VERSION.to_owned(),
+        checksum: checksum(&payload_bytes),
+        payload,
+    })
+    .map_err(|error| SaveError::InvalidEncoding(error.to_string()))
+}
+
+#[derive(Deserialize)]
+struct RawSaveEnvelope<'a> {
+    schema_version: u64,
+    simulation_version: String,
+    checksum: u64,
+    #[serde(borrow)]
+    payload: &'a serde_json::value::RawValue,
+}
+
+impl From<migration::MigrationError> for SaveError {
+    fn from(error: migration::MigrationError) -> Self {
+        Self::MigrationFailed(error.message().to_owned())
     }
 }
 
@@ -574,6 +665,7 @@ pub(crate) struct SavePayloadV0 {
     pub(crate) context: SimulationContextSnapshot,
 }
 
+#[cfg(test)]
 #[derive(Deserialize, Serialize)]
 pub(crate) struct SaveEnvelopeV0 {
     pub(crate) schema_version: u16,
@@ -683,24 +775,8 @@ pub fn validate(payload: &SavePayload) -> Result<(), SaveError> {
                 "Sim references an unknown household".to_owned(),
             ));
         }
-        if !sim.hunger.value.is_finite()
-            || !(0.0..=1.0).contains(&sim.hunger.value)
-            || !sim.hunger.rate_per_tick.is_finite()
-            || sim.hunger.updated_at.tick > payload.world.time.tick
-        {
-            return Err(SaveError::InvalidPayload(
-                "motive state is outside its valid range".to_owned(),
-            ));
-        }
-        if !sim.social_need.value.is_finite()
-            || !(0.0..=1.0).contains(&sim.social_need.value)
-            || !sim.social_need.rate_per_tick.is_finite()
-            || sim.social_need.updated_at.tick > payload.world.time.tick
-        {
-            return Err(SaveError::InvalidPayload(
-                "social need state is outside its valid range".to_owned(),
-            ));
-        }
+        validate_needs(&sim.needs, payload.world.time.tick)
+            .map_err(|error| SaveError::InvalidPayload(error.to_owned()))?;
         if sim.actions.len() > MAX_SAVED_ACTIONS {
             return Err(SaveError::InvalidPayload(format!(
                 "action queue exceeds {MAX_SAVED_ACTIONS} entries"

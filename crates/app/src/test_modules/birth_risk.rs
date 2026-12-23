@@ -1,7 +1,7 @@
 use super::birth_risk::run_autonomous_birth_risk_scenario;
 use replatform_persistence::{decode, encode, restore, snapshot};
 use replatform_simulation::{
-    advance_autonomous_policy_system, demo_world, ActionQueue, HouseholdId, LifeStage, Motive,
+    advance_autonomous_policy_system, demo_world, ActionQueue, HouseholdId, LifeStage,
     RelationshipKey, RelationshipState, Sim, SimId, SimLifecycle, SimulationContext,
     SimulationSeed, SimulationTrace, Tick, SOCIAL_POSITIVE_THRESHOLD,
 };
@@ -32,8 +32,7 @@ fn birth_policy_remains_disabled_in_default_context() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: replatform_simulation::Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });

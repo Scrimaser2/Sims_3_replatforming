@@ -1,6 +1,6 @@
 use super::*;
 
-pub const CURRENT_COMPACTED_SCHEMA_VERSION: u16 = 1;
+pub const CURRENT_COMPACTED_SCHEMA_VERSION: u16 = 2;
 
 /// Archival snapshot containing meaningful state without continuation runtime queues.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -70,9 +70,7 @@ pub struct CompactedSnapshot {
 pub struct CompactedSim {
     pub id: SimId,
     pub household: HouseholdId,
-    pub hunger: Motive,
-    #[serde(default = "replatform_simulation::default_social_need")]
-    pub social_need: Motive,
+    pub needs: Needs,
     pub next_action_id: u64,
 }
 
@@ -122,11 +120,11 @@ pub enum CompactionError {
 
 /// Compacted schema versions this crate can read.
 ///
-/// Only the current version is supported, and only when its stored checksum
-/// matches the canonical encoding. Artifacts that predate later snapshot fields
-/// are rejected as [`CompactionError::LegacyChecksumUnverified`] because their
-/// checksum cannot be verified without an authentic historical fixture.
-pub const SUPPORTED_COMPACTED_SCHEMA_VERSIONS: &[u16] = &[CURRENT_COMPACTED_SCHEMA_VERSION];
+/// Version 1 is migrated to version 2 (single `needs` owner). The current
+/// version is accepted only when its stored checksum matches the canonical
+/// encoding; legacy versions are accepted only when the checksum matches the
+/// exact stored payload bytes.
+pub const SUPPORTED_COMPACTED_SCHEMA_VERSIONS: &[u16] = &[1, CURRENT_COMPACTED_SCHEMA_VERSION];
 
 /// Raw continuation and compacted encoded byte sizes for one compaction comparison.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -170,8 +168,7 @@ pub fn compact(
             .map(|sim| CompactedSim {
                 id: sim.id,
                 household: sim.household,
-                hunger: sim.hunger,
-                social_need: sim.social_need,
+                needs: sim.needs,
                 next_action_id: sim.next_action_id,
             })
             .collect(),
@@ -236,16 +233,26 @@ pub fn encode_compacted(snapshot: &CompactedSnapshot) -> Result<Vec<u8>, Compact
 /// snapshot remain open for forward compatibility.
 pub fn decode_compacted(bytes: &[u8]) -> Result<CompactedSnapshot, CompactionError> {
     let envelope_value = parse_json_unique(bytes).map_err(CompactionError::InvalidEncoding)?;
-    let (version, simulation_version, expected_checksum, snapshot): (
+    let (version, simulation_version, expected_checksum, raw_snapshot): (
         u16,
         String,
         u64,
-        CompactedSnapshot,
+        &serde_json::value::RawValue,
     ) = serde_json::from_slice(bytes)
         .map_err(|error| CompactionError::InvalidEncoding(error.to_string()))?;
     if version != CURRENT_COMPACTED_SCHEMA_VERSION {
+        if version == CURRENT_COMPACTED_SCHEMA_VERSION - 1 {
+            return migrate_compacted(
+                version,
+                &simulation_version,
+                expected_checksum,
+                raw_snapshot,
+            );
+        }
         return Err(CompactionError::UnsupportedVersion(version));
     }
+    let snapshot: CompactedSnapshot = serde_json::from_str(raw_snapshot.get())
+        .map_err(|error| CompactionError::InvalidEncoding(error.to_string()))?;
     if snapshot.schema_version != version {
         return Err(CompactionError::InvalidSnapshot(
             "envelope and snapshot versions differ".to_owned(),
@@ -273,6 +280,52 @@ pub fn decode_compacted(bytes: &[u8]) -> Result<CompactedSnapshot, CompactionErr
         }
         return Err(CompactionError::LegacyChecksumUnverified(version));
     }
+    let sim_ids = snapshot.sims.iter().map(|sim| sim.id).collect();
+    validate_compacted(&snapshot, &sim_ids)?;
+    Ok(snapshot)
+}
+
+/// Migrates a schema-1 compacted snapshot to the single `needs` owner.
+///
+/// The stored checksum is verified against the exact snapshot bytes before the
+/// raw rewrite; afterwards the migrated value is decoded and validated as a
+/// current snapshot. No second source of truth is kept for the old fields.
+fn migrate_compacted(
+    version: u16,
+    simulation_version: &str,
+    expected_checksum: u64,
+    raw_snapshot: &serde_json::value::RawValue,
+) -> Result<CompactedSnapshot, CompactionError> {
+    if simulation_version != SIMULATION_VERSION
+        && !LEGACY_SIMULATION_VERSIONS.contains(&simulation_version)
+    {
+        return Err(CompactionError::IncompatibleSimulationVersion);
+    }
+    let mut value = parse_json_unique(raw_snapshot.get().as_bytes())
+        .map_err(CompactionError::InvalidEncoding)?;
+    if !migration::verify_raw_checksum(raw_snapshot, expected_checksum) {
+        if has_autonomous_policy_fields(&value) {
+            return Err(CompactionError::InvalidSnapshot(
+                "compacted checksum mismatch".to_owned(),
+            ));
+        }
+        return Err(CompactionError::LegacyChecksumUnverified(version));
+    }
+    let world_tick = value
+        .get("time")
+        .ok_or_else(|| {
+            CompactionError::InvalidSnapshot("compacted snapshot has no time".to_owned())
+        })
+        .and_then(|time| {
+            migration::tick_of(time)
+                .map_err(|error| CompactionError::InvalidSnapshot(error.message().to_owned()))
+        })?;
+    migration::migrate_legacy_sims(&mut value, world_tick)
+        .map_err(|error| CompactionError::InvalidSnapshot(error.message().to_owned()))?;
+    value["schema_version"] = serde_json::json!(CURRENT_COMPACTED_SCHEMA_VERSION);
+    value["simulation_version"] = serde_json::json!(SIMULATION_VERSION);
+    let snapshot: CompactedSnapshot = serde_json::from_value(value)
+        .map_err(|error| CompactionError::InvalidEncoding(error.to_string()))?;
     let sim_ids = snapshot.sims.iter().map(|sim| sim.id).collect();
     validate_compacted(&snapshot, &sim_ids)?;
     Ok(snapshot)
@@ -310,8 +363,7 @@ pub fn materialize_compacted(snapshot: &CompactedSnapshot) -> Result<SavePayload
                 .map(|sim| Sim {
                     id: sim.id,
                     household: sim.household,
-                    hunger: sim.hunger,
-                    social_need: sim.social_need,
+                    needs: sim.needs,
                     actions: VecDeque::new(),
                     next_action_id: sim.next_action_id,
                 })
@@ -481,6 +533,11 @@ fn validate_compacted(
             "compacted Sims are not in canonical SimId order".to_owned(),
         ));
     }
+    for sim in &snapshot.sims {
+        replatform_simulation::validate_needs(&sim.needs, snapshot.time.tick).map_err(|error| {
+            CompactionError::InvalidSnapshot(format!("invalid compacted needs: {error}"))
+        })?;
+    }
     let known_birth_ids = sim_ids
         .iter()
         .copied()
@@ -519,8 +576,7 @@ fn validate_compacted(
             .map(|sim| Sim {
                 id: sim.id,
                 household: sim.household,
-                hunger: sim.hunger,
-                social_need: sim.social_need,
+                needs: sim.needs,
                 actions: VecDeque::new(),
                 next_action_id: sim.next_action_id,
             })
@@ -555,8 +611,7 @@ fn validate_compacted(
                 .map(|sim| Sim {
                     id: sim.id,
                     household: sim.household,
-                    hunger: sim.hunger,
-                    social_need: sim.social_need,
+                    needs: sim.needs,
                     actions: VecDeque::new(),
                     next_action_id: sim.next_action_id,
                 })
@@ -584,8 +639,7 @@ fn validate_compacted(
                 .map(|sim| Sim {
                     id: sim.id,
                     household: sim.household,
-                    hunger: sim.hunger,
-                    social_need: sim.social_need,
+                    needs: sim.needs,
                     actions: VecDeque::new(),
                     next_action_id: sim.next_action_id,
                 })
@@ -613,8 +667,7 @@ fn validate_compacted(
                 .map(|sim| Sim {
                     id: sim.id,
                     household: sim.household,
-                    hunger: sim.hunger,
-                    social_need: sim.social_need,
+                    needs: sim.needs,
                     actions: VecDeque::new(),
                     next_action_id: sim.next_action_id,
                 })

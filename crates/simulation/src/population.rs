@@ -1,7 +1,7 @@
 use crate::{
     apply_estate, plan_estate, register_birth, register_birth_with_parents,
     relationship_disposition, DeathCause, EstateApplyError, EstatePlanError, GenealogyError,
-    LifeStage, LifecycleError, Motive, RelationshipDisposition, RelationshipKey, Sim, SimId,
+    LifeStage, LifecycleError, Needs, RelationshipDisposition, RelationshipKey, Sim, SimId,
     SimulationContext, SimulationTrace, Tick, WorldState,
 };
 use serde::{Deserialize, Serialize};
@@ -331,9 +331,9 @@ impl PopulationEventKind {
     }
 }
 
-// Manual Eq relies on the canonical invariant that Sim motive values are
-// finite: persistence validation rejects non-finite hunger/social-need
-// values, so NaN cannot enter canonical population state through save/load.
+// Manual Eq relies on the canonical invariant that Sim need values are
+// finite: persistence validation rejects non-finite need values, so NaN
+// cannot enter canonical population state through save/load.
 // Removing Eq cascade-wide would break app evidence contracts (M-S-08).
 impl Eq for PopulationEventKind {}
 
@@ -817,8 +817,7 @@ fn apply_event(
             let child = Sim {
                 id: child_id,
                 household: *household_id,
-                hunger: Motive::new(1.0, -0.00001, world.time),
-                social_need: Motive::new(1.0, -0.00005, world.time),
+                needs: Needs::full_at(world.time),
                 actions: VecDeque::new(),
                 next_action_id: 1,
             };

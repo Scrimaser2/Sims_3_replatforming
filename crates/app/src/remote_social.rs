@@ -5,8 +5,8 @@ use replatform_navigation::{
 };
 use replatform_persistence::{decode, encode, restore, snapshot};
 use replatform_simulation::{
-    set_sim_lot, ActivityLevel, InteractionId, LifeStage, Motive, SimId, SimulationContext,
-    SimulationTrace, SocialInteractionKind, WorldState, SOCIAL_NEED_INTENT_THRESHOLD,
+    set_sim_lot, ActivityLevel, InteractionId, LifeStage, Motive, NeedKind, SimId,
+    SimulationContext, SimulationTrace, SocialInteractionKind, WorldState,
 };
 use replatform_world::{
     CellId, DistrictLayout, Lot, LotId, MacroLink, MacroLinkId, RegionId, RegionSnapshot,
@@ -146,7 +146,7 @@ pub fn advance_autonomous_remote_social_policy(
         .sims
         .iter()
         .filter(|sim| is_active(context, sim.id))
-        .filter(|sim| sim.social_need.value_at(world.time) < SOCIAL_NEED_INTENT_THRESHOLD)
+        .filter(|sim| sim.needs.is_urgent(NeedKind::Social, world.time))
         .filter(|sim| !is_busy(world, sim.id))
         .filter(|sim| context.sim_lots.contains_key(&sim.id))
         .filter(|sim| world.sim_positions.contains_key(&sim.id))
@@ -515,7 +515,7 @@ pub fn run_autonomous_remote_social_scenario(
         .sim_positions
         .insert(target, replatform_world::CellId(2));
     if let Some(sim) = world.sims.iter_mut().find(|sim| sim.id == actor) {
-        sim.social_need = Motive::new(0.2, -0.00005, world.time);
+        sim.needs.social = Motive::new(0.2, -0.00005, world.time);
     }
     let district = autonomous_remote_social_fixture_layout();
     let mut streaming = StreamingState {

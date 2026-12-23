@@ -7,7 +7,7 @@
 use replatform_simulation::{
     allocate_household_id, assign_career, current_life_stage, has_canonical_sim_order, next_sim_id,
     register_birth, register_household, set_activity_level, set_sim_position, ActionQueue,
-    ActivityLevel, ActivityTransitionReason, HouseholdId, HouseholdRegistration, LifeStage, Motive,
+    ActivityLevel, ActivityTransitionReason, HouseholdId, HouseholdRegistration, LifeStage, Needs,
     Scheduler, Sim, SimId, SimulationPhase, SimulationTrace, Tick, Traits,
 };
 use replatform_world::{validate_district_layout, LotId};
@@ -206,6 +206,10 @@ pub fn build_new_game_session(
     let scheduler = Scheduler::default()
         .with_phase_system(SimulationPhase::Time, replatform_simulation::trace_tick)
         .with_phase_system(
+            SimulationPhase::Motives,
+            replatform_simulation::advance_needs_system,
+        )
+        .with_phase_system(
             SimulationPhase::Actions,
             replatform_simulation::advance_action_queues,
         );
@@ -301,13 +305,12 @@ fn validate_request(state: &SessionState, request: &NewGameRequest) -> Result<()
 }
 
 fn founder_sim(id: SimId, household: HouseholdId, time: replatform_simulation::GameTime) -> Sim {
-    // Motives start at the session epoch. `Motive::default()` is dated tick 0,
-    // so at a nonzero epoch its lazy value would already be fully decayed.
+    // Needs start satisfied at the session epoch; `Needs::full_at` anchors
+    // every motive there, so a nonzero epoch does not start already decayed.
     Sim {
         id,
         household,
-        hunger: Motive::new(1.0, -0.00001, time),
-        social_need: Motive::new(1.0, -0.00005, time),
+        needs: Needs::full_at(time),
         actions: ActionQueue::new(),
         next_action_id: 1,
     }

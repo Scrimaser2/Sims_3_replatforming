@@ -36,8 +36,7 @@ fn child(id: u64) -> Sim {
     Sim {
         id: SimId(id),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     }

@@ -2,13 +2,14 @@
 #![forbid(unsafe_code)]
 
 use replatform_simulation::{
-    validate_economy_state, validate_genealogy_state, validate_lifecycle_state,
+    validate_economy_state, validate_genealogy_state, validate_lifecycle_state, validate_needs,
     validate_social_state, validate_work_state, Action, ActionId, ActionKind, ActivityLevel,
     ActivityState, CareerId, EconomicState, EmotionState, GameTime, GenealogyState, Household,
-    HouseholdId, LifecycleState, Motive, PopulationState, RelationshipKey, RelationshipState,
-    ReplayExternalEvent, ScheduleId, Sim, SimId, SimulationContext, SimulationContextSnapshot,
-    SimulationSeed, SimulationTrace, Tick, Traits, WorkDefinition, WorkEffect, WorkSchedule,
-    WorkTransitionKey, WorkUnitId, WorldState, SIMULATION_VERSION,
+    HouseholdId, LifecycleState, NeedKind, Needs, PopulationState, RelationshipKey,
+    RelationshipState, ReplayExternalEvent, ScheduleId, Sim, SimId, SimulationContext,
+    SimulationContextSnapshot, SimulationSeed, SimulationTrace, Tick, Traits, WorkDefinition,
+    WorkEffect, WorkSchedule, WorkTransitionKey, WorkUnitId, WorldState,
+    LEGACY_SIMULATION_VERSIONS, SIMULATION_VERSION,
 };
 use replatform_world::{
     CellId, DistrictLayout, HouseLayout, LotId, ObjectId, StreamingState, WorldObject,
@@ -20,8 +21,8 @@ use std::collections::VecDeque;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-pub const CURRENT_SCHEMA_VERSION: u16 = 1;
-pub const CURRENT_REPLAY_FIXTURE_VERSION: u16 = 2;
+pub const CURRENT_SCHEMA_VERSION: u16 = 2;
+pub const CURRENT_REPLAY_FIXTURE_VERSION: u16 = 3;
 const MAX_SAVED_INTERACTIONS: usize = 4_096;
 /// Defensive restore bound for one Sim action queue.
 ///
@@ -178,6 +179,7 @@ mod content;
 pub use content::*;
 mod inspection;
 pub use inspection::*;
+mod migration;
 mod save;
 pub use save::*;
 mod storage;

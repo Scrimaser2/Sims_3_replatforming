@@ -5,12 +5,12 @@
 //! state, and `OpenPanel` intents never reach the session driver.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::ButtonState;
-use replatform_simulation::{SimId, TraitKind};
+use replatform_simulation::{NeedKind, SimId, TraitKind};
 use replatform_world::{RegionId, RegionResidency};
 
 use super::*;
@@ -104,17 +104,11 @@ pub(crate) struct SimButtonList;
 #[derive(Component)]
 pub(crate) struct HouseholdButtonList;
 
-#[derive(Clone, Copy, Debug, Component, Eq, PartialEq)]
-enum NeedSlot {
-    Hunger,
-    Social,
-}
+#[derive(Component)]
+pub(crate) struct NeedBarFill(NeedKind);
 
 #[derive(Component)]
-pub(crate) struct NeedBarFill(NeedSlot);
-
-#[derive(Component)]
-pub(crate) struct NeedBarText(NeedSlot);
+pub(crate) struct NeedBarText(NeedKind);
 
 #[derive(Component)]
 pub(crate) struct QueueLabel;
@@ -350,8 +344,9 @@ pub(crate) fn setup_ui(mut commands: Commands) {
                 });
 
             with_panel(panel, PanelKind::Needs, "Needs", |body| {
-                need_bar(body, NeedSlot::Hunger, "Hunger");
-                need_bar(body, NeedSlot::Social, "Social");
+                for kind in NeedKind::ALL {
+                    need_bar(body, kind);
+                }
             });
             with_panel(panel, PanelKind::ActionQueue, "Action queue", |body| {
                 body.spawn((
@@ -462,7 +457,7 @@ fn with_panel(
         .with_children(build);
 }
 
-fn need_bar(parent: &mut ChildBuilder, slot: NeedSlot, label: &str) {
+fn need_bar(parent: &mut ChildBuilder, kind: NeedKind) {
     parent
         .spawn(Node {
             flex_direction: FlexDirection::Column,
@@ -472,9 +467,9 @@ fn need_bar(parent: &mut ChildBuilder, slot: NeedSlot, label: &str) {
         })
         .with_children(|row| {
             row.spawn((
-                Text::new(format!("{label} --")),
+                Text::new(format!("{} --", need_label(kind))),
                 text_style(PANEL_TEXT_SIZE),
-                NeedBarText(slot),
+                NeedBarText(kind),
             ));
             row.spawn((
                 Node {
@@ -492,10 +487,42 @@ fn need_bar(parent: &mut ChildBuilder, slot: NeedSlot, label: &str) {
                         ..default()
                     },
                     BackgroundColor(Color::srgb(0.30, 0.70, 0.45)),
-                    NeedBarFill(slot),
+                    NeedBarFill(kind),
                 ));
             });
         });
+}
+
+pub(crate) fn need_label(kind: NeedKind) -> &'static str {
+    match kind {
+        NeedKind::Hunger => "Hunger",
+        NeedKind::Social => "Social",
+        NeedKind::Energy => "Energy",
+        NeedKind::Hygiene => "Hygiene",
+        NeedKind::Bladder => "Bladder",
+        NeedKind::Fun => "Fun",
+    }
+}
+
+/// Threshold bands for a need bar: urgent, near-urgent, comfortable.
+pub(crate) fn need_color(kind: NeedKind, value: f32) -> Color {
+    let threshold = kind.profile().urgency_threshold;
+    if value < threshold {
+        Color::srgb(0.80, 0.25, 0.25)
+    } else if value < threshold + 0.10 {
+        Color::srgb(0.85, 0.65, 0.20)
+    } else {
+        Color::srgb(0.30, 0.70, 0.45)
+    }
+}
+
+pub(crate) fn need_reason_label(reason: Option<&'static str>) -> &'static str {
+    match reason {
+        Some("hunger_restored") => "meal",
+        Some("relationship_changed") => "social",
+        Some("sleep_completed") => "sleep",
+        _ => "decay",
+    }
 }
 
 pub(crate) fn text_style(font_size: f32) -> TextFont {
@@ -544,51 +571,58 @@ pub(crate) fn apply_panel_visibility(
     }
 }
 
-fn selected_need_values(current: &CurrentPresentation) -> (Option<f32>, Option<f32>) {
-    let selected = current.controlled_sim();
-    let hunger = selected.and_then(|id| {
-        current
-            .snapshot()?
-            .sims
-            .iter()
-            .find(|sim| sim.id == id)
-            .map(|sim| sim.hunger)
-    });
-    let social = selected.and_then(|id| {
-        current
-            .sims()
-            .iter()
-            .find(|sim| sim.id == id)
-            .map(|sim| sim.social_need)
-    });
-    (hunger, social)
+fn selected_need_values(current: &CurrentPresentation) -> NeedValues {
+    let Some(selected) = current.controlled_sim() else {
+        return NeedValues::default();
+    };
+    current
+        .sims()
+        .iter()
+        .find(|sim| sim.id == selected)
+        .map(|sim| sim.needs.clone())
+        .unwrap_or_default()
+}
+
+fn selected_need_reasons(current: &CurrentPresentation) -> BTreeMap<NeedKind, &'static str> {
+    let Some(selected) = current.controlled_sim() else {
+        return BTreeMap::new();
+    };
+    current
+        .sims()
+        .iter()
+        .find(|sim| sim.id == selected)
+        .map(|sim| sim.need_reasons.clone())
+        .unwrap_or_default()
 }
 
 pub(crate) fn refresh_needs_panel(
     current: Res<CurrentPresentation>,
     mut texts: Query<(&NeedBarText, &mut Text)>,
-    mut fills: Query<(&NeedBarFill, &mut Node)>,
+    mut fills: Query<(&NeedBarFill, &mut Node, &mut BackgroundColor)>,
 ) {
     if !current.is_changed() {
         return;
     }
-    let (hunger, social) = selected_need_values(&current);
-    let value = |slot: NeedSlot| match slot {
-        NeedSlot::Hunger => hunger,
-        NeedSlot::Social => social,
-    };
-    let label = |slot: NeedSlot| match slot {
-        NeedSlot::Hunger => "Hunger",
-        NeedSlot::Social => "Social",
-    };
-    for (slot, mut text) in &mut texts {
-        text.0 = value(slot.0).map_or_else(
-            || format!("{} --", label(slot.0)),
-            |value| format!("{} {value:.2}", label(slot.0)),
+    let needs = selected_need_values(&current);
+    let reasons = selected_need_reasons(&current);
+    for (bar, mut text) in &mut texts {
+        let kind = bar.0;
+        text.0 = needs.get(kind).map_or_else(
+            || format!("{} --", need_label(kind)),
+            |value| {
+                format!(
+                    "{} {value:.2} · {}",
+                    need_label(kind),
+                    need_reason_label(reasons.get(&kind).copied())
+                )
+            },
         );
     }
-    for (slot, mut node) in &mut fills {
-        node.width = Val::Percent(value(slot.0).unwrap_or(0.0).clamp(0.0, 1.0) * 100.0);
+    for (bar, mut node, mut color) in &mut fills {
+        let kind = bar.0;
+        let value = needs.get(kind).unwrap_or(0.0).clamp(0.0, 1.0);
+        node.width = Val::Percent(value * 100.0);
+        *color = BackgroundColor(need_color(kind, value));
     }
 }
 
@@ -909,15 +943,7 @@ pub(crate) fn refresh_hud(
         text.0 = sim.map_or_else(
             || "No Sim selected".to_owned(),
             |sim| {
-                let hunger = frame
-                    .and_then(|frame| {
-                        frame
-                            .snapshot
-                            .sims
-                            .iter()
-                            .find(|candidate| candidate.id == sim.id)
-                    })
-                    .map_or(0.0, |candidate| candidate.hunger);
+                let need = |kind: NeedKind| sim.needs.get(kind).unwrap_or(0.0);
                 let traits = sim.traits;
                 let emotions = sim
                     .emotions
@@ -950,10 +976,14 @@ pub(crate) fn refresh_hud(
                     |name| format!("{name} (Sim {})", sim.id.0),
                 );
                 format!(
-                    "{identity}\nHousehold {}\nHunger {:.2}  Social {:.2}\nTraits E{} A{} S{} H{} T{}\nEmotions {}\nQueue {}\nLocation {}",
+                    "{identity}\nHousehold {}\nHunger {:.2}  Social {:.2}  Energy {:.2}  Hygiene {:.2}  Bladder {:.2}  Fun {:.2}\nTraits E{} A{} S{} H{} T{}\nEmotions {}\nQueue {}\nLocation {}",
                     sim.household.0,
-                    hunger,
-                    sim.social_need,
+                    need(NeedKind::Hunger),
+                    need(NeedKind::Social),
+                    need(NeedKind::Energy),
+                    need(NeedKind::Hygiene),
+                    need(NeedKind::Bladder),
+                    need(NeedKind::Fun),
                     traits.empathy,
                     traits.assertiveness,
                     traits.sociability,

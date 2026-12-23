@@ -6,8 +6,7 @@ fn save_roundtrip_preserves_pending_household_split_event() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: replatform_simulation::ActionQueue::new(),
         next_action_id: 1,
     });
@@ -97,8 +96,7 @@ fn save_roundtrip_preserves_social_decay_marker() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: replatform_simulation::ActionQueue::new(),
         next_action_id: 1,
     });
@@ -122,8 +120,7 @@ fn save_rejects_decay_marker_older_than_last_interaction() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: replatform_simulation::ActionQueue::new(),
         next_action_id: 1,
     });
@@ -209,12 +206,12 @@ fn save_roundtrip_preserves_world_and_context_continuation_state() {
 fn save_roundtrip_preserves_populated_relationship_and_disposition() {
     let (mut world, mut context) = fixture();
     world.time = GameTime::new(Tick(12));
-    world.sims[0].social_need = Motive::new(0.2, 0.0, GameTime::new(Tick(0)));
+    world.sims[0].needs.social =
+        replatform_simulation::Motive::new(0.2, 0.0, GameTime::new(Tick(0)));
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: replatform_simulation::ActionQueue::new(),
         next_action_id: 1,
     });
@@ -241,23 +238,7 @@ fn save_roundtrip_preserves_populated_relationship_and_disposition() {
         replatform_simulation::relationship_disposition(&restored.context, SimId(2), SimId(1)),
         replatform_simulation::RelationshipDisposition::Positive
     );
-    assert_eq!(restored.world.sims[0].social_need.value, 0.2);
-}
-
-#[test]
-fn old_json_without_social_need_uses_compatible_default() {
-    let (world, context) = fixture();
-    let payload = snapshot(&world, &context, None, None);
-    let mut value = serde_json::to_value(payload).unwrap();
-    value["world"]["sims"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("social_need");
-
-    let decoded: SavePayload = serde_json::from_value(value).unwrap();
-    let social_need = decoded.world.sims[0].social_need;
-    assert_eq!(social_need.value, 1.0);
-    assert_eq!(social_need.rate_per_tick, -0.00005);
+    assert_eq!(restored.world.sims[0].needs.social.value, 0.2);
 }
 
 #[test]
@@ -361,7 +342,7 @@ fn replay_fixture_roundtrip_preserves_versioned_inputs_and_rejects_wrong_version
     );
 
     let mut changed_initial = fixture.clone();
-    changed_initial.world.sims[0].hunger.value = 0.5;
+    changed_initial.world.sims[0].needs.hunger.value = 0.5;
     assert_ne!(
         encode_replay_fixture(&changed_initial).expect("changed initial state should encode"),
         encode_replay_fixture(&fixture).expect("fixture should encode")
@@ -494,14 +475,21 @@ fn checksum_and_schema_rejections_happen_before_restore() {
         .unwrap()
         .remove("autonomous_policy_requests");
     let legacy_payload_bytes = serde_json::to_vec(&migrated_value["payload"]).unwrap();
-    migrated_value["checksum"] = serde_json::json!(checksum(&legacy_payload_bytes));
-    let migrated = serde_json::to_vec(&migrated_value).unwrap();
-    // The removed fallback used to accept exactly this self-derived checksum.
-    // Without an authentic historical fixture the format stays unverified.
+    let consistent_checksum = checksum(&legacy_payload_bytes);
+
+    // A checksum that does not match the stored payload bytes stays unverified.
+    let unverified = serde_json::to_vec(&migrated_value).unwrap();
     assert!(matches!(
-        decode(&migrated),
+        decode(&unverified),
         Err(SaveError::LegacyChecksumUnverified(0))
     ));
+
+    // A self-consistent legacy artifact is migratable: the checksum covers
+    // exactly the stored payload bytes and serde defaults fill the removed
+    // policy fields after the raw rewrite.
+    migrated_value["checksum"] = serde_json::json!(consistent_checksum);
+    let migrated = serde_json::to_vec(&migrated_value).unwrap();
+    assert!(decode(&migrated).is_ok());
 }
 
 #[test]
@@ -557,7 +545,7 @@ fn missing_policy_fields_use_defaults_only_with_canonical_checksum() {
     legacy["checksum"] = serde_json::json!(checksum(&stripped_payload_bytes));
     assert!(matches!(
         decode(&serde_json::to_vec(&legacy).unwrap()),
-        Err(SaveError::LegacyChecksumUnverified(1))
+        Err(SaveError::LegacyChecksumUnverified(version)) if version == u64::from(CURRENT_SCHEMA_VERSION)
     ));
 }
 

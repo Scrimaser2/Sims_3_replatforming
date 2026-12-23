@@ -194,7 +194,7 @@ fn frame_with_sims(sim_ids: &[SimId], controlled_sim: Option<SimId>) -> Presenta
                 .iter()
                 .map(|id| SimProjection {
                     id: *id,
-                    hunger: 1.0,
+                    needs: NeedValues::full(1.0),
                     location: None,
                     action: None,
                 })
@@ -207,7 +207,8 @@ fn frame_with_sims(sim_ids: &[SimId], controlled_sim: Option<SimId>) -> Presenta
             .map(|id| SimInspectionProjection {
                 id: *id,
                 display_name: None,
-                social_need: 1.0,
+                needs: NeedValues::full(1.0),
+                need_reasons: Default::default(),
                 household: HouseholdId(1),
                 traits: Traits::default(),
                 emotions: Vec::new(),

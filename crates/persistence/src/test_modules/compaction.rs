@@ -42,8 +42,7 @@ fn compacted_roundtrip_preserves_pending_household_split_event() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: VecDeque::new(),
         next_action_id: 1,
     });
@@ -162,8 +161,8 @@ fn compacted_roundtrip_materializes_meaningful_state_without_runtime_churn() {
     let materialized = materialize_compacted(&decoded).unwrap();
     assert_eq!(materialized.world.sims[0].id, sim_id);
     assert_eq!(
-        materialized.world.sims[0].hunger,
-        payload.world.sims[0].hunger
+        materialized.world.sims[0].needs.hunger,
+        payload.world.sims[0].needs.hunger
     );
     assert!(materialized.world.sims[0].actions.is_empty());
     assert!(materialized.world.movements.is_empty());
@@ -222,10 +221,10 @@ fn missing_policy_fields_use_defaults_only_with_canonical_checksum() {
     // and must be rejected as unverified, not silently accepted.
     let stripped_snapshot_bytes = serde_json::to_vec(&legacy[3]).unwrap();
     legacy[2] = serde_json::json!(checksum(&stripped_snapshot_bytes));
-    assert_eq!(
+    assert!(matches!(
         decode_compacted(&serde_json::to_vec(&legacy).unwrap()),
-        Err(CompactionError::LegacyChecksumUnverified(1))
-    );
+        Err(CompactionError::LegacyChecksumUnverified(version)) if version == CURRENT_COMPACTED_SCHEMA_VERSION
+    ));
 }
 
 #[test]
@@ -271,12 +270,12 @@ fn compacted_rejects_policy_tampering_with_field_omitted_checksum() {
 fn compacted_roundtrip_preserves_populated_relationship_and_disposition() {
     let (mut world, mut context) = fixture();
     world.time = GameTime::new(Tick(12));
-    world.sims[0].social_need = Motive::new(0.2, 0.0, GameTime::new(Tick(0)));
+    world.sims[0].needs.social =
+        replatform_simulation::Motive::new(0.2, 0.0, GameTime::new(Tick(0)));
     world.sims.push(replatform_simulation::Sim {
         id: SimId(2),
         household: replatform_simulation::HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: replatform_simulation::ActionQueue::new(),
         next_action_id: 1,
     });
@@ -309,7 +308,7 @@ fn compacted_roundtrip_preserves_populated_relationship_and_disposition() {
         replatform_simulation::relationship_disposition(&restored_context, SimId(1), SimId(2)),
         replatform_simulation::RelationshipDisposition::Positive
     );
-    assert_eq!(materialized.world.sims[0].social_need.value, 0.2);
+    assert_eq!(materialized.world.sims[0].needs.social.value, 0.2);
 }
 
 #[test]
@@ -319,8 +318,7 @@ fn compacted_roundtrip_preserves_decay_marker_for_continuation() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: VecDeque::new(),
         next_action_id: 1,
     });
@@ -560,30 +558,6 @@ fn compacted_codec_rejects_unknown_schema_and_simulation_versions() {
         decode_compacted(&incompatible_simulation),
         Err(CompactionError::IncompatibleSimulationVersion)
     );
-}
-
-#[test]
-fn legacy_compacted_sim_without_social_need_uses_social_default() {
-    let (world, context) = fixture();
-    let payload = snapshot(&world, &context, None, None);
-    let compacted = compact(
-        &payload,
-        Vec::new(),
-        Vec::new(),
-        CompactionPolicy::default(),
-    )
-    .unwrap();
-    let mut legacy = serde_json::to_value(&compacted).unwrap();
-    legacy["sims"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("social_need");
-    let decoded: CompactedSnapshot = serde_json::from_value(legacy).unwrap();
-
-    let materialized = materialize_compacted(&decoded).unwrap();
-    let social_need = materialized.world.sims[0].social_need;
-    assert_eq!(social_need.value, 1.0);
-    assert_eq!(social_need.rate_per_tick, -0.00005);
 }
 
 #[test]

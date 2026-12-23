@@ -6,9 +6,9 @@ use replatform_simulation::{
     advance_autonomous_policy_system_with_requests, apply_social_interaction, demo_world,
     has_canonical_sim_order, process_due_events, relationship_disposition, AutonomousPolicyRequest,
     AutonomousPolicyRequestOutcome, AutonomousPolicyStage, GameTime, HouseholdId, InteractionId,
-    LotId, Motive, PopulationEventKind, RelationshipDisposition, RelationshipKey, Sim, SimId,
-    SimulationContext, SimulationSeed, SimulationTrace, SocialContext, SocialInteractionKind,
-    SocialInteractionRequest, Tick, Traits, WorldState,
+    LotId, Motive, Needs, PopulationEventKind, RelationshipDisposition, RelationshipKey, Sim,
+    SimId, SimulationContext, SimulationSeed, SimulationTrace, SocialContext,
+    SocialInteractionKind, SocialInteractionRequest, Tick, Traits, WorldState,
 };
 use std::collections::BTreeSet;
 
@@ -312,7 +312,10 @@ pub fn run_autonomous_family_formation_scenario(
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(2),
-        social_need: Motive::new(0.2, 0.0, GameTime::new(Tick(0))),
+        needs: Needs {
+            social: Motive::new(0.2, 0.0, GameTime::new(Tick(0))),
+            ..template.needs
+        },
         ..template
     });
     let mut context = SimulationContext::new(SimulationSeed(seed));
@@ -347,7 +350,7 @@ pub fn run_autonomous_family_formation_scenario(
     for step in 0..FAMILY_FORMATION_MAX_RELATIONSHIP_STEPS {
         report.relationship_steps += 1;
         for sim in &mut world.sims {
-            sim.social_need = Motive::new(0.2, 0.0, world.time);
+            sim.needs.social = Motive::new(0.2, 0.0, world.time);
         }
         let relationship_report = advance_autonomous_relationship_policy(
             &mut world,
@@ -621,7 +624,10 @@ pub fn run_autonomous_household_scenario(
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        social_need: Motive::new(0.2, 0.0, GameTime::new(Tick(0))),
+        needs: Needs {
+            social: Motive::new(0.2, 0.0, GameTime::new(Tick(0))),
+            ..template.needs
+        },
         ..template
     });
     let mut context = SimulationContext::new(SimulationSeed(seed));
@@ -644,7 +650,7 @@ pub fn run_autonomous_household_scenario(
     context.autonomous_policy.max_candidates_per_stage = 8;
     world.time = GameTime::new(Tick(1));
     for sim in &mut world.sims {
-        sim.social_need = Motive::new(0.2, 0.0, world.time);
+        sim.needs.social = Motive::new(0.2, 0.0, world.time);
     }
     world
         .sim_positions

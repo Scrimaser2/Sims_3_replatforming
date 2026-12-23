@@ -26,8 +26,10 @@ fn eat_effect_is_applied_once_when_action_completes() {
         sims: vec![Sim {
             id: SimId(1),
             household: HouseholdId(1),
-            hunger: Motive::new(0.1, 0.0, GameTime::new(Tick(0))),
-            social_need: Motive::default(),
+            needs: Needs {
+                hunger: Motive::new(0.1, 0.0, GameTime::new(Tick(0))),
+                ..Needs::default()
+            },
             actions: VecDeque::from([Action::new(ActionId(1), ActionKind::Eat, 1)]),
             next_action_id: 2,
         }],
@@ -37,11 +39,11 @@ fn eat_effect_is_applied_once_when_action_completes() {
     let mut trace = SimulationTrace::default();
 
     advance_action_queues(&mut world, &mut context, &mut trace);
-    let restored = world.sims[0].hunger.value;
+    let restored = world.sims[0].needs.hunger.value;
     advance_action_queues(&mut world, &mut context, &mut trace);
 
     assert_eq!(restored, 1.0);
-    assert_eq!(world.sims[0].hunger.value, restored);
+    assert_eq!(world.sims[0].needs.hunger.value, restored);
     assert_eq!(
         trace
             .events()
@@ -57,8 +59,7 @@ fn running_action_can_be_interrupted_and_requeued() {
         sims: vec![Sim {
             id: SimId(1),
             household: HouseholdId(1),
-            hunger: Motive::default(),
-            social_need: Motive::default(),
+            needs: Needs::default(),
             actions: VecDeque::from([Action::new(ActionId(1), ActionKind::Sleep, 3)]),
             next_action_id: 2,
         }],
@@ -93,8 +94,10 @@ fn interrupted_action_waits_without_progress_or_effect() {
         sims: vec![Sim {
             id: SimId(1),
             household: HouseholdId(1),
-            hunger: Motive::new(0.1, 0.0, GameTime::new(Tick(0))),
-            social_need: Motive::default(),
+            needs: Needs {
+                hunger: Motive::new(0.1, 0.0, GameTime::new(Tick(0))),
+                ..Needs::default()
+            },
             actions: VecDeque::from([Action::new(ActionId(1), ActionKind::Eat, 2)]),
             next_action_id: 2,
         }],
@@ -123,7 +126,7 @@ fn interrupted_action_waits_without_progress_or_effect() {
             .map(|action| action.remaining_ticks),
         remaining
     );
-    assert_eq!(world.sims[0].hunger.value, 0.1);
+    assert_eq!(world.sims[0].needs.hunger.value, 0.1);
     assert!(!trace.events().any(|event| event.name == "hunger_restored"));
 }
 
@@ -133,8 +136,10 @@ fn failed_action_is_discarded_without_applying_effect() {
         sims: vec![Sim {
             id: SimId(1),
             household: HouseholdId(1),
-            hunger: Motive::new(0.1, 0.0, GameTime::new(Tick(0))),
-            social_need: Motive::default(),
+            needs: Needs {
+                hunger: Motive::new(0.1, 0.0, GameTime::new(Tick(0))),
+                ..Needs::default()
+            },
             actions: VecDeque::from([Action::new(ActionId(1), ActionKind::Eat, 2)]),
             next_action_id: 2,
         }],
@@ -148,7 +153,7 @@ fn failed_action_is_discarded_without_applying_effect() {
     advance_action_queues(&mut world, &mut context, &mut trace);
 
     assert!(world.sims[0].actions.is_empty());
-    assert_eq!(world.sims[0].hunger.value, 0.1);
+    assert_eq!(world.sims[0].needs.hunger.value, 0.1);
     assert!(!trace.events().any(|event| event.name == "hunger_restored"));
 }
 
@@ -158,8 +163,7 @@ fn targeted_object_action_fails_for_missing_target() {
         sims: vec![Sim {
             id: SimId(1),
             household: HouseholdId(1),
-            hunger: Motive::default(),
-            social_need: Motive::default(),
+            needs: Needs::default(),
             actions: VecDeque::from([Action::new_targeted(
                 ActionId(1),
                 ActionKind::UseObject,
@@ -185,8 +189,7 @@ fn enqueue_allocates_unique_owner_scoped_action_ids() {
     let mut sim = Sim {
         id: SimId(1),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 10,
     };
@@ -212,8 +215,7 @@ fn enqueue_actions_is_bounded_by_queue_capacity_without_consuming_extra_ids() {
     let mut sim = Sim {
         id: SimId(1),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: (0..MAX_SIM_ACTION_QUEUE_LENGTH as u64)
             .map(|id| Action::new(ActionId(id), ActionKind::Sleep, 1))
             .collect(),
@@ -258,8 +260,7 @@ fn enqueue_actions_at_id_exhaustion_never_wraps() {
     let mut sim = Sim {
         id: SimId(1),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: u64::MAX - 1,
     };
@@ -291,8 +292,7 @@ fn try_enqueue_actions_reports_truncation_without_consuming_ids() {
     let mut sim = Sim {
         id: SimId(1),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: (0..MAX_SIM_ACTION_QUEUE_LENGTH as u64)
             .map(|id| Action::new(ActionId(id), ActionKind::Sleep, 1))
             .collect(),

@@ -50,7 +50,7 @@ impl ActionDefinition {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum ActionEffect {
     TraceMarker(String),
-    RestoreMotive { amount_milli: i32 },
+    RestoreMotive { need: NeedKind, amount_milli: i32 },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -110,8 +110,9 @@ pub fn execute_data_action_with_target(
                     marker: marker.clone(),
                 });
             }
-            ActionEffect::RestoreMotive { amount_milli } => {
-                sim.hunger.restore(
+            ActionEffect::RestoreMotive { need, amount_milli } => {
+                sim.needs.restore(
+                    *need,
                     replatform_simulation::GameTime::new(tick),
                     *amount_milli as f32 / 1_000.0,
                 );

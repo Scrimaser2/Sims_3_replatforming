@@ -33,20 +33,19 @@ fn district_with_region(region_id: replatform_world::RegionId) -> DistrictLayout
     }
 }
 
-fn legacy_v0_value(world: &WorldState, context: &SimulationContext) -> serde_json::Value {
+fn legacy_v0_envelope(world: &WorldState, context: &SimulationContext) -> SaveEnvelopeV0 {
     let payload = SavePayloadV0 {
         world: world.clone(),
         context: context.snapshot(),
     };
     let checksum =
         checksum(&serde_json::to_vec(&payload).expect("legacy payload should serialize"));
-    serde_json::to_value(SaveEnvelopeV0 {
+    SaveEnvelopeV0 {
         schema_version: 0,
         simulation_version: SIMULATION_VERSION.to_owned(),
         checksum,
         payload,
-    })
-    .expect("legacy envelope should serialize")
+    }
 }
 
 #[test]
@@ -54,7 +53,7 @@ fn migrate_validates_v0_and_v1_payloads_before_returning() {
     let (world, context) = fixture();
 
     // Negative control: a consistent v0 artifact migrates.
-    let legacy = legacy_v0_value(&world, &context);
+    let legacy = legacy_v0_envelope(&world, &context);
     assert!(migrate(&serde_json::to_vec(&legacy).unwrap()).is_ok());
 
     // v0 with a payload that fails domain validation must not be returned.
@@ -110,8 +109,8 @@ fn migrate_uses_shared_error_typing_for_v0_and_v1() {
     );
 
     // Foreign simulation version is the same typed error on both paths.
-    let mut legacy = legacy_v0_value(&world, &context);
-    legacy["simulation_version"] = serde_json::json!("incompatible");
+    let mut legacy = legacy_v0_envelope(&world, &context);
+    legacy.simulation_version = "incompatible".to_owned();
     assert_eq!(
         migrate(&serde_json::to_vec(&legacy).unwrap()),
         Err(SaveError::IncompatibleSimulationVersion)
@@ -434,7 +433,7 @@ fn save_envelope_unknown_fields_are_version_scoped() {
     ));
 
     // v0 gets the same envelope policy, with its own payload field set.
-    let mut legacy = legacy_v0_value(&world, &context);
+    let mut legacy = serde_json::to_value(legacy_v0_envelope(&world, &context)).unwrap();
     legacy["unexpected"] = serde_json::json!(true);
     assert!(matches!(
         migrate(&serde_json::to_vec(&legacy).unwrap()),
@@ -444,7 +443,7 @@ fn save_envelope_unknown_fields_are_version_scoped() {
     ));
 
     // A v1-only payload field is unknown for v0.
-    let mut legacy = legacy_v0_value(&world, &context);
+    let mut legacy = serde_json::to_value(legacy_v0_envelope(&world, &context)).unwrap();
     legacy["payload"]["district"] = serde_json::Value::Null;
     assert!(matches!(
         migrate(&serde_json::to_vec(&legacy).unwrap()),

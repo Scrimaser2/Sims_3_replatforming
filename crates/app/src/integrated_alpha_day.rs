@@ -628,7 +628,7 @@ fn install_work(
         kind: WorldObjectKind::Fridge,
     });
     if let Some(sim) = world.sims.iter_mut().find(|sim| sim.id == SimId(1)) {
-        sim.hunger = Motive::new(0.15, 0.0, GameTime::new(world.time.tick));
+        sim.needs.hunger = Motive::new(0.15, 0.0, GameTime::new(world.time.tick));
     }
     register_work_definition(
         context,
@@ -664,8 +664,8 @@ fn install_story_sim(
         .cloned()
         .ok_or(IntegratedAlphaDayError::Setup("template Sim missing"))?;
     child.id = STORY_SIM;
-    child.hunger = Motive::default();
-    child.social_need = Motive::default();
+    child.needs.hunger = replatform_simulation::Needs::default().hunger;
+    child.needs.social = replatform_simulation::Needs::default().social;
     child.actions.clear();
     context.lifecycle.policy.newborn_ticks = checkpoint_tick;
     world.sims.retain(|sim| sim.id != STORY_SIM);
@@ -676,7 +676,7 @@ fn install_story_sim(
 
 fn constrain_fixture_social_need(world: &mut WorldState) {
     for sim in &mut world.sims {
-        sim.social_need = Motive::new(1.0, 0.0, world.time);
+        sim.needs.social = Motive::new(1.0, 0.0, world.time);
     }
 }
 

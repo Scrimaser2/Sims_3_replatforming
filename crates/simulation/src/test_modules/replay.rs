@@ -108,7 +108,7 @@ fn replay_digest_is_deterministic_and_sensitive_to_canonical_records() {
     );
 
     let mut changed_world = world;
-    changed_world.sims[0].hunger.value = 0.5;
+    changed_world.sims[0].needs.hunger.value = 0.5;
     let changed_initial = ReplayRecord::InitialState {
         schema_version: 1,
         simulation_version: SIMULATION_VERSION.to_owned(),

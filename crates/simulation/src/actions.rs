@@ -243,7 +243,7 @@ pub fn advance_action_queues(
                 .get(&sim.id)
                 .map_or(ActivityLevel::Active, |state| state.level),
         );
-        sim.hunger.sync_to(time);
+        sim.needs.sync_all(time);
         let Some(action) = sim.actions.front_mut() else {
             continue;
         };
@@ -295,7 +295,7 @@ pub fn advance_action_queues(
             }
             action.status = ActionStatus::Completed;
             if action.kind == ActionKind::Eat && !action.effect_applied {
-                sim.hunger.restore(time, 1.0);
+                sim.needs.restore(NeedKind::Hunger, time, 1.0);
                 action.effect_applied = true;
                 trace.push(TraceEvent {
                     tick: time.tick,
@@ -315,6 +315,7 @@ pub fn advance_action_queues(
                 });
             }
             if action.kind == ActionKind::Sleep {
+                sim.needs.restore(NeedKind::Energy, time, 1.0);
                 trace.push(TraceEvent {
                     tick: time.tick,
                     name: "sleep_completed",

@@ -82,7 +82,7 @@ fn remote_social_no_route_is_typed_and_preserves_canonical_state() {
     world.sim_positions.insert(actor, CellId(1));
     world.sim_positions.insert(target, CellId(1));
     for sim in &mut world.sims {
-        sim.social_need = Motive::new(0.2, 0.0, world.time);
+        sim.needs.social = Motive::new(0.2, 0.0, world.time);
     }
     let before_context = context.snapshot();
     let before_positions = world.sim_positions.clone();
@@ -121,7 +121,7 @@ fn remote_social_no_route_is_typed_and_preserves_canonical_state() {
     assert!(world
         .sims
         .iter()
-        .all(|sim| sim.social_need.value_at(world.time) < SOCIAL_NEED_INTENT_THRESHOLD));
+        .all(|sim| sim.needs.social.value_at(world.time) < SOCIAL_NEED_INTENT_THRESHOLD));
     assert!(report.canonical_state_unchanged_on_failure);
 }
 
@@ -145,7 +145,8 @@ fn configured_remote_fixture() -> (
         .iter_mut()
         .find(|sim| sim.id == actor)
         .expect("actor should exist")
-        .social_need = Motive::new(0.2, 0.0, world.time);
+        .needs
+        .social = Motive::new(0.2, 0.0, world.time);
 
     let district = autonomous_remote_social_fixture_layout();
     let mut streaming = StreamingState {

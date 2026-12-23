@@ -8,8 +8,7 @@ fn fixture() -> (WorldState, SimulationContext) {
             sims: vec![Sim {
                 id: SimId(1),
                 household: HouseholdId(1),
-                hunger: Motive::default(),
-                social_need: Motive::default(),
+                needs: Needs::default(),
                 actions: VecDeque::new(),
                 next_action_id: 1,
             }],
@@ -36,6 +35,8 @@ mod household;
 mod household_join;
 #[path = "test_modules/lifecycle.rs"]
 mod lifecycle;
+#[path = "test_modules/migration.rs"]
+mod migration;
 #[path = "test_modules/replay.rs"]
 mod replay;
 #[path = "test_modules/save.rs"]

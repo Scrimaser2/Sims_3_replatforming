@@ -5,8 +5,7 @@ fn two_member_household() -> (WorldState, SimulationContext) {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: VecDeque::new(),
         next_action_id: 1,
     });
@@ -292,8 +291,7 @@ fn estate_validator_accepts_stable_facts_policy_tamper_boundary() {
     world.sims.push(Sim {
         id: SimId(9),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: VecDeque::new(),
         next_action_id: 1,
     });
@@ -373,8 +371,7 @@ fn beneficiary_household_split_and_join_keeps_estate_decision_valid() {
     world.sims.push(Sim {
         id: SimId(3),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: VecDeque::new(),
         next_action_id: 1,
     });

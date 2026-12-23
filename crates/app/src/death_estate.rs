@@ -4,7 +4,7 @@ use replatform_simulation::{
     validate_estate_decisions, validate_lifecycle_state, validate_population,
     AutonomousPolicyRequest, AutonomousPolicyStage, CareerId, DeathCause, EstateApplyError,
     EstateApplyResult, EstateDecision, EstateDisposition, GameTime, HouseholdId, LifeStage,
-    LifeStagePolicy, LotId, Money, Motive, PopulationEventKind, ScheduleId, Sim, SimId,
+    LifeStagePolicy, LotId, Money, Needs, PopulationEventKind, ScheduleId, Sim, SimId,
     SimLifecycle, SimulationContext, SimulationSeed, SimulationTrace, Tick, WorkSchedule,
     WorkStatus, WorkUnitId, WorldState,
 };
@@ -211,8 +211,7 @@ pub fn build_autonomous_death_estate_checkpoint(
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::full_at(GameTime::new(Tick(0))),
         actions: template.actions.clone(),
         next_action_id: 1,
     });

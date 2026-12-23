@@ -3,10 +3,10 @@ use replatform_autonomy::SocialInteractionIntent;
 use replatform_navigation::ReservationTable;
 use replatform_simulation::{
     decay_social_state, demo_world, has_canonical_sim_order, relationship_disposition,
-    ActionStatus, ActivityLevel, GameTime, InteractionId, LotId, Motive, RelationshipDisposition,
-    RelationshipKey, ReplayExternalEvent, SimId, SimulationContext, SimulationSeed,
-    SimulationTrace, SocialInteractionKind, Tick, WorldState, SOCIAL_DECAY_DEFAULT_INTERVAL_TICKS,
-    SOCIAL_DECAY_DEFAULT_STEP, SOCIAL_NEED_INTENT_THRESHOLD,
+    ActionStatus, ActivityLevel, GameTime, InteractionId, LotId, Motive, NeedKind,
+    RelationshipDisposition, RelationshipKey, ReplayExternalEvent, SimId, SimulationContext,
+    SimulationSeed, SimulationTrace, SocialInteractionKind, Tick, WorldState,
+    SOCIAL_DECAY_DEFAULT_INTERVAL_TICKS, SOCIAL_DECAY_DEFAULT_STEP, SOCIAL_NEED_INTENT_THRESHOLD,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -132,7 +132,7 @@ pub(crate) fn relationship_selection_reachability(
         .filter(|sim| {
             replatform_simulation::is_live_policy_eligible(world, context, sim.id)
                 && is_socially_active(context, sim.id)
-                && sim.social_need.value_at(world.time) < SOCIAL_NEED_INTENT_THRESHOLD
+                && sim.needs.is_urgent(NeedKind::Social, world.time)
                 && !busy_ids.contains(&sim.id)
         })
         .map(|sim| sim.id)
@@ -533,7 +533,10 @@ pub fn advance_autonomous_relationship_policy_with_dispatch_diagnostics(
             selection.excluded_inactive += 1;
             continue;
         }
-        if sim.social_need.value_at(world.time) >= SOCIAL_NEED_INTENT_THRESHOLD {
+        if sim
+            .needs
+            .meets_threshold(NeedKind::Social, world.time, SOCIAL_NEED_INTENT_THRESHOLD)
+        {
             selection.excluded_social_need_satisfied += 1;
             continue;
         }
@@ -718,8 +721,8 @@ pub fn run_autonomous_relationship_scenario(
         ..template
     });
     world.time = GameTime::new(RELATIONSHIP_RISK_FIXTURE_TICK);
-    world.sims[0].social_need = Motive::new(0.2, 0.0, world.time);
-    world.sims[1].social_need = Motive::new(0.2, 0.0, world.time);
+    world.sims[0].needs.social = Motive::new(0.2, 0.0, world.time);
+    world.sims[1].needs.social = Motive::new(0.2, 0.0, world.time);
     world
         .sim_positions
         .insert(SimId(1), replatform_simulation::CellId(1));

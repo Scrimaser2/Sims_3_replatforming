@@ -9,7 +9,7 @@ fn snapshot_with(sim_ids: &[u64], object_ids: &[u64]) -> PresentationSnapshot {
             .iter()
             .map(|id| SimProjection {
                 id: SimId(*id),
-                hunger: 0.5,
+                needs: NeedValues::full(0.5),
                 location: Some(WorldLocation {
                     region_id: RegionId(1),
                     lot_id: LotId(1),
@@ -165,7 +165,7 @@ fn hud_app() -> (App, Entity, Entity) {
     app.insert_resource(current_with(
         frame_with(
             project(&world, &context, &trace, Some(&district), Some(&streaming)),
-            project_sim_inspection(&world, &context, &district, &streaming),
+            project_sim_inspection(&world, &context, &district, &streaming, &trace),
             TimeControl::X1,
             Some(sim_id),
         ),

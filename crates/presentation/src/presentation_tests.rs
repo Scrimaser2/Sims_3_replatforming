@@ -13,6 +13,8 @@ use std::time::Duration;
 
 #[path = "presentation_navigation_tests.rs"]
 mod navigation_feedback;
+#[path = "presentation_needs_tests.rs"]
+mod needs;
 #[path = "presentation_panel_tests.rs"]
 mod panels;
 #[path = "presentation_schedule_tests.rs"]
@@ -27,7 +29,7 @@ mod view_controls;
 #[test]
 fn projection_maps_canonical_sim_objects_actions_and_streaming() {
     let mut world = demo_world();
-    world.sims[0].hunger.value = 0.25;
+    world.sims[0].needs.hunger.value = 0.25;
     enqueue_actions(
         &mut world.sims[0],
         [Action::new(ActionId(7), ActionKind::Sleep, 12)],
@@ -117,7 +119,7 @@ fn projection_maps_canonical_sim_objects_actions_and_streaming() {
 #[test]
 fn projection_is_deterministic_and_does_not_mutate_canonical_world() {
     let mut world = demo_world();
-    world.sims[0].hunger.value = 0.4;
+    world.sims[0].needs.hunger.value = 0.4;
     let before = world.clone();
     let trace = SimulationTrace::default();
     let context = SimulationContext::new(SimulationSeed(42));
@@ -271,7 +273,7 @@ fn entity_sync_accepts_sim_and_object_queries_without_access_conflict() {
         replay_hash: 0,
         sims: vec![SimProjection {
             id: SimId(1),
-            hunger: 0.5,
+            needs: NeedValues::full(0.5),
             location: Some(WorldLocation {
                 region_id: RegionId(1),
                 lot_id: LotId(1),
@@ -370,8 +372,13 @@ fn sim_inspection_projection_reads_traits_emotions_household_and_location_withou
     let before_world = world.clone();
     let before_context = context.snapshot();
 
-    let projection =
-        project_sim_inspection(&world, &context, &district, &StreamingState::default());
+    let projection = project_sim_inspection(
+        &world,
+        &context,
+        &district,
+        &StreamingState::default(),
+        &Default::default(),
+    );
 
     assert_eq!(projection.len(), 1);
     assert_eq!(projection[0].id, id);

@@ -145,7 +145,7 @@ impl Default for ReplayDigest {
 }
 
 impl ReplayDigest {
-    const VERSION: &'static [u8] = b"replay-digest-v2";
+    const VERSION: &'static [u8] = b"replay-digest-v3";
     const OFFSET_BASIS: u64 = 14695981039346656037;
     const FNV_PRIME: u64 = 1099511628211;
 

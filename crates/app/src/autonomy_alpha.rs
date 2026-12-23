@@ -53,9 +53,9 @@ pub fn run_needs_traits_emotions_alpha(
             id if id % 2 == 1 => 0.15,
             _ => 0.8,
         };
-        sim.hunger = Motive::new(hunger, 0.0, GameTime::new(fixture.world.time.tick));
+        sim.needs.hunger = Motive::new(hunger, 0.0, GameTime::new(fixture.world.time.tick));
         let social_need = if sim.id == SimId(1) { 0.58 } else { 0.63 };
-        sim.social_need = Motive::new(social_need, 0.0, GameTime::new(fixture.world.time.tick));
+        sim.needs.social = Motive::new(social_need, 0.0, GameTime::new(fixture.world.time.tick));
         if let Some(traits) = fixture.context.traits.get_mut(&sim.id) {
             traits.sociability = if sim.id.0 % 3 == 0 { 80 } else { -20 };
             traits.temper = if sim.id.0 % 4 == 0 { 80 } else { 0 };

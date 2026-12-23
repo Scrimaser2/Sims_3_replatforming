@@ -61,7 +61,7 @@ pub(crate) fn run_headless_scenario() -> HeadlessRun {
     let mut world = demo_world();
     let mut context = replatform_simulation::SimulationContext::new(SimulationSeed(42));
     let mut trace = SimulationTrace::default();
-    world.sims[0].hunger.value = 0.2;
+    world.sims[0].needs.hunger.value = 0.2;
     let district = DistrictLayout {
         regions: [
             (
@@ -322,7 +322,7 @@ pub(crate) fn run_headless_scenario() -> HeadlessRun {
     }
     set_sim_position(&mut world, SimId(1), CellId(1));
     set_sim_position(&mut world, SimId(2), CellId(3));
-    world.sims[0].social_need.value = 0.2;
+    world.sims[0].needs.social.value = 0.2;
     let planner = Planner;
     let interaction_intent = planner
         .choose_social_intent(&world, &context, SimId(1))
@@ -391,7 +391,7 @@ pub(crate) fn run_headless_scenario() -> HeadlessRun {
         reason: ReplayInteractionCleanup::Completed,
     });
 
-    world.sims[0].social_need.value = 0.2;
+    world.sims[0].needs.social.value = 0.2;
     let cleanup_intent = planner
         .choose_social_intent(&world, &context, SimId(1))
         .expect("headless cleanup intent should be selected");

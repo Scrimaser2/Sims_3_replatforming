@@ -28,16 +28,14 @@ fn household_members_are_derived_in_sim_id_order() {
     world.sims.push(Sim {
         id: SimId(3),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -79,8 +77,7 @@ fn household_split_moves_selected_members_and_preserves_source_home() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -116,8 +113,7 @@ fn household_split_rejects_stale_topology_without_mutation() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -152,8 +148,7 @@ fn two_household_setup() -> (WorldState, SimulationContext) {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(2),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });

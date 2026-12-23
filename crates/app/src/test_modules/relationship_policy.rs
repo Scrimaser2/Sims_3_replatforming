@@ -8,7 +8,7 @@ fn fresh_dispatch_fixture(
 ) {
     let (mut world, _, _) = run_autonomous_relationship_scenario(seed);
     for sim in &mut world.sims {
-        sim.social_need = replatform_simulation::Motive::new(0.2, 0.0, world.time);
+        sim.needs.social = replatform_simulation::Motive::new(0.2, 0.0, world.time);
     }
     let mut context =
         replatform_simulation::SimulationContext::new(replatform_simulation::SimulationSeed(seed));
@@ -176,7 +176,7 @@ fn pending_dispatch_fixture(
         );
     }
     for sim in &mut world.sims {
-        sim.social_need = replatform_simulation::Motive::new(0.2, 0.0, world.time);
+        sim.needs.social = replatform_simulation::Motive::new(0.2, 0.0, world.time);
     }
     world.sim_positions.insert(
         replatform_simulation::SimId(1),
@@ -361,7 +361,7 @@ fn relationship_policy_resumes_pending_greet_and_receives_dyadic_insult_response
 
     world.time.tick.0 = world.time.tick.0.saturating_add(config.cooldown_ticks);
     for sim in &mut world.sims {
-        sim.social_need = replatform_simulation::Motive::new(0.2, 0.0, world.time);
+        sim.needs.social = replatform_simulation::Motive::new(0.2, 0.0, world.time);
     }
     let (response, _, response_dispatch) =
         advance_autonomous_relationship_policy_with_dispatch_diagnostics(
@@ -422,7 +422,7 @@ fn dispatch_diagnostics_attribute_no_route_to_coordinator_start_without_mutation
     world.layout = replatform_world::HouseLayout::default();
     let relationship_before = context.relationships.clone();
     let applied_before = context.applied_interactions.clone();
-    let social_need_before = world.sims[0].social_need;
+    let social_need_before = world.sims[0].needs.social;
     let mut coordinator = InteractionCoordinator::new();
     let mut reservations = replatform_navigation::ReservationTable::default();
     let mut trace = replatform_simulation::SimulationTrace::default();
@@ -454,14 +454,14 @@ fn dispatch_diagnostics_attribute_no_route_to_coordinator_start_without_mutation
     assert!(world.movements.is_empty());
     assert_eq!(context.relationships, relationship_before);
     assert_eq!(context.applied_interactions, applied_before);
-    assert_eq!(world.sims[0].social_need, social_need_before);
+    assert_eq!(world.sims[0].needs.social, social_need_before);
 }
 
 #[test]
 fn relationship_selection_diagnostics_count_local_pair_and_budget_visits() {
     let (mut world, mut context, _) = run_autonomous_relationship_scenario(42);
     for sim in &mut world.sims {
-        sim.social_need = replatform_simulation::Motive::new(0.2, 0.0, world.time);
+        sim.needs.social = replatform_simulation::Motive::new(0.2, 0.0, world.time);
     }
     let mut coordinator = InteractionCoordinator::new();
     let mut reservations = replatform_navigation::ReservationTable::default();
@@ -500,7 +500,7 @@ fn relationship_selection_diagnostics_count_local_pair_and_budget_visits() {
 fn relationship_selection_diagnostics_count_candidates_left_after_pair_budget() {
     let (mut world, mut context, _) = run_autonomous_relationship_scenario(42);
     for sim in &mut world.sims {
-        sim.social_need = replatform_simulation::Motive::new(0.2, 0.0, world.time);
+        sim.needs.social = replatform_simulation::Motive::new(0.2, 0.0, world.time);
     }
     let mut coordinator = InteractionCoordinator::new();
     let mut reservations = replatform_navigation::ReservationTable::default();
@@ -529,7 +529,7 @@ fn relationship_selection_diagnostics_count_candidates_left_after_pair_budget() 
 fn relationship_selection_diagnostics_count_inactive_exclusion() {
     let (mut world, mut context, _) = run_autonomous_relationship_scenario(42);
     for sim in &mut world.sims {
-        sim.social_need = replatform_simulation::Motive::new(0.2, 0.0, world.time);
+        sim.needs.social = replatform_simulation::Motive::new(0.2, 0.0, world.time);
     }
     context.activities.insert(
         replatform_simulation::SimId(1),
@@ -568,7 +568,7 @@ fn relationship_selection_diagnostics_count_queued_and_running_busy_exclusions()
     ] {
         let (mut world, mut context, _) = run_autonomous_relationship_scenario(42);
         for sim in &mut world.sims {
-            sim.social_need = replatform_simulation::Motive::new(0.2, 0.0, world.time);
+            sim.needs.social = replatform_simulation::Motive::new(0.2, 0.0, world.time);
         }
         let mut action = replatform_simulation::Action::new(
             replatform_simulation::ActionId(1),
@@ -604,7 +604,7 @@ fn relationship_selection_diagnostics_count_queued_and_running_busy_exclusions()
 fn relationship_selection_diagnostics_apply_inactive_filter_before_busy_filter() {
     let (mut world, mut context, _) = run_autonomous_relationship_scenario(42);
     for sim in &mut world.sims {
-        sim.social_need = replatform_simulation::Motive::new(0.2, 0.0, world.time);
+        sim.needs.social = replatform_simulation::Motive::new(0.2, 0.0, world.time);
     }
     context.activities.insert(
         replatform_simulation::SimId(1),
@@ -656,7 +656,7 @@ fn relationship_policy_selects_insult_after_first_interaction_and_reports_causal
     let (mut world, mut context, _) = run_autonomous_relationship_scenario(42);
     world.time = replatform_simulation::GameTime::new(replatform_simulation::Tick(3));
     for sim in &mut world.sims {
-        sim.social_need = replatform_simulation::Motive::new(0.2, 0.0, world.time);
+        sim.needs.social = replatform_simulation::Motive::new(0.2, 0.0, world.time);
     }
     let mut coordinator = InteractionCoordinator::new();
     let mut reservations = replatform_navigation::ReservationTable::default();
@@ -696,7 +696,7 @@ fn relationship_policy_does_not_report_negative_start_when_coordinator_is_busy()
     let (mut world, mut context, _) = run_autonomous_relationship_scenario(42);
     world.time = replatform_simulation::GameTime::new(replatform_simulation::Tick(3));
     for sim in &mut world.sims {
-        sim.social_need = replatform_simulation::Motive::new(0.2, 0.0, world.time);
+        sim.needs.social = replatform_simulation::Motive::new(0.2, 0.0, world.time);
     }
     let mut coordinator = InteractionCoordinator::new();
     let mut reservations = replatform_navigation::ReservationTable::default();
@@ -849,7 +849,7 @@ fn relationship_policy_rejects_explicit_newborns_without_mutation() {
 fn relationship_policy_cooldown_skips_existing_pair_without_mutation() {
     let (mut world, mut context, _) = run_autonomous_relationship_scenario(42);
     for sim in &mut world.sims {
-        sim.social_need = replatform_simulation::Motive::new(0.2, 0.0, world.time);
+        sim.needs.social = replatform_simulation::Motive::new(0.2, 0.0, world.time);
     }
     let before = context.snapshot();
     let mut coordinator = InteractionCoordinator::new();

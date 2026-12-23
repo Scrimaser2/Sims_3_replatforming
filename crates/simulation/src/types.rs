@@ -232,9 +232,7 @@ pub enum ActivityTransitionReason {
 pub struct Sim {
     pub id: SimId,
     pub household: HouseholdId,
-    pub hunger: Motive,
-    #[serde(default = "default_social_need")]
-    pub social_need: Motive,
+    pub needs: Needs,
     pub actions: ActionQueue,
     pub next_action_id: u64,
 }
@@ -263,48 +261,6 @@ pub struct WorldState {
 
 pub fn has_canonical_sim_order(world: &WorldState) -> bool {
     world.sims.windows(2).all(|sims| sims[0].id < sims[1].id)
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-pub struct Motive {
-    pub value: f32,
-    pub rate_per_tick: f32,
-    pub updated_at: GameTime,
-}
-
-impl Motive {
-    pub const fn new(value: f32, rate_per_tick: f32, updated_at: GameTime) -> Self {
-        Self {
-            value,
-            rate_per_tick,
-            updated_at,
-        }
-    }
-
-    pub fn value_at(&self, time: GameTime) -> f32 {
-        let elapsed = time.tick.0.saturating_sub(self.updated_at.tick.0) as f32;
-        (self.value + self.rate_per_tick * elapsed).clamp(0.0, 1.0)
-    }
-
-    pub fn sync_to(&mut self, time: GameTime) {
-        self.value = self.value_at(time);
-        self.updated_at = time;
-    }
-
-    pub fn restore(&mut self, time: GameTime, amount: f32) {
-        self.sync_to(time);
-        self.value = (self.value + amount).clamp(0.0, 1.0);
-    }
-}
-
-impl Default for Motive {
-    fn default() -> Self {
-        Self::new(1.0, -0.00001, GameTime::new(Tick(0)))
-    }
-}
-
-pub fn default_social_need() -> Motive {
-    Motive::new(1.0, -0.00005, GameTime::new(Tick(0)))
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]

@@ -16,8 +16,7 @@ fn world_with_portals(portals: Vec<Portal>) -> WorldState {
         sims: vec![replatform_simulation::Sim {
             id: SimId(1),
             household: replatform_simulation::HouseholdId(1),
-            hunger: replatform_simulation::Motive::default(),
-            social_need: replatform_simulation::Motive::default(),
+            needs: replatform_simulation::Needs::default(),
             actions: VecDeque::new(),
             next_action_id: 1,
         }],

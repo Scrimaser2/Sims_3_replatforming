@@ -94,7 +94,7 @@ fn new_household_setup_creates_founders_through_owners() {
         current_life_stage(&staged.world, &staged.context, sim.id),
         Some(LifeStage::Adult)
     );
-    assert_eq!(sim.hunger.value_at(staged.world.time), 1.0);
+    assert_eq!(sim.needs.hunger.value_at(staged.world.time), 1.0);
     assert_eq!(staged.context.population.next_sim_id, sim.id.0 + 1);
 
     // The source shell is untouched: setup stages before committing.

@@ -4,7 +4,8 @@ fn inspection(sim_id: SimId, region_residency: Option<RegionResidency>) -> SimIn
     SimInspectionProjection {
         id: sim_id,
         display_name: None,
-        social_need: 1.0,
+        needs: NeedValues::full(1.0),
+        need_reasons: Default::default(),
         household: HouseholdId(1),
         traits: Traits::default(),
         emotions: Vec::new(),

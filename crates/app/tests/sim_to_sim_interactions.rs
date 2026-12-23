@@ -11,12 +11,11 @@ use replatform_world::{CellId, HouseLayout, LotId, Portal, PortalId};
 
 fn fixture(with_route: bool) -> (replatform_simulation::WorldState, SimulationContext) {
     let mut world = demo_world();
-    world.sims[0].social_need = Motive::new(0.2, 0.0, GameTime::new(Tick(0)));
+    world.sims[0].needs.social = Motive::new(0.2, 0.0, GameTime::new(Tick(0)));
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: replatform_simulation::Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -92,7 +91,7 @@ fn local_greet_executes_once_after_navigation_and_releases_claims() {
 
     assert!(!coordinator.is_active());
     assert!(reservations.reservations().is_empty());
-    assert_eq!(world.sims[0].social_need.value, 1.0);
+    assert_eq!(world.sims[0].needs.social.value, 1.0);
     assert!(context
         .relationships
         .values()
@@ -126,13 +125,13 @@ fn unreachable_target_has_bounded_retries_and_no_social_mutation() {
         assert!(reservations.reservations().is_empty());
     }
     assert!(context.relationships.is_empty());
-    assert_eq!(world.sims[0].social_need.value, 0.2);
+    assert_eq!(world.sims[0].needs.social.value, 0.2);
 }
 
 #[test]
 fn satisfied_social_need_is_rejected_before_claim_or_navigation() {
     let (mut world, context) = fixture(true);
-    world.sims[0].social_need = Motive::default();
+    world.sims[0].needs.social = Motive::default();
     let mut reservations = ReservationTable::default();
     let mut trace = SimulationTrace::default();
     let mut coordinator = InteractionCoordinator::new();
@@ -220,7 +219,7 @@ fn removed_actor_is_reported_as_missing_actor_not_satisfied_need() {
             intent(),
         )
         .unwrap();
-    world.sims[0].social_need = Motive::default();
+    world.sims[0].needs.social = Motive::default();
 
     assert_eq!(
         coordinator.advance(&mut world, &mut context, &mut reservations, &mut trace),
@@ -468,7 +467,7 @@ fn completed_interaction_id_is_rejected_on_replay_without_second_effect() {
         .unwrap()
         .unwrap();
     let relationship_before = context.relationships.clone();
-    let social_before = world.sims[0].social_need;
+    let social_before = world.sims[0].needs.social;
 
     let replay = apply_social_interaction(
         &world,
@@ -491,7 +490,7 @@ fn completed_interaction_id_is_rejected_on_replay_without_second_effect() {
         Err(replatform_simulation::SocialInteractionFailure::DuplicateInteraction)
     );
     assert_eq!(context.relationships, relationship_before);
-    assert_eq!(world.sims[0].social_need, social_before);
+    assert_eq!(world.sims[0].needs.social, social_before);
 }
 
 #[test]

@@ -445,8 +445,7 @@ fn social_eviction_with_decay_records_keeps_state_valid_and_restorable() {
             world.sims.push(Sim {
                 id: sim_id,
                 household: HouseholdId(1),
-                hunger: Motive::default(),
-                social_need: Motive::default(),
+                needs: Needs::default(),
                 actions: ActionQueue::new(),
                 next_action_id: 1,
             });

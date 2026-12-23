@@ -1,6 +1,46 @@
 # Roadmap
 
-Current Focus: TASK-106 (Beta Qualification & Archival Hardening) закрыт 2026-12-17 с residual blocked задачами и beta verdict **INCOMPLETE/BLOCKED** (PASS не заявлен). TASK-109..114 и TASK-116 закрыты; workspace quality gate 636/636; workload B повторён на финальном коде (5/5 seeds PASS, 259,2 млн тиков, 2,592 млрд решений, 0 failures/invariants). TASK-107/108 (архивное разделение I-8) ждут принятия ADR-001; TASK-115 (GUI visual/performance budgets) заблокирован решениями владельца и наблюдением человека; TASK-117 (beta gate) имеет packaging и collector receipt на candidate `40c7fa40`, но остаётся blocked без GUI и cap-crossing.
+Current Focus: Фаза **Playable Life Cycle & Autonomous Society** открыта 2026-12-21 (TASK-118): целевая архитектура в `docs/GAMEPLAY_PHASE_ARCHITECTURE.md`, декомпозиция TASK-119..146, milestones M1–M8. Предыдущая beta-программа TASK-106 закрыта 2026-12-17 с verdict **INCOMPLETE/BLOCKED** (PASS не заявлен); TASK-107/108 (архивное разделение I-8), TASK-115 (GUI visual/performance budgets) и TASK-117 (beta gate) остаются в roadmap и не являются глобальными блокерами старта геймплея. Текущий фокус: TASK-122 (Needs Foundation & Legacy Migration) закрыта 2026-12-23; следующий кандидат — TASK-123 (Affordance Catalog & Autonomous Object Use).
+
+## Фаза Playable Life Cycle & Autonomous Society (2026-12-21)
+
+Архитектура и протокол приёмки: `docs/GAMEPLAY_PHASE_ARCHITECTURE.md`.
+Milestones: M1 TASK-125, M2 TASK-127, M3 TASK-129, M4 TASK-133, M5 TASK-137, M6 TASK-138, M7 TASK-141, M8 TASK-142.
+
+| Task | Scope | Status | Current step | Зависит от |
+| --- | --- | --- | --- | --- |
+| [TASK-118](tasks/TASK-118.md) | Программа фазы, архитектура и декомпозиция | in_progress | spec / completed | — |
+| [TASK-119](tasks/TASK-119.md) | Playable Session Runtime & Scheduler Ownership | done | done / completed | TASK-118 |
+| [TASK-120](tasks/TASK-120.md) | Player Command Boundary & Presentation Shell | done | done / completed | TASK-119 |
+| [TASK-121](tasks/TASK-121.md) | Character, Household & Starter Home Setup | done | done / completed | TASK-119, TASK-120 |
+| [TASK-122](tasks/TASK-122.md) | Needs Foundation & Legacy Migration | done | done / completed | TASK-119 |
+| [TASK-123](tasks/TASK-123.md) | Affordance Catalog & Autonomous Object Use | pending | spec / ready | TASK-122 |
+| [TASK-124](tasks/TASK-124.md) | Daily Routine, Interruption & Recovery | pending | spec / ready | TASK-123 |
+| [TASK-125](tasks/TASK-125.md) | **Milestone M1: Playable Game Day** | pending | spec / ready | TASK-120..124 |
+| [TASK-126](tasks/TASK-126.md) | Work, Household Economy & Purchases | pending | spec / ready | TASK-125 |
+| [TASK-127](tasks/TASK-127.md) | **Milestone M2: Autonomous Week** | pending | spec / ready | TASK-126, TASK-143 |
+| [TASK-128](tasks/TASK-128.md) | Society Activation & Activity-Level Semantics | pending | spec / ready | TASK-127 |
+| [TASK-129](tasks/TASK-129.md) | **Milestone M3: Multi-Household Month** | pending | spec / ready | TASK-128, TASK-143 |
+| [TASK-130](tasks/TASK-130.md) | Relationship Depth & Compatibility | pending | spec / ready | TASK-125, TASK-134 |
+| [TASK-131](tasks/TASK-131.md) | Autonomous Partner Search & Courtship | pending | spec / ready | TASK-128, TASK-130 |
+| [TASK-132](tasks/TASK-132.md) | Partnership Ledger, Cohabitation & Economy Merge | pending | spec / ready | TASK-126, TASK-131 |
+| [TASK-133](tasks/TASK-133.md) | **Milestone M4: Natural Family Formation** | pending | spec / ready | TASK-132, TASK-143 |
+| [TASK-134](tasks/TASK-134.md) | Life Stages v2 & Capability Matrix | pending | spec / ready | TASK-125 |
+| [TASK-135](tasks/TASK-135.md) | Parenting, Schooling, Genetics & Child Autonomy | pending | spec / ready | TASK-134, TASK-132 |
+| [TASK-136](tasks/TASK-136.md) | Natural Aging & Mortality | pending | spec / ready | TASK-134, TASK-128 |
+| [TASK-137](tasks/TASK-137.md) | **Milestone M5: Birth & Child Development** | pending | spec / ready | TASK-133, TASK-135, TASK-143 |
+| [TASK-138](tasks/TASK-138.md) | **Milestone M6: Full Life Cycle** | pending | spec / ready | TASK-137, TASK-136, TASK-143 |
+| [TASK-139](tasks/TASK-139.md) | Inheritance & Estate Transfer | pending | spec / ready | TASK-138, TASK-126 |
+| [TASK-140](tasks/TASK-140.md) | Emancipation, Housing Stock & New Households | pending | spec / ready | TASK-138, TASK-132 |
+| [TASK-141](tasks/TASK-141.md) | **Milestone M7: Generation Handoff** | pending | spec / ready | TASK-139, TASK-140, TASK-128, TASK-143 |
+| [TASK-142](tasks/TASK-142.md) | **Milestone M8: Multi-Generational Autonomous City** | pending | spec / ready | TASK-141, TASK-128, TASK-143 (+TASK-108 для cap-crossing) |
+| [TASK-143](tasks/TASK-143.md) | Session Save/Load & Save Boundary | pending | spec / ready | TASK-125 |
+| [TASK-144](tasks/TASK-144.md) | Gameplay Telemetry & Metrics | pending | spec / ready | TASK-125 |
+| [TASK-145](tasks/TASK-145.md) | Balance & Naturalness Tuning | pending | spec / ready | TASK-144, TASK-129, TASK-138 |
+| [TASK-146](tasks/TASK-146.md) | Cross-Seed & Long-Run Demographic Stability | pending | spec / ready | TASK-145, TASK-142 |
+
+Критический путь: TASK-119 → 122 → 123 → 124 → 125 → 126 → 127 → 128 → 131 → 132 → 133 → 135 → 137 → 138 → 140 → 141 → 142.
+Параллельно после M1: TASK-126, 130, 134, 143, 144. После M4: TASK-136, 139, 140, 145.
 
 ## Пакет TASK-106..117 (2026-12-16)
 

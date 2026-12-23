@@ -91,8 +91,7 @@ fn macro_route_requires_loaded_regions_and_is_deterministic() {
     world.sims.push(replatform_simulation::Sim {
         id: SimId(1),
         household: replatform_simulation::HouseholdId(1),
-        hunger: replatform_simulation::Motive::default(),
-        social_need: replatform_simulation::Motive::default(),
+        needs: replatform_simulation::Needs::default(),
         actions: Default::default(),
         next_action_id: 1,
     });

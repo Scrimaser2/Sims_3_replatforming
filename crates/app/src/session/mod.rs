@@ -201,6 +201,7 @@ impl GameSession {
                 &self.state.context,
                 &self.state.district,
                 &self.state.streaming,
+                &self.trace,
             ),
             overview: project_overview(
                 &self.state.world,

@@ -1,7 +1,9 @@
 //! Session assembly: the single playable `GameSession` constructor shared by
 //! the GUI binary and the headless playable-session path.
 
-use replatform_simulation::{advance_action_queues, trace_tick, Scheduler, SimulationPhase};
+use replatform_simulation::{
+    advance_action_queues, advance_needs_system, trace_tick, Scheduler, SimulationPhase,
+};
 
 use crate::alpha_neighborhood::{
     build_alpha_neighborhood, AlphaNeighborhoodError, AlphaNeighborhoodManifest,
@@ -21,6 +23,7 @@ pub fn build_alpha_session(
     let fixture = build_alpha_neighborhood(manifest)?;
     let scheduler = Scheduler::default()
         .with_phase_system(SimulationPhase::Time, trace_tick)
+        .with_phase_system(SimulationPhase::Motives, advance_needs_system)
         .with_phase_system(SimulationPhase::Actions, advance_action_queues);
     let mut session = GameSession::new(
         SessionState {

@@ -7,8 +7,8 @@
 use std::collections::BTreeMap;
 
 use replatform_simulation::{
-    ActionStatus, EconomicSource, EmotionState, GameTime, HouseholdId, PopulationEventKind, SimId,
-    SimulationContext, SimulationTrace, Tick, Traits, WorldState,
+    ActionStatus, EconomicSource, EmotionState, GameTime, HouseholdId, NeedKind, Needs,
+    PopulationEventKind, SimId, SimulationContext, SimulationTrace, Tick, Traits, WorldState,
 };
 use replatform_world::{
     BuildingId, DistrictLayout, LotId, ObjectId, RegionId, RegionResidency, StreamingState,
@@ -22,10 +22,66 @@ pub struct ActionProjection {
     pub remaining_ticks: u32,
 }
 
+/// Effective satisfaction of every need kind.
+///
+/// Presentation-owned read-only view: it never writes back to the canonical
+/// `Needs` owner and keeps the underlying map private.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NeedValues(BTreeMap<NeedKind, f32>);
+
+impl NeedValues {
+    /// Every kind set to the same satisfaction.
+    pub fn full(value: f32) -> Self {
+        NeedKind::ALL
+            .into_iter()
+            .map(|kind| (kind, value))
+            .collect()
+    }
+
+    pub fn get(&self, kind: NeedKind) -> Option<f32> {
+        self.0.get(&kind).copied()
+    }
+}
+
+impl FromIterator<(NeedKind, f32)> for NeedValues {
+    fn from_iter<T: IntoIterator<Item = (NeedKind, f32)>>(iter: T) -> Self {
+        Self(iter.into_iter().collect())
+    }
+}
+
+/// Read-only need values of one Sim without materializing them.
+fn need_values(needs: &Needs, time: GameTime) -> NeedValues {
+    NeedKind::ALL
+        .into_iter()
+        .map(|kind| (kind, needs.value(kind, time)))
+        .collect()
+}
+
+/// Latest trace event that explains a need change, attributed to its Sim.
+///
+/// Only events already emitted by the runtime are used, so the projection adds
+/// no new provenance owner and does not change replay hashes.
+fn need_reasons(trace: &SimulationTrace) -> BTreeMap<SimId, BTreeMap<NeedKind, &'static str>> {
+    let mut reasons: BTreeMap<SimId, BTreeMap<NeedKind, &'static str>> = BTreeMap::new();
+    for event in trace.events() {
+        let kind = match event.name {
+            "hunger_restored" => NeedKind::Hunger,
+            "relationship_changed" => NeedKind::Social,
+            "sleep_completed" => NeedKind::Energy,
+            _ => continue,
+        };
+        reasons
+            .entry(SimId(event.value))
+            .or_default()
+            .insert(kind, event.name);
+    }
+    reasons
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SimProjection {
     pub id: SimId,
-    pub hunger: f32,
+    pub needs: NeedValues,
     /// Canonical lot-local location; `None` when the Sim has no known lot.
     ///
     /// `CellId` is lot-local, so a bare cell is never a complete location.
@@ -39,7 +95,9 @@ pub struct SimInspectionProjection {
     pub id: SimId,
     /// Authored name; `None` keeps the legacy "Sim N" label.
     pub display_name: Option<String>,
-    pub social_need: f32,
+    pub needs: NeedValues,
+    /// Latest known reason per need, derived from the bounded trace.
+    pub need_reasons: BTreeMap<NeedKind, &'static str>,
     pub household: HouseholdId,
     pub traits: Traits,
     pub emotions: Vec<EmotionState>,
@@ -164,7 +222,7 @@ pub fn project(
         .iter()
         .map(|sim| SimProjection {
             id: sim.id,
-            hunger: sim.hunger.value_at(GameTime::new(world.time.tick)),
+            needs: need_values(&sim.needs, GameTime::new(world.time.tick)),
             location: district.and_then(|district| sim_location(world, context, district, sim.id)),
             action: sim.actions.front().map(|action| ActionProjection {
                 id: action.id.0,
@@ -226,7 +284,9 @@ pub fn project_sim_inspection(
     context: &SimulationContext,
     district: &DistrictLayout,
     streaming: &StreamingState,
+    trace: &SimulationTrace,
 ) -> Vec<SimInspectionProjection> {
+    let mut reasons = need_reasons(trace);
     world
         .sims
         .iter()
@@ -245,7 +305,8 @@ pub fn project_sim_inspection(
                     .get(&sim.id)
                     .map(|identity| identity.display_name.clone())
                     .filter(|name| !name.is_empty()),
-                social_need: sim.social_need.value_at(GameTime::new(world.time.tick)),
+                needs: need_values(&sim.needs, GameTime::new(world.time.tick)),
+                need_reasons: reasons.remove(&sim.id).unwrap_or_default(),
                 household: sim.household,
                 traits: context.traits.get(&sim.id).copied().unwrap_or_default(),
                 emotions: context.emotions.get(&sim.id).cloned().unwrap_or_default(),

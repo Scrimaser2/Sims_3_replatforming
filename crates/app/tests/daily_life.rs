@@ -91,7 +91,7 @@ fn run_repeated_daily_steps() -> (
     u32,
 ) {
     let mut world = demo_world();
-    world.sims[0].hunger = Motive::new(0.1, 0.0, GameTime::new(Tick(0)));
+    world.sims[0].needs.hunger = Motive::new(0.1, 0.0, GameTime::new(Tick(0)));
     world.objects.push(WorldObject {
         id: replatform_simulation::ObjectId(1),
         kind: WorldObjectKind::Fridge,
@@ -99,8 +99,10 @@ fn run_repeated_daily_steps() -> (
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::new(0.1, 0.0, GameTime::new(Tick(0))),
-        social_need: Motive::default(),
+        needs: replatform_simulation::Needs {
+            hunger: Motive::new(0.1, 0.0, GameTime::new(Tick(0))),
+            ..replatform_simulation::Needs::default()
+        },
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -209,7 +211,7 @@ fn return_home_resolver_rejects_stale_current_lot() {
 #[test]
 fn daily_step_enqueues_plans_for_two_sims_in_stable_order() {
     let mut world = demo_world();
-    world.sims[0].hunger = Motive::new(0.1, 0.0, GameTime::new(Tick(0)));
+    world.sims[0].needs.hunger = Motive::new(0.1, 0.0, GameTime::new(Tick(0)));
     world.objects.push(WorldObject {
         id: replatform_simulation::ObjectId(1),
         kind: WorldObjectKind::Fridge,
@@ -217,8 +219,10 @@ fn daily_step_enqueues_plans_for_two_sims_in_stable_order() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::new(0.1, 0.0, GameTime::new(Tick(0))),
-        social_need: Motive::default(),
+        needs: replatform_simulation::Needs {
+            hunger: Motive::new(0.1, 0.0, GameTime::new(Tick(0))),
+            ..replatform_simulation::Needs::default()
+        },
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -248,8 +252,7 @@ fn daily_step_advances_home_for_two_sims_without_unbounded_state() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: replatform_simulation::Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -296,7 +299,7 @@ fn daily_step_advances_home_for_two_sims_without_unbounded_state() {
 #[test]
 fn daily_step_recovers_interrupted_action_and_bounds_full_queue() {
     let mut world = demo_world();
-    world.sims[0].hunger = Motive::new(0.1, 0.0, GameTime::new(Tick(0)));
+    world.sims[0].needs.hunger = Motive::new(0.1, 0.0, GameTime::new(Tick(0)));
     world.objects.push(WorldObject {
         id: replatform_simulation::ObjectId(1),
         kind: WorldObjectKind::Fridge,
@@ -332,7 +335,7 @@ fn daily_step_recovers_interrupted_action_and_bounds_full_queue() {
 
     // Negative control: a full queue admits no further daily plan.
     let mut world = demo_world();
-    world.sims[0].hunger = Motive::new(0.1, 0.0, GameTime::new(Tick(0)));
+    world.sims[0].needs.hunger = Motive::new(0.1, 0.0, GameTime::new(Tick(0)));
     world.objects.push(WorldObject {
         id: replatform_simulation::ObjectId(1),
         kind: WorldObjectKind::Fridge,

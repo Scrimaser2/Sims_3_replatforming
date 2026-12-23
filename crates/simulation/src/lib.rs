@@ -5,7 +5,12 @@ pub use replatform_world::{
     CellId, HouseLayout, LotId, ObjectId, Portal, PortalId, RegionId, WorldObject, WorldObjectKind,
 };
 
-pub const SIMULATION_VERSION: &str = "0.1.0-spine";
+pub const SIMULATION_VERSION: &str = "0.2.0-needs";
+/// Simulation versions accepted only by the persistence migration path.
+///
+/// Current artifacts must carry [`SIMULATION_VERSION`]; these strings are
+/// recognized solely while migrating schema versions that predate `needs`.
+pub const LEGACY_SIMULATION_VERSIONS: &[&str] = &["0.1.0-spine"];
 pub const TICKS_PER_SECOND: u64 = 20;
 pub const TICKS_PER_DAY: u64 = TICKS_PER_SECOND * 60 * 60 * 24;
 const SOCIAL_INTERACTION_WINDOW_TICKS: u64 = TICKS_PER_SECOND * 60;
@@ -16,6 +21,8 @@ const SCHEDULED_WORK_CAPACITY: usize = 4_096;
 
 mod replay;
 pub use replay::*;
+mod needs;
+pub use needs::*;
 mod social;
 pub use social::*;
 mod activity;

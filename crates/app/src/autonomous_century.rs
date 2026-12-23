@@ -10,8 +10,8 @@ use replatform_simulation::{
     validate_estate_decisions, validate_genealogy_state, validate_households,
     validate_lifecycle_state, validate_population, validate_work_state, ActivityLevel,
     ActivityTransitionReason, AutonomousBirthConfig, AutonomousCareerConfig, AutonomousPolicyStage,
-    CareerId, CellId, GameTime, Household, HouseholdId, LifeStage, Money, Motive, Scheduler, Sim,
-    SimId, SimLifecycle, SimulationContext, SimulationContextSnapshot, SimulationPhase,
+    CareerId, CellId, GameTime, Household, HouseholdId, LifeStage, Money, Motive, Needs, Scheduler,
+    Sim, SimId, SimLifecycle, SimulationContext, SimulationContextSnapshot, SimulationPhase,
     SimulationSeed, SimulationTrace, Tick, Traits, WorkDefinition, WorkUnitId, WorldState,
     TICKS_PER_DAY,
 };
@@ -213,7 +213,7 @@ fn run_once(
         let current_time = world.time;
         for sim_id in [SimId(1), SimId(2)] {
             if let Some(sim) = world.sims.iter_mut().find(|sim| sim.id == sim_id) {
-                sim.social_need = replatform_simulation::Motive::new(0.2, 0.0, current_time);
+                sim.needs.social = replatform_simulation::Motive::new(0.2, 0.0, current_time);
             }
         }
         if replatform_simulation::relationship_disposition(&context, SimId(1), SimId(2))
@@ -439,7 +439,10 @@ fn build_fixture(manifest: AutonomousCenturyManifest) -> (WorldState, Simulation
         .map(|id| Sim {
             id: SimId(id as u64),
             household: HouseholdId(1),
-            social_need: Motive::new(if id <= 2 { 0.2 } else { 1.0 }, 0.0, GameTime::new(Tick(0))),
+            needs: Needs {
+                social: Motive::new(if id <= 2 { 0.2 } else { 1.0 }, 0.0, GameTime::new(Tick(0))),
+                ..template.needs
+            },
             ..template.clone()
         })
         .collect();

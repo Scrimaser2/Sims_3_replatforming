@@ -49,8 +49,7 @@ fn mortality_fixture(seed: u64) -> Result<(WorldState, SimulationContext), &'sta
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(2),
-        hunger: template.hunger,
-        social_need: template.social_need,
+        needs: template.needs,
         actions: template.actions,
         next_action_id: template.next_action_id,
     });

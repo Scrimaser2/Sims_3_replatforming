@@ -482,7 +482,7 @@ fn advance_profile(
             )
             .map_err(|_| "demographic time advance failed")?;
         for sim in &mut world.sims {
-            sim.social_need = Motive::new(0.2, 0.0, world.time);
+            sim.needs.social = Motive::new(0.2, 0.0, world.time);
         }
         reachability.record(
             crate::relationship_policy::relationship_selection_reachability(

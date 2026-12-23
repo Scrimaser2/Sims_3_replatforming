@@ -5,18 +5,18 @@ pub const SOCIAL_POSITIVE_THRESHOLD: i16 = 20;
 pub const SOCIAL_STRAINED_TENSION_THRESHOLD: i16 = 20;
 pub const SOCIAL_HOSTILE_TENSION_THRESHOLD: i16 = 60;
 pub const SOCIAL_HOSTILE_NEGATIVE_THRESHOLD: i16 = -60;
-pub const SOCIAL_NEED_INTENT_THRESHOLD: f32 = 0.6;
+pub const SOCIAL_NEED_INTENT_THRESHOLD: f32 = NeedKind::Social.profile().urgency_threshold;
 pub const SOCIAL_DECAY_DEFAULT_INTERVAL_TICKS: u64 = TICKS_PER_SECOND * 60 * 10;
 pub const SOCIAL_DECAY_DEFAULT_STEP: i16 = 1;
 /// Per-Sim bound enforced by `add_emotion` (oldest entry evicted).
 pub const EMOTION_CAPACITY_PER_SIM: usize = 4;
 
 pub fn sync_social_need(sim: &mut Sim, time: GameTime) {
-    sim.social_need.sync_to(time);
+    sim.needs.sync(NeedKind::Social, time);
 }
 
 pub fn restore_social_need(sim: &mut Sim, time: GameTime) {
-    sim.social_need.restore(time, 1.0);
+    sim.needs.restore(NeedKind::Social, time, 1.0);
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

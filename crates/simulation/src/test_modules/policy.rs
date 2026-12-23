@@ -35,8 +35,7 @@ fn policy_plan_is_stable_and_excludes_terminal_lifecycle_records() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -66,16 +65,14 @@ fn policy_plan_filters_explicit_newborn_but_keeps_legacy_and_adult_candidates() 
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
     world.sims.push(Sim {
         id: SimId(3),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -274,8 +271,7 @@ fn policy_plan_applies_candidate_budget_before_collecting_candidates() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -315,8 +311,7 @@ fn policy_birth_requires_all_declared_parents_in_the_bounded_plan() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -333,8 +328,7 @@ fn policy_birth_requires_all_declared_parents_in_the_bounded_plan() {
             sim: Sim {
                 id: SimId(3),
                 household: HouseholdId(1),
-                hunger: Motive::default(),
-                social_need: Motive::default(),
+                needs: Needs::default(),
                 actions: ActionQueue::new(),
                 next_action_id: 1,
             },
@@ -367,8 +361,7 @@ fn generic_birth_rejects_explicit_newborn_parent_before_mutation() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -398,8 +391,7 @@ fn generic_birth_rejects_explicit_newborn_parent_before_mutation() {
             sim: Sim {
                 id: SimId(3),
                 household: HouseholdId(1),
-                hunger: Motive::default(),
-                social_need: Motive::default(),
+                needs: Needs::default(),
                 actions: ActionQueue::new(),
                 next_action_id: 1,
             },
@@ -446,8 +438,7 @@ fn autonomous_birth_selects_sorted_adult_positive_same_household_pair() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -498,8 +489,7 @@ fn birth_policy_skips_requests_that_capacity_guards_would_reject() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -560,8 +550,7 @@ fn birth_policy_reserves_capacity_across_a_batch() {
         world.sims.push(Sim {
             id: SimId(id),
             household: HouseholdId(1),
-            hunger: Motive::default(),
-            social_need: Motive::default(),
+            needs: Needs::default(),
             actions: ActionQueue::new(),
             next_action_id: 1,
         });
@@ -613,16 +602,14 @@ fn autonomous_mortality_selects_sorted_elders_with_a_bounded_budget() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
     world.sims.push(Sim {
         id: SimId(3),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -683,8 +670,7 @@ fn autonomous_mortality_selects_sorted_elders_despite_non_canonical_world_order(
         Sim {
             id: SimId(2),
             household: HouseholdId(1),
-            hunger: Motive::default(),
-            social_need: Motive::default(),
+            needs: Needs::default(),
             actions: ActionQueue::new(),
             next_action_id: 1,
         },
@@ -775,8 +761,7 @@ fn autonomous_birth_applies_canonically_with_fresh_id_and_genealogy() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -835,8 +820,7 @@ fn birth_request_capacity_failure_is_atomic_and_cooldown_suppresses_repeat() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -871,8 +855,7 @@ fn birth_policy_aligns_sorted_candidates_with_generic_budget() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -921,8 +904,7 @@ fn birth_policy_is_deterministic_for_non_canonical_world_order() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -949,8 +931,7 @@ fn birth_request_rechecks_stage_and_relationship_at_apply_time() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -1010,8 +991,7 @@ fn successful_birth_records_cooldown_but_failed_birth_does_not() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -1085,8 +1065,7 @@ fn birth_clamp_fixture(
             .map(|id| Sim {
                 id: SimId(id),
                 household: HouseholdId(1),
-                hunger: Motive::default(),
-                social_need: Motive::default(),
+                needs: Needs::default(),
                 actions: ActionQueue::new(),
                 next_action_id: 1,
             })
@@ -1214,8 +1193,7 @@ fn cross_tick_death_duplicate_does_not_consume_event_id() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -1338,8 +1316,7 @@ fn policy_builders_are_deterministic_for_non_canonical_sim_order() {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });

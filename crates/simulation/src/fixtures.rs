@@ -7,8 +7,7 @@ pub fn demo_world() -> WorldState {
         sims: vec![Sim {
             id: SimId(1),
             household: HouseholdId(1),
-            hunger: Motive::default(),
-            social_need: Motive::new(1.0, -0.00005, GameTime::new(Tick(0))),
+            needs: Needs::full_at(GameTime::new(Tick(0))),
             actions: ActionQueue::new(),
             next_action_id: 1,
         }],

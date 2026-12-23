@@ -1,7 +1,7 @@
 use super::*;
 use replatform_simulation::{
     Action, ActionId, ActionKind, ActionQueue, CellId, GameTime, Household, HouseholdId, LotId,
-    Motive, Portal, PortalId, Sim, SimulationSeed, Tick,
+    Motive, Needs, Portal, PortalId, Sim, SimulationSeed, Tick,
 };
 
 fn social_world() -> (WorldState, SimulationContext) {
@@ -11,16 +11,18 @@ fn social_world() -> (WorldState, SimulationContext) {
             Sim {
                 id: SimId(1),
                 household: HouseholdId(1),
-                hunger: Motive::default(),
-                social_need: Motive::new(0.2, 0.0, GameTime::new(Tick(0))),
+                needs: Needs {
+                    hunger: Motive::default(),
+                    social: Motive::new(0.2, 0.0, GameTime::new(Tick(0))),
+                    ..Needs::default()
+                },
                 actions: ActionQueue::new(),
                 next_action_id: 1,
             },
             Sim {
                 id: SimId(2),
                 household: HouseholdId(1),
-                hunger: Motive::default(),
-                social_need: Motive::default(),
+                needs: Needs::default(),
                 actions: ActionQueue::new(),
                 next_action_id: 1,
             },
@@ -51,8 +53,7 @@ fn low_social_need_selects_lowest_id_same_lot_target_deterministically() {
     world.sims.push(Sim {
         id: SimId(3),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });
@@ -74,7 +75,7 @@ fn low_social_need_selects_lowest_id_same_lot_target_deterministically() {
 fn satisfied_social_need_does_not_select_an_intent() {
     let (world, context) = social_world();
     let mut world = world;
-    world.sims[0].social_need = Motive::default();
+    world.sims[0].needs.social = Motive::default();
     assert_eq!(
         Planner.choose_social_intent(&world, &context, SimId(1)),
         None
@@ -105,8 +106,7 @@ fn busy_lowest_id_target_is_skipped_for_next_valid_candidate() {
     world.sims.push(Sim {
         id: SimId(3),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::default(),
         actions: ActionQueue::new(),
         next_action_id: 1,
     });

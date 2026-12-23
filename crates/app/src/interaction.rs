@@ -5,10 +5,10 @@ use replatform_navigation::{
 };
 use replatform_simulation::{
     apply_social_interaction, interrupt_movement, relationship_disposition, restore_social_need,
-    ActionStatus, ActivityLevel, InteractionId, RelationshipDisposition, ReplayExternalEvent,
-    ReplayInteractionCleanup, ReplayInteractionOutcome, SimId, SimulationContext, SimulationTrace,
-    SocialInteractionFailure, SocialOutcome, Tick, TraceEvent, WorldState,
-    SOCIAL_NEED_INTENT_THRESHOLD,
+    ActionStatus, ActivityLevel, InteractionId, NeedKind, RelationshipDisposition,
+    ReplayExternalEvent, ReplayInteractionCleanup, ReplayInteractionOutcome, SimId,
+    SimulationContext, SimulationTrace, SocialInteractionFailure, SocialOutcome, Tick, TraceEvent,
+    WorldState, SOCIAL_NEED_INTENT_THRESHOLD,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -286,7 +286,11 @@ impl InteractionCoordinator {
             .iter()
             .find(|sim| sim.id == active.actor)
             .is_some_and(|actor| {
-                actor.social_need.value_at(world.time) >= SOCIAL_NEED_INTENT_THRESHOLD
+                actor.needs.meets_threshold(
+                    NeedKind::Social,
+                    world.time,
+                    SOCIAL_NEED_INTENT_THRESHOLD,
+                )
             })
         {
             trace_interaction_failure(trace, world.time.tick, active.actor);
@@ -417,7 +421,10 @@ impl InteractionCoordinator {
             .iter()
             .find(|sim| sim.id == intent.actor)
             .expect("actor existence checked above");
-        if actor.social_need.value_at(world.time) >= SOCIAL_NEED_INTENT_THRESHOLD {
+        if actor
+            .needs
+            .meets_threshold(NeedKind::Social, world.time, SOCIAL_NEED_INTENT_THRESHOLD)
+        {
             return Err(InteractionFailure::SocialNeedSatisfied);
         }
         if !is_socially_active(context, intent.actor) || !is_socially_active(context, intent.target)

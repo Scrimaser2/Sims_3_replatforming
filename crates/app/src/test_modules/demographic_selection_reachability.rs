@@ -12,7 +12,7 @@ fn reachability_compares_unique_prefix_and_population_pairs_without_mutation() {
     };
     let (mut world, context, _, _) = crate::build_milestone_fixture(manifest).unwrap();
     for sim in &mut world.sims {
-        sim.social_need = Motive::new(0.2, 0.0, world.time);
+        sim.needs.social = Motive::new(0.2, 0.0, world.time);
         world
             .sim_positions
             .insert(sim.id, replatform_simulation::CellId(0));
@@ -80,7 +80,7 @@ fn reachability_counts_all_eligible_targets_when_selector_prefers_prefix_target(
     };
     let (mut world, mut context, _, _) = crate::build_milestone_fixture(manifest).unwrap();
     for sim in &mut world.sims {
-        sim.social_need = Motive::new(0.2, 0.0, world.time);
+        sim.needs.social = Motive::new(0.2, 0.0, world.time);
         world
             .sim_positions
             .insert(sim.id, replatform_simulation::CellId(0));
@@ -159,7 +159,7 @@ fn local_target_stage_fixture() -> (
     };
     let (mut world, mut context, _, _) = crate::build_milestone_fixture(manifest).unwrap();
     for sim in &mut world.sims {
-        sim.social_need = Motive::new(0.2, 0.0, world.time);
+        sim.needs.social = Motive::new(0.2, 0.0, world.time);
         world
             .sim_positions
             .insert(sim.id, replatform_simulation::CellId(0));
@@ -309,7 +309,7 @@ fn local_target_stages_identify_the_first_missing_candidate_condition() {
 #[test]
 fn actor_only_social_need_filter_does_not_remove_target_candidate() {
     let (mut world, context, actor, target) = local_target_stage_fixture();
-    world.sims[1].social_need = Motive::new(1.0, 0.0, world.time);
+    world.sims[1].needs.social = Motive::new(1.0, 0.0, world.time);
 
     let report = observe_local_target_stages(&world, &context);
 
@@ -500,7 +500,7 @@ fn ordinary_milestone_fixture_positions_sims_for_local_targets() {
     // Ordinary profiles reach eligibility after motive decay; mirror that by
     // making the social need unsatisfied at observation time.
     for sim in &mut world.sims {
-        sim.social_need = Motive::new(0.2, 0.0, world.time);
+        sim.needs.social = Motive::new(0.2, 0.0, world.time);
     }
     assert_eq!(
         world.sim_positions.len(),

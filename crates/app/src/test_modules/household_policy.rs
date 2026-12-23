@@ -56,7 +56,10 @@ fn family_fixture() -> (WorldState, SimulationContext) {
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(2),
-        social_need: replatform_simulation::Motive::new(0.2, 0.0, GameTime::new(Tick(0))),
+        needs: replatform_simulation::Needs {
+            social: replatform_simulation::Motive::new(0.2, 0.0, GameTime::new(Tick(0))),
+            ..template.needs
+        },
         ..template
     });
     let mut context = SimulationContext::new(SimulationSeed(42));

@@ -205,6 +205,7 @@ impl SessionDriver for TestDriver {
                 &state.context,
                 &state.district,
                 &state.streaming,
+                &state.trace,
             ),
             overview: project_overview(&state.world, &state.context, &state.district),
             notifications,

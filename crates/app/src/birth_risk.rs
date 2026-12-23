@@ -1,7 +1,7 @@
 use replatform_simulation::{
     advance_autonomous_policy_system, build_autonomous_birth_requests, demo_world,
     has_canonical_sim_order, process_due_events, validate_population, AutonomousPolicyStage,
-    GenealogyEdge, HouseholdId, LifeStage, Motive, PopulationProcessError, RelationshipKey,
+    GenealogyEdge, HouseholdId, LifeStage, Needs, PopulationProcessError, RelationshipKey,
     RelationshipState, Sim, SimId, SimLifecycle, SimulationContext, SimulationSeed,
     SimulationTrace, Tick, WorldState, SOCIAL_POSITIVE_THRESHOLD,
 };
@@ -39,8 +39,7 @@ pub fn run_autonomous_birth_risk_scenario(
     world.sims.push(Sim {
         id: SimId(2),
         household: HouseholdId(1),
-        hunger: Motive::default(),
-        social_need: Motive::default(),
+        needs: Needs::full_at(world.time),
         actions: replatform_simulation::ActionQueue::new(),
         next_action_id: 1,
     });

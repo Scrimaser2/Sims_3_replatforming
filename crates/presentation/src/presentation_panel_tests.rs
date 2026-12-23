@@ -16,7 +16,7 @@ fn shell_frame() -> PresentationFrame {
             replay_hash: 0,
             sims: vec![SimProjection {
                 id: sim,
-                hunger: 0.5,
+                needs: NeedValues::full(0.5),
                 location: Some(location),
                 action: None,
             }],
@@ -26,7 +26,8 @@ fn shell_frame() -> PresentationFrame {
         vec![SimInspectionProjection {
             id: sim,
             display_name: None,
-            social_need: 0.75,
+            needs: NeedValues::full(0.75),
+            need_reasons: Default::default(),
             household: HouseholdId(1),
             traits: Traits::default(),
             emotions: Vec::new(),
