@@ -168,6 +168,7 @@ fn save_roundtrip_preserves_autonomous_career_config_and_missing_field_defaults_
         max_candidates_per_step: 3,
         max_assignments_per_step: 2,
         schedule_duration_ticks: 9,
+        ..Default::default()
     };
     let payload = snapshot(&world, &context, None, None);
     let restored = restore(decode(&encode(payload).unwrap()).unwrap()).unwrap();
@@ -181,10 +182,23 @@ fn save_roundtrip_preserves_autonomous_career_config_and_missing_field_defaults_
         .as_object_mut()
         .unwrap()
         .remove("autonomous_career");
+    let economy = legacy["context"]["economy"]
+        .as_object_mut()
+        .expect("economy object");
+    economy.remove("household_debts");
+    economy.remove("expense_ledger");
     let decoded: SavePayload = serde_json::from_value(legacy).unwrap();
     assert_eq!(
         decoded.context.autonomous_career,
         replatform_simulation::AutonomousCareerConfig::default()
+    );
+    assert!(decoded.context.economy.household_debts.is_empty());
+    assert!(decoded.context.economy.expense_ledger.is_empty());
+    let restored_context =
+        replatform_simulation::SimulationContext::from_snapshot(decoded.context.clone());
+    assert!(
+        replatform_simulation::validate_economy_state(&decoded.world, &restored_context).is_ok(),
+        "old save without the new economy fields must load with defaults and validate"
     );
 }
 

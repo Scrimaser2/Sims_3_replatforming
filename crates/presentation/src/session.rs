@@ -9,12 +9,17 @@
 use std::fmt;
 
 use bevy::prelude::Resource;
-use replatform_simulation::{ActionKind, HouseholdId, SimId, Tick};
+use replatform_simulation::{
+    ActionKind, CareerError, CareerId, HouseholdId, ObjectId, PurchaseError, PurchaseOutcome,
+    SimId, Tick,
+};
+
+use std::collections::BTreeMap;
 
 use crate::{
-    OverviewProjection, PlayerCancelRejection, PlayerQueueOutcome, PlayerQueueRejection,
-    PresentationSnapshot, SetupIntent, SetupProjection, SetupRejection, SimInspectionProjection,
-    StoryEvent,
+    HouseholdFinancesProjection, OverviewProjection, PlayerCancelRejection, PlayerQueueOutcome,
+    PlayerQueueRejection, PresentationSnapshot, SetupIntent, SetupProjection, SetupRejection,
+    SimInspectionProjection, StoryEvent,
 };
 
 /// Speed/pause authority of a playable session.
@@ -109,6 +114,10 @@ pub enum UiIntent {
     /// household that already owns the controlled Sim (or with no controlled
     /// Sim). Independent switching belongs to M3.
     SwitchHousehold(HouseholdId),
+    /// Assign/change the controlled Sim's career through the catalog.
+    AssignCareer(CareerId),
+    /// Buy a catalog object for the controlled household.
+    PurchaseObject(ObjectId),
     /// Save/load intents exist in the shell but are implemented by TASK-143.
     Save,
     Load,
@@ -130,6 +139,14 @@ pub enum IntentOutcome {
     CancelRejected(PlayerCancelRejection),
     HouseholdChanged(Option<HouseholdId>),
     HouseholdRejected(HouseholdControlRejection),
+    CareerAssigned {
+        sim: SimId,
+        career: CareerId,
+        schedule_id: replatform_simulation::ScheduleId,
+    },
+    CareerRejected(CareerError),
+    PurchaseApplied(PurchaseOutcome),
+    PurchaseRejected(PurchaseError),
     SaveRejected(SaveLoadRejection),
     LoadRejected(SaveLoadRejection),
     /// One setup edit was accepted into the draft.
@@ -210,6 +227,9 @@ pub struct PresentationFrame {
     pub time_control: TimeControl,
     pub controlled_sim: Option<SimId>,
     pub controlled_household: Option<HouseholdId>,
+    /// Read-only budget projections for every household, derived from the
+    /// canonical economy ledgers and the home-lot shop catalog.
+    pub finances: BTreeMap<HouseholdId, HouseholdFinancesProjection>,
     pub story_summary: Option<String>,
     /// Present while the session waits for new-game setup input.
     pub setup: Option<SetupProjection>,

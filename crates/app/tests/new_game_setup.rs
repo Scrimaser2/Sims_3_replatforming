@@ -3,21 +3,13 @@
 //! Covers canonical creation through the session, save/restore continuation,
 //! corrupt-save typing and no-mutation on rejected setup.
 
-use replatform_app::session::{GameSession, SemanticProjection, SessionState};
+use replatform_app::session::{GameSession, SemanticProjection};
 use replatform_app::setup::{build_new_game_session, StarterNeighborhoodManifest};
 use replatform_persistence::{decode, encode, restore, snapshot, SaveError};
 use replatform_presentation::{
     IntentOutcome, SetupIntent, SetupNameEdit, SetupRejection, UiIntent,
 };
-use replatform_simulation::{
-    advance_action_queues, trace_tick, Scheduler, SimulationPhase, TraitKind,
-};
-
-fn scheduler() -> Scheduler {
-    Scheduler::default()
-        .with_phase_system(SimulationPhase::Time, trace_tick)
-        .with_phase_system(SimulationPhase::Actions, advance_action_queues)
-}
+use replatform_simulation::TraitKind;
 
 fn create_session() -> GameSession {
     let mut session =
@@ -62,16 +54,18 @@ fn created_world_survives_save_restore_and_continues_equally() {
     let household = session
         .controlled_household()
         .expect("controlled household");
-    let mut restored_session = GameSession::new(
-        SessionState {
-            world: restored.world,
-            context: restored.context,
-            district: restored.district.expect("district"),
-            streaming: restored.streaming.expect("streaming"),
-        },
-        scheduler(),
-        Box::new(|_| {}),
-    );
+    // Rebuild a full session with the same daily/autonomy systems as the
+    // original and install the restored canonical state. A bare
+    // GameSession::new scheduler lacks the daily step that now advances
+    // work/expenses, which would diverge from the uninterrupted run (TASK-126).
+    let mut restored_session = create_session();
+    {
+        let target = restored_session.state_mut();
+        target.world = restored.world;
+        target.context = restored.context;
+        target.district = restored.district.expect("district");
+        target.streaming = restored.streaming.expect("streaming");
+    }
     restored_session.select_sim(controlled);
     assert_eq!(restored_session.controlled_sim(), Some(controlled));
     assert_eq!(restored_session.controlled_household(), Some(household));

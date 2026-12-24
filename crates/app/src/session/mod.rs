@@ -35,9 +35,10 @@ pub use state::{ControlledScope, SessionError, SessionState, TransientRuntime};
 pub use time::MAX_TICKS_PER_ADVANCE;
 
 use replatform_presentation::{
-    bounded_notifications, project, project_overview, project_sim_inspection, project_story_events,
-    AdvanceError, AdvanceOutcome, IntentOutcome, NextEventOutcome, PresentationFrame,
-    SessionDriver, StoryEventStatus, TimeControl, TimeControlError, UiIntent,
+    bounded_notifications, project, project_household_finances, project_overview,
+    project_sim_inspection, project_story_events, AdvanceError, AdvanceOutcome, IntentOutcome,
+    NextEventOutcome, PresentationFrame, SessionDriver, StoryEventStatus, TimeControl,
+    TimeControlError, UiIntent,
 };
 use replatform_simulation::{HouseholdId, Scheduler, SimId, SimulationTrace};
 
@@ -222,6 +223,16 @@ impl GameSession {
                 &self.state.context,
                 &self.state.district,
             ),
+            finances: self
+                .state
+                .world
+                .households
+                .iter()
+                .filter_map(|household| {
+                    project_household_finances(&self.state.world, &self.state.context, household.id)
+                        .map(|projection| (household.id, projection))
+                })
+                .collect(),
             notifications,
             time_control: self.time_control,
             controlled_sim: self.controlled.sim,

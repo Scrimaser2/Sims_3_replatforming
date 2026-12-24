@@ -4,7 +4,7 @@
 //! small `Copy` intent that the application validates and applies to its own
 //! draft. Presentation never owns the draft or canonical state.
 
-use replatform_simulation::{HouseholdId, LotId, TraitKind, Traits};
+use replatform_simulation::{CareerId, HouseholdId, LotId, TraitKind, Traits};
 
 /// Bounded edit of the display-name draft.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -14,7 +14,13 @@ pub enum SetupNameEdit {
     Clear,
 }
 
-/// One player edit of the setup draft.
+/// One selectable career in the setup form.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CareerOption {
+    pub id: CareerId,
+    pub name: &'static str,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SetupIntent {
     Name(SetupNameEdit),
@@ -26,6 +32,8 @@ pub enum SetupIntent {
     /// `None` selects a new household, `Some(id)` joins an existing one.
     Household(Option<HouseholdId>),
     Home(LotId),
+    /// Player-chosen catalog career for the controlled new Sim.
+    Career(CareerId),
     Start,
     Cancel,
 }
@@ -37,6 +45,8 @@ pub struct SetupProjection {
     pub traits: Traits,
     pub household: Option<HouseholdId>,
     pub home_lot: Option<LotId>,
+    pub career: Option<CareerId>,
+    pub career_options: Vec<CareerOption>,
     pub free_lots: Vec<LotId>,
     pub existing_households: Vec<HouseholdId>,
     pub last_rejection: Option<SetupRejection>,

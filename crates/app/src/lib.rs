@@ -19,6 +19,7 @@ pub mod gameplay_balance;
 pub mod generational;
 pub mod generational_concurrency;
 pub mod generational_risk;
+pub mod household_economy;
 pub mod household_policy;
 pub mod household_routine;
 pub mod integrated_alpha_day;

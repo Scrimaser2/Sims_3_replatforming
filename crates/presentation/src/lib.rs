@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
@@ -21,7 +21,7 @@ pub use session::{
     NextEventReason, PanelKind, PresentationFrame, SaveLoadRejection, SessionDriver,
     SessionDriverResource, TimeControl, TimeControlError, UiIntent,
 };
-pub use setup::{SetupIntent, SetupNameEdit, SetupProjection, SetupRejection};
+pub use setup::{CareerOption, SetupIntent, SetupNameEdit, SetupProjection, SetupRejection};
 
 const CONTROL_PANEL_MARGIN_PX: f32 = 12.0;
 const CONTROL_PANEL_WIDTH_PX: f32 = 340.0;
@@ -121,6 +121,10 @@ impl CurrentPresentation {
 
     fn overview(&self) -> Option<&OverviewProjection> {
         self.frame.as_ref().map(|frame| &frame.overview)
+    }
+
+    fn finances(&self) -> Option<&BTreeMap<HouseholdId, HouseholdFinancesProjection>> {
+        self.frame.as_ref().map(|frame| &frame.finances)
     }
 
     fn notifications(&self) -> &[StoryEvent] {
@@ -223,6 +227,9 @@ fn configure_presentation_schedule(app: &mut App) -> &mut App {
             refresh_needs_panel,
             refresh_queue_panel,
             refresh_household_panel,
+            refresh_finances_panel,
+            refresh_finances_catalog,
+            refresh_finances_career,
             refresh_notifications_panel,
             refresh_overview_panel,
             refresh_sim_buttons,

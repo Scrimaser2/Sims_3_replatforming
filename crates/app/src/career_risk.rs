@@ -113,6 +113,7 @@ fn build_fixture(sim_count: usize, seed: u64) -> (WorldState, SimulationContext)
         max_candidates_per_step: CAREER_RISK_CANDIDATE_BUDGET,
         max_assignments_per_step: CAREER_RISK_ASSIGNMENT_BUDGET,
         schedule_duration_ticks: CAREER_RISK_SCHEDULE_DURATION,
+        ..Default::default()
     };
     (world, context)
 }

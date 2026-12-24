@@ -2,6 +2,7 @@ use super::{
     HouseholdId, ObjectId, SimId, SimulationContext, Tick, WorkTransition, WorkTransitionKey,
     WorldState,
 };
+use crate::household_economy::{HouseholdExpenseKey, RecordedExpense};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -69,9 +70,21 @@ pub const ECONOMIC_ACCOUNT_CAPACITY: usize = 4_096;
 pub const ECONOMIC_TRANSACTION_CAPACITY: usize = 16_384;
 pub const ECONOMIC_OWNERSHIP_CAPACITY: usize = 8_192;
 pub const ECONOMIC_WAGE_REVISION_CAPACITY: usize = 4_096;
+/// Fixed household debt ceiling for mandatory expenses (TASK-126).
+///
+/// Purchases do not use this policy; only recurring expenses may be financed
+/// up to this bounded amount. The limit is canonical data, not a per-player
+/// setting, so a save cannot raise it.
+pub const HOUSEHOLD_DEBT_LIMIT: u64 = 1_000;
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct Money(pub u64);
+
+impl Money {
+    pub const fn saturating_add(self, other: Money) -> Money {
+        Money(self.0.saturating_add(other.0))
+    }
+}
 
 #[derive(
     Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
@@ -88,6 +101,8 @@ pub enum EconomicEventKey {
 pub enum EconomicDirection {
     Income,
     Expense,
+    /// Increases household debt without changing the cash account.
+    Debt,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -156,6 +171,12 @@ pub enum EconomicError {
         object: ObjectId,
         household: HouseholdId,
     },
+    DebtLimitExceeded {
+        household: HouseholdId,
+        debt: Money,
+        amount: Money,
+        limit: Money,
+    },
     UnknownSim(SimId),
     InvalidWorkCompletion(super::ScheduleId),
 }
@@ -170,6 +191,7 @@ pub enum EconomicFailureCode {
     FutureTransaction,
     TransactionCapacityExceeded,
     InvalidWorkCompletion,
+    DebtLimitExceeded,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -200,6 +222,10 @@ pub struct EconomicState {
     pub failed_events: BTreeMap<EconomicEventKey, EconomicFailureCode>,
     #[serde(default = "default_next_transaction_id")]
     pub next_transaction_id: EconomicTransactionId,
+    #[serde(default)]
+    pub household_debts: BTreeMap<HouseholdId, Money>,
+    #[serde(default, with = "crate::household_economy::serde_expense_ledger")]
+    pub expense_ledger: BTreeMap<HouseholdExpenseKey, RecordedExpense>,
 }
 
 const fn default_next_transaction_id() -> EconomicTransactionId {
@@ -298,6 +324,34 @@ fn apply_transaction_with_mode(
         }
     }
     let balance = account_balance(context, transaction.household);
+    let next_debt = match transaction.direction {
+        EconomicDirection::Debt => {
+            let debt = context
+                .economy
+                .household_debts
+                .get(&transaction.household)
+                .copied()
+                .unwrap_or(Money(0));
+            let next = debt.0.checked_add(transaction.amount.0).ok_or(
+                EconomicError::DebtLimitExceeded {
+                    household: transaction.household,
+                    debt,
+                    amount: transaction.amount,
+                    limit: Money(HOUSEHOLD_DEBT_LIMIT),
+                },
+            )?;
+            if next > HOUSEHOLD_DEBT_LIMIT {
+                return Err(EconomicError::DebtLimitExceeded {
+                    household: transaction.household,
+                    debt,
+                    amount: transaction.amount,
+                    limit: Money(HOUSEHOLD_DEBT_LIMIT),
+                });
+            }
+            Some(Money(next))
+        }
+        EconomicDirection::Income | EconomicDirection::Expense => None,
+    };
     let next_balance = match transaction.direction {
         EconomicDirection::Income => balance
             .0
@@ -314,11 +368,20 @@ fn apply_transaction_with_mode(
             }
             Money(balance.0 - transaction.amount.0)
         }
+        // Debt never changes the cash account; the debt ledger is updated
+        // below only after all validations and before any insertion.
+        EconomicDirection::Debt => balance,
     };
     context
         .economy
         .accounts
         .insert(transaction.household, next_balance);
+    if let Some(debt) = next_debt {
+        context
+            .economy
+            .household_debts
+            .insert(transaction.household, debt);
+    }
     context
         .economy
         .applied_events
@@ -343,6 +406,35 @@ fn apply_transaction_with_mode(
     Ok(EconomicApplyResult::Applied {
         balance: next_balance,
     })
+}
+
+/// Registers initial household contents (objects that already exist in the
+/// home) without a purchase transaction. Unlike [`acquire_object`] this is a
+/// setup-time ownership assignment, not an economic flow; it never creates or
+/// removes objects and is idempotent for the same owner.
+pub fn register_initial_ownership(
+    world: &WorldState,
+    context: &mut SimulationContext,
+    household: HouseholdId,
+    objects: &[ObjectId],
+) -> Result<(), EconomicError> {
+    require_household(world, household)?;
+    let mut added = 0_usize;
+    for object in objects {
+        require_object(world, *object)?;
+        match context.economy.ownership.get(object) {
+            Some(owner) if *owner == household => continue,
+            Some(_) => return Err(EconomicError::AlreadyOwned(*object)),
+            None => {}
+        }
+        if context.economy.ownership.len() >= ECONOMIC_OWNERSHIP_CAPACITY {
+            return Err(EconomicError::OwnershipCapacityExceeded);
+        }
+        context.economy.ownership.insert(*object, household);
+        added += 1;
+    }
+    let _ = added;
+    Ok(())
 }
 
 pub fn acquire_object(
@@ -583,7 +675,7 @@ fn resolve_work_income(
         .or_else(|| context.economy.work_income.get(&work_unit_id).copied())
 }
 
-fn allocate_transaction_id(
+pub(crate) fn allocate_transaction_id(
     context: &mut SimulationContext,
 ) -> Result<EconomicTransactionId, EconomicError> {
     let mut candidate = context.economy.next_transaction_id;
@@ -616,6 +708,7 @@ fn failure_code(error: EconomicError) -> EconomicFailureCode {
             EconomicFailureCode::InvalidWorkCompletion
         }
         EconomicError::UnknownWorkUnit(_) => EconomicFailureCode::InvalidWorkCompletion,
+        EconomicError::DebtLimitExceeded { .. } => EconomicFailureCode::DebtLimitExceeded,
         EconomicError::UnknownHousehold(_)
         | EconomicError::InvalidAmount
         | EconomicError::InsufficientFunds { .. }
@@ -716,6 +809,7 @@ pub fn validate_economy_state(
         || economy.ownership.len() > ECONOMIC_OWNERSHIP_CAPACITY
         || economy.applied_events.len() > ECONOMIC_TRANSACTION_CAPACITY
         || economy.failed_events.len() > ECONOMIC_TRANSACTION_CAPACITY
+        || economy.expense_ledger.len() > ECONOMIC_TRANSACTION_CAPACITY
     {
         return Err("economy state exceeds configured capacity");
     }
@@ -832,6 +926,47 @@ pub fn validate_economy_state(
         }
     } else if !economy.transactions.is_empty() {
         return Err("economy transaction order marker is missing");
+    }
+    // Debt is derived from Debt transactions and must stay within the fixed
+    // canonical ceiling; the ledger must point at matching applied
+    // Expense/Debt transactions in the recorded day.
+    let mut debt_by_household: BTreeMap<HouseholdId, u64> = BTreeMap::new();
+    for transaction in economy.transactions.values() {
+        if transaction.direction == EconomicDirection::Debt {
+            *debt_by_household.entry(transaction.household).or_default() += transaction.amount.0;
+        }
+    }
+    for (household, debt) in &economy.household_debts {
+        let sum = debt_by_household.get(household).copied().unwrap_or(0);
+        if sum != debt.0 {
+            return Err("household debt does not match Debt transactions");
+        }
+        if debt.0 > HOUSEHOLD_DEBT_LIMIT {
+            return Err("household debt exceeds the fixed limit");
+        }
+    }
+    if debt_by_household
+        .values()
+        .any(|sum| *sum > HOUSEHOLD_DEBT_LIMIT)
+    {
+        return Err("household debt exceeds the fixed limit");
+    }
+    for (key, record) in &economy.expense_ledger {
+        let Some(transaction) = economy.transactions.get(&record.transaction) else {
+            return Err("expense ledger references an unknown transaction");
+        };
+        if transaction.household != key.household
+            || transaction.amount != record.amount
+            || !matches!(
+                transaction.direction,
+                EconomicDirection::Expense | EconomicDirection::Debt
+            )
+            || transaction.event_key != EconomicEventKey::External(record.transaction)
+            || economy.applied_events.get(&transaction.event_key) != Some(&record.transaction)
+            || transaction.tick.0 / crate::TICKS_PER_DAY != key.day
+        {
+            return Err("expense ledger entry is inconsistent with its transaction");
+        }
     }
     // Note: strict tick monotonicity is intentionally not required — work
     // income may settle at an effective tick behind the ledger marker after

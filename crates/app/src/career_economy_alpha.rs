@@ -243,6 +243,7 @@ fn build_fixture(seed: u64) -> Result<(WorldState, SimulationContext), CareerEco
         max_candidates_per_step: CAREER_ECONOMY_ALPHA_SIM_COUNT,
         max_assignments_per_step: CAREER_ECONOMY_ALPHA_ASSIGNMENT_COUNT,
         schedule_duration_ticks: CAREER_ECONOMY_ALPHA_WORK_TICKS,
+        ..Default::default()
     };
 
     let interrupted_sim = SimId((CAREER_ECONOMY_ALPHA_ASSIGNMENT_COUNT + 1) as u64);

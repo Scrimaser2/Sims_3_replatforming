@@ -1,3 +1,4 @@
+use crate::household_economy::HouseholdExpensePolicy;
 use crate::{InteractionCoordinator, InteractionFailure};
 use replatform_autonomy::{
     revalidate_action_plan, trace_decision_reason, ActionMemory, AutonomyManifest, DailyDecision,
@@ -64,6 +65,9 @@ pub struct DailyStepReport {
     pub preemptions: u32,
     pub recoveries: u32,
     pub abandoned: u32,
+    pub expenses_processed: u32,
+    pub expense_rejections: u32,
+    pub expense_skipped: u32,
     pub failure_kinds: BTreeMap<DailyFailureKind, u32>,
 }
 
@@ -108,6 +112,7 @@ pub struct DailyRuntime {
     manifest: AutonomyManifest,
     memories: BTreeMap<SimId, ActionMemory>,
     counters: DailyRuntimeCounters,
+    expense_policy: HouseholdExpensePolicy,
 }
 
 impl DailyRuntime {
@@ -132,6 +137,16 @@ impl DailyRuntime {
 
     pub fn counters(&self) -> DailyRuntimeCounters {
         self.counters.clone()
+    }
+
+    pub fn expense_policy(&self) -> HouseholdExpensePolicy {
+        self.expense_policy
+    }
+
+    /// Replaces the daily expense policy (composition roots/tests).
+    pub fn with_expense_policy(mut self, policy: HouseholdExpensePolicy) -> Self {
+        self.expense_policy = policy;
+        self
     }
 
     fn memory_mut(&mut self, sim_id: SimId) -> &mut ActionMemory {
@@ -482,6 +497,26 @@ fn advance_daily_step_inner(
             DailyDecision::ContinueCurrent { .. } | DailyDecision::Idle { .. } => {}
         }
     }
+    // Work schedules are part of the daily loop: complete due schedules and
+    // settle their income through the existing economy owner before expenses.
+    replatform_simulation::advance_work_system(world, context, trace);
+    // Household mandatory expenses run exactly once per daily step and are
+    // idempotent per (household, day, kind), so a retry/restore cannot
+    // double-charge. Households without accounts (legacy fixtures) are
+    // skipped without trace events to preserve their baseline.
+    let expense_policy = runtime
+        .as_deref()
+        .map(|runtime| runtime.expense_policy)
+        .unwrap_or_default();
+    let expense_report = crate::household_economy::advance_household_expenses(
+        world,
+        context,
+        &expense_policy,
+        trace,
+    );
+    report.expenses_processed = expense_report.charges as u32;
+    report.expense_rejections = expense_report.rejected as u32;
+    report.expense_skipped = expense_report.skipped_no_account as u32;
     if let Some(runtime) = runtime.as_deref_mut() {
         let counters = &mut runtime.counters;
         counters.decisions = counters.decisions.saturating_add(report.decisions);

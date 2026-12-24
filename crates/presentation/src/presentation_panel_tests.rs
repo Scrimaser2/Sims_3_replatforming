@@ -1,6 +1,7 @@
 //! Panel shell and presentation-locality regressions (TASK-120).
 
 use super::*;
+use replatform_simulation::CareerId;
 
 fn shell_frame() -> PresentationFrame {
     let sim = SimId(1);
@@ -34,6 +35,7 @@ fn shell_frame() -> PresentationFrame {
             actions: Vec::new(),
             location: Some(location),
             region_residency: None,
+            career: None,
         }],
         TimeControl::X1,
         Some(sim),
@@ -75,6 +77,101 @@ fn panel_intent_toggles_visibility_and_never_reaches_driver() {
 }
 
 #[test]
+fn finances_panel_shows_budget_catalog_and_career_actions() {
+    let mut frame = shell_frame();
+    frame.controlled_household = Some(HouseholdId(1));
+    frame.sims[0].career = Some(CareerProjection {
+        id: 3,
+        name: "Professional",
+        wage: 200,
+    });
+    frame.finances.insert(
+        HouseholdId(1),
+        HouseholdFinancesProjection {
+            household: 1,
+            balance: 760,
+            debt: 0,
+            income_total: 280,
+            expense_total: 120,
+            debt_increases: 0,
+            recent_transactions: vec![TransactionProjection {
+                id: 1,
+                tick: 100,
+                direction: TransactionDirection::Expense,
+                amount: 50,
+                source: TransactionSource::External,
+            }],
+            catalog: vec![
+                CatalogItemProjection {
+                    object_id: 20_001,
+                    kind: replatform_simulation::WorldObjectKind::Tv,
+                    price: 220,
+                    owned: false,
+                    owner: None,
+                },
+                CatalogItemProjection {
+                    object_id: 20_002,
+                    kind: replatform_simulation::WorldObjectKind::Desk,
+                    price: 140,
+                    owned: true,
+                    owner: Some(1),
+                },
+            ],
+        },
+    );
+
+    let mut app = App::new();
+    app.insert_resource(current_with(frame, 1));
+    app.add_systems(Startup, setup_ui);
+    app.add_systems(
+        Update,
+        (
+            refresh_finances_panel,
+            refresh_finances_catalog,
+            refresh_finances_career,
+        )
+            .chain(),
+    );
+    app.update();
+    app.update();
+
+    let texts: Vec<String> = app
+        .world_mut()
+        .query::<&Text>()
+        .iter(app.world())
+        .map(|t| t.0.clone())
+        .collect();
+    assert!(
+        texts.iter().any(|text| text.contains("Balance: 760")),
+        "finances summary missing balance"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("Career: Professional (wage 200)")),
+        "career label missing"
+    );
+    let intents: Vec<UiIntent> = app
+        .world_mut()
+        .query::<&UiIntent>()
+        .iter(app.world())
+        .copied()
+        .collect();
+    assert!(
+        intents.contains(&UiIntent::PurchaseObject(ObjectId(20_001))),
+        "unowned catalog item must offer Buy"
+    );
+    assert!(
+        intents.contains(&UiIntent::AssignCareer(CareerId(2))),
+        "career buttons must offer catalog changes"
+    );
+    assert!(
+        !intents.contains(&UiIntent::PurchaseObject(ObjectId(20_002))),
+        "owned catalog item must not offer Buy"
+    );
+}
+
+#[test]
 fn ui_shell_exposes_m1_panels_and_controls() {
     let mut app = App::new();
     app.insert_resource(current_with(shell_frame(), 1));
@@ -95,7 +192,8 @@ fn ui_shell_exposes_m1_panels_and_controls() {
         "Notifications",
         "City overview",
         "M1: relationships off (TASK-130)",
-        "M1: finances off (TASK-126)",
+        "Finances: unavailable",
+        "Catalog:",
         "Save",
         "Load",
         "FF 100",

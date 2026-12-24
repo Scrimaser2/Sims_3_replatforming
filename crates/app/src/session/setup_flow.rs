@@ -5,9 +5,11 @@
 //! here. A rejected start never mutates canonical state.
 
 use replatform_presentation::{
-    IntentOutcome, SetupIntent, SetupNameEdit, SetupProjection, SetupRejection,
+    CareerOption, IntentOutcome, SetupIntent, SetupNameEdit, SetupProjection, SetupRejection,
 };
-use replatform_simulation::{HouseholdId, LotId, TraitKind, Traits, MAX_DISPLAY_NAME_CHARS};
+use replatform_simulation::{
+    career_catalog, CareerId, HouseholdId, LotId, TraitKind, Traits, MAX_DISPLAY_NAME_CHARS,
+};
 
 use crate::setup::{
     free_residential_lots, HouseholdChoice, NewGameRequest, SetupError, SimDraft,
@@ -24,6 +26,7 @@ pub(crate) struct SetupDraft {
     pub traits: Traits,
     pub household: Option<HouseholdId>,
     pub home_lot: Option<LotId>,
+    pub career: Option<CareerId>,
 }
 
 /// Setup draft plus the last typed rejection.
@@ -42,6 +45,7 @@ impl SetupFlow {
                 traits: Traits::default(),
                 household: None,
                 home_lot: free_residential_lots(state).first().copied(),
+                career: None,
             },
             last_error: None,
         }
@@ -54,6 +58,14 @@ impl SetupFlow {
             traits: self.draft.traits,
             household: self.draft.household,
             home_lot: self.draft.home_lot,
+            career: self.draft.career,
+            career_options: career_catalog()
+                .iter()
+                .map(|definition| CareerOption {
+                    id: definition.id,
+                    name: definition.name,
+                })
+                .collect(),
             free_lots: free_residential_lots(state),
             existing_households: state
                 .world
@@ -163,6 +175,13 @@ pub(crate) fn apply_setup_intent(session: &mut GameSession, intent: SetupIntent)
             }
             IntentOutcome::SetupChanged
         }
+        SetupIntent::Career(career) => {
+            if let Some(flow) = session.setup.as_mut() {
+                flow.draft.career = Some(career);
+                flow.last_error = None;
+            }
+            IntentOutcome::SetupChanged
+        }
         SetupIntent::Start => {
             let Some(flow) = session.setup.as_ref() else {
                 return IntentOutcome::SetupRejected(SetupRejection::NotInSetup);
@@ -181,7 +200,7 @@ pub(crate) fn apply_setup_intent(session: &mut GameSession, intent: SetupIntent)
                 members: vec![SimDraft {
                     display_name: flow.draft.display_name.clone(),
                     traits: flow.draft.traits,
-                    career: None,
+                    career: flow.draft.career,
                 }],
                 starting_money: STARTER_HOUSEHOLD_FUNDS,
                 controlled: Some(0),
@@ -299,6 +318,7 @@ pub(crate) fn setup_rejection(error: &SetupError) -> SetupRejection {
         SetupError::Lifecycle(_) => SetupRejection::LifecycleState,
         SetupError::Economy(_) => SetupRejection::EconomyState,
         SetupError::Work(_) => SetupRejection::WorkState,
+        SetupError::Career(_) => SetupRejection::InvalidState,
         SetupError::Streaming(_) => SetupRejection::StreamingState,
         SetupError::Population(_) => SetupRejection::PopulationState,
         SetupError::InvalidState(_) => SetupRejection::InvalidState,

@@ -146,6 +146,7 @@ fn continue_joined_child_to_adult_and_social(
         max_candidates_per_step: 4,
         max_assignments_per_step: 1,
         schedule_duration_ticks: 2,
+        ..Default::default()
     };
     for _ in 0..3 {
         advance_autonomous_career_system(world, context, &mut trace);
@@ -588,6 +589,7 @@ pub fn continue_autonomous_generational_to_downstream_checkpoint(
         max_candidates_per_step: 4,
         max_assignments_per_step: 1,
         schedule_duration_ticks: 2,
+        ..Default::default()
     };
     for _ in 0..3 {
         advance_autonomous_career_system(&mut world, &mut context, &mut trace);

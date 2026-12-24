@@ -55,6 +55,8 @@ mod estate;
 mod genealogy;
 #[path = "test_modules/household.rs"]
 mod household;
+#[path = "test_modules/household_economy.rs"]
+mod household_economy;
 #[path = "test_modules/household_join.rs"]
 mod household_join;
 #[path = "test_modules/identity.rs"]

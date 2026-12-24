@@ -17,6 +17,7 @@ fn inspection(sim_id: SimId, region_residency: Option<RegionResidency>) -> SimIn
             cell_id: None,
         }),
         region_residency,
+        career: None,
     }
 }
 

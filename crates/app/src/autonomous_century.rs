@@ -470,6 +470,7 @@ fn build_fixture(manifest: AutonomousCenturyManifest) -> (WorldState, Simulation
         max_candidates_per_step: 64,
         max_assignments_per_step: 16,
         schedule_duration_ticks: 2,
+        ..Default::default()
     };
     context.autonomous_birth = AutonomousBirthConfig {
         max_parent_candidates: 64,

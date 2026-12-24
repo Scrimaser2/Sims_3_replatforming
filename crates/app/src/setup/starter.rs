@@ -228,6 +228,74 @@ pub fn build_starter_world(
 /// Deterministic object id base for starter-home content.
 pub const STARTER_HOME_OBJECT_BASE_ID: u64 = 10_000;
 
+/// Installs the three purchasable shop objects into a home lot through the
+/// canonical district/object topology. They remain unowned so the player can
+/// buy them atomically; repeated installation is a no-op for the same kinds.
+pub fn install_shop_objects(
+    world: &mut WorldState,
+    district: &mut DistrictLayout,
+    home_lot: LotId,
+) -> Result<Vec<ObjectId>, StarterWorldError> {
+    let lot = district
+        .lots
+        .get(&home_lot)
+        .ok_or(StarterWorldError::InvalidState("home lot is unknown"))?;
+    let building_id = lot
+        .building_id
+        .ok_or(StarterWorldError::InvalidState("home lot has no building"))?;
+    let region_id = lot.region_id;
+    let cells = district
+        .lot_cells
+        .get(&home_lot)
+        .cloned()
+        .unwrap_or_default();
+    if cells.is_empty() {
+        return Err(StarterWorldError::InvalidState("home lot has no cells"));
+    }
+    let mut installed = Vec::new();
+    for (index, item) in replatform_simulation::shop_items_for_home(home_lot)
+        .iter()
+        .enumerate()
+    {
+        if let Some(existing) = world
+            .objects
+            .iter()
+            .find(|object| object.id == item.object_id)
+        {
+            if existing.kind != item.kind {
+                return Err(StarterWorldError::InvalidState(
+                    "shop object id is already used by another kind",
+                ));
+            }
+            installed.push(item.object_id);
+            continue;
+        }
+        let building = district
+            .buildings
+            .get_mut(&building_id)
+            .ok_or(StarterWorldError::InvalidState("home building is unknown"))?;
+        let cell = cells[index % cells.len()];
+        building.layout.object_cells.insert(item.object_id, cell);
+        district.object_locations.insert(
+            item.object_id,
+            WorldLocation {
+                region_id,
+                lot_id: home_lot,
+                building_id: Some(building_id),
+                cell_id: Some(cell),
+            },
+        );
+        world.objects.push(WorldObject {
+            id: item.object_id,
+            kind: item.kind,
+        });
+        installed.push(item.object_id);
+    }
+    validate_district_layout(district)
+        .map_err(|_| StarterWorldError::InvalidState("shop home topology is invalid"))?;
+    Ok(installed)
+}
+
 /// Installs the M1 object catalog into one household home lot.
 ///
 /// This is the canonical helper for starter objects: it keeps

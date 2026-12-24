@@ -9,7 +9,10 @@ use replatform_presentation::{
     HouseholdControlRejection, IntentOutcome, PlayerCancelRejection, PlayerQueueRejection,
     SaveLoadRejection, SetupIntent, TimeControl, UiIntent,
 };
-use replatform_simulation::{ActionKind, HouseholdId, SimId};
+use replatform_simulation::{
+    career_definition, change_career_definition, next_work_window_start, ActionKind, CareerError,
+    CareerId, HouseholdId, ObjectId, PurchaseError, SimId, Tick,
+};
 
 use super::{intent, setup_flow, time, GameSession, SessionError};
 
@@ -19,15 +22,35 @@ use super::{intent, setup_flow, time, GameSession, SessionError};
 /// at application time, so validation and tests can name exactly what changes.
 /// Setup commands carry presentation's `Copy` setup vocabulary; the draft they
 /// edit belongs to the session.
+/// Commands applied by the session.
+///
+/// The presentation intent layer resolves the controlled Sim/household for
+/// career/purchase intents. Direct `PlayerCommand` values are an internal,
+/// trusted boundary (the same trust model as queue/select), so explicit targets
+/// in those variants are the caller's responsibility; the public `UiIntent`
+/// path is the validated scope boundary.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PlayerCommand {
     TogglePause,
     SetSpeed(u8),
     SetFastForward(u32),
     SelectSim(SimId),
-    QueueAction { sim: SimId, kind: ActionKind },
-    CancelFrontQueued { sim: SimId },
+    QueueAction {
+        sim: SimId,
+        kind: ActionKind,
+    },
+    CancelFrontQueued {
+        sim: SimId,
+    },
     ControlHousehold(HouseholdId),
+    AssignCareer {
+        sim: SimId,
+        career: CareerId,
+    },
+    PurchaseObject {
+        household: HouseholdId,
+        object: ObjectId,
+    },
     Save,
     Load,
     Setup(SetupIntent),
@@ -61,6 +84,16 @@ pub(crate) fn command_from_intent(
                 PlayerCancelRejection::MissingSim,
             )),
         UiIntent::SwitchHousehold(household) => Ok(PlayerCommand::ControlHousehold(household)),
+        UiIntent::AssignCareer(career) => session
+            .controlled_sim()
+            .map(|sim| PlayerCommand::AssignCareer { sim, career })
+            .ok_or(IntentOutcome::CareerRejected(CareerError::NoControlledSim)),
+        UiIntent::PurchaseObject(object) => session
+            .controlled_household()
+            .map(|household| PlayerCommand::PurchaseObject { household, object })
+            .ok_or(IntentOutcome::PurchaseRejected(
+                PurchaseError::NoControlledHousehold,
+            )),
         UiIntent::Save => Ok(PlayerCommand::Save),
         UiIntent::Load => Ok(PlayerCommand::Load),
         UiIntent::Setup(intent) => Ok(PlayerCommand::Setup(intent)),
@@ -124,6 +157,55 @@ pub(crate) fn apply_command(session: &mut GameSession, command: PlayerCommand) -
             Ok(()) => IntentOutcome::HouseholdChanged(session.controlled_household()),
             Err(error) => IntentOutcome::HouseholdRejected(household_rejection(error)),
         },
+        PlayerCommand::AssignCareer { sim, career } => {
+            let Some(definition) = career_definition(career) else {
+                return IntentOutcome::CareerRejected(CareerError::UnknownCareer(career));
+            };
+            let start = next_work_window_start(session.state().world.time.tick, 9);
+            let completion = Tick(start.0.saturating_add(8 * 60 * 60 * 20));
+            let result = {
+                let state = &mut session.state;
+                let trace = &mut session.trace;
+                change_career_definition(
+                    &state.world,
+                    &mut state.context,
+                    trace,
+                    sim,
+                    definition,
+                    start,
+                    completion,
+                )
+            };
+            match result {
+                Ok(schedule_id) => {
+                    session.bump_frame_version();
+                    IntentOutcome::CareerAssigned {
+                        sim,
+                        career,
+                        schedule_id,
+                    }
+                }
+                Err(error) => IntentOutcome::CareerRejected(error),
+            }
+        }
+        PlayerCommand::PurchaseObject { household, object } => {
+            let outcome = {
+                let state = &mut session.state;
+                crate::household_economy::purchase_household_object(
+                    &state.world,
+                    &mut state.context,
+                    household,
+                    object,
+                )
+            };
+            match outcome {
+                Ok(outcome) => {
+                    session.bump_frame_version();
+                    IntentOutcome::PurchaseApplied(outcome)
+                }
+                Err(error) => IntentOutcome::PurchaseRejected(error),
+            }
+        }
         PlayerCommand::Save => IntentOutcome::SaveRejected(SaveLoadRejection::NotYetAvailable),
         PlayerCommand::Load => IntentOutcome::LoadRejected(SaveLoadRejection::NotYetAvailable),
         PlayerCommand::Setup(intent) => setup_flow::apply_setup_intent(session, intent),

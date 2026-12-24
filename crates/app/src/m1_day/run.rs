@@ -161,6 +161,9 @@ fn strip_affordances(session: &mut GameSession) {
     for building in state.district.buildings.values_mut() {
         building.layout.object_cells.clear();
     }
+    // Ownership without objects would be an orphan invariant, not a
+    // meaningful affordance removal: drop the owner records with them.
+    state.context.economy.ownership.clear();
     state.context.group_sessions = Default::default();
 }
 

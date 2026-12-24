@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 use super::*;
+use replatform_simulation::{CareerError, PurchaseError};
 use std::sync::{Arc, Mutex};
 
 use replatform_simulation::{
@@ -124,6 +125,7 @@ pub(crate) fn frame_with(
         time_control,
         controlled_sim,
         controlled_household: None,
+        finances: BTreeMap::new(),
         story_summary: None,
         setup: None,
     }
@@ -212,6 +214,15 @@ impl SessionDriver for TestDriver {
             time_control: state.time_control,
             controlled_sim: state.controlled_sim,
             controlled_household: state.controlled_household,
+            finances: state
+                .world
+                .households
+                .iter()
+                .filter_map(|household| {
+                    project_household_finances(&state.world, &state.context, household.id)
+                        .map(|projection| (household.id, projection))
+                })
+                .collect(),
             story_summary,
             setup: None,
         }
@@ -366,6 +377,12 @@ impl SessionDriver for TestDriver {
                 UiIntent::Load => IntentOutcome::LoadRejected(SaveLoadRejection::NotYetAvailable),
                 UiIntent::Setup(_) => IntentOutcome::SetupChanged,
                 UiIntent::OpenPanel(_) => IntentOutcome::PresentationOnly,
+                UiIntent::AssignCareer(career) => {
+                    IntentOutcome::CareerRejected(CareerError::UnknownCareer(career))
+                }
+                UiIntent::PurchaseObject(object) => {
+                    IntentOutcome::PurchaseRejected(PurchaseError::UnknownObject(object))
+                }
                 UiIntent::Queue(_) => match state.controlled_sim {
                     Some(_) => IntentOutcome::QueueApplied(PlayerQueueOutcome::QueuedFront(0)),
                     None => IntentOutcome::QueueRejected(PlayerQueueRejection::MissingSim),

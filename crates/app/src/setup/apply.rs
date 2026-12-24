@@ -5,10 +5,12 @@
 //! partially created household or Sim behind.
 
 use replatform_simulation::{
-    allocate_household_id, assign_career, current_life_stage, has_canonical_sim_order, next_sim_id,
-    register_birth, register_household, set_activity_level, set_sim_position, ActionQueue,
-    ActivityLevel, ActivityTransitionReason, HouseholdId, HouseholdRegistration, LifeStage, Needs,
-    Scheduler, Sim, SimId, SimulationPhase, SimulationTrace, Tick, Traits,
+    allocate_household_id, assign_career, assign_career_definition, career_definition,
+    current_life_stage, has_canonical_sim_order, next_sim_id, next_work_window_start,
+    register_birth, register_household, register_initial_ownership, set_activity_level,
+    set_sim_position, ActionQueue, ActivityLevel, ActivityTransitionReason, HouseholdId,
+    HouseholdRegistration, LifeStage, Needs, Scheduler, Sim, SimId, SimulationPhase,
+    SimulationTrace, Tick, Traits,
 };
 use replatform_world::{validate_district_layout, LotId};
 
@@ -18,8 +20,8 @@ use super::request::{
     HouseholdChoice, NewGameRequest, SetupError, SetupOutcome, MAX_SETUP_MEMBERS,
 };
 use super::starter::{
-    build_starter_world, install_starter_home_objects, StarterNeighborhoodManifest,
-    StarterWorldError,
+    build_starter_world, install_shop_objects, install_starter_home_objects,
+    StarterNeighborhoodManifest, StarterWorldError,
 };
 
 /// Canonical known-lot set for a shell.
@@ -94,15 +96,29 @@ pub(crate) fn prepare_new_game(
         .ok_or(SetupError::HouseholdWithoutHome(household))?;
     // Objects enter a home only through the canonical helper, keeping world
     // objects, building object cells and district locations consistent.
-    install_starter_home_objects(&mut staged.world, &mut staged.district, home_lot).map_err(
-        |error| match error {
-            StarterWorldError::InvalidState(reason)
-            | StarterWorldError::InvalidManifest(reason) => SetupError::InvalidState(reason),
-            StarterWorldError::Streaming(_) => {
-                SetupError::InvalidState("starter home streaming is invalid")
-            }
-        },
-    )?;
+    let starter_objects =
+        install_starter_home_objects(&mut staged.world, &mut staged.district, home_lot).map_err(
+            |error| match error {
+                StarterWorldError::InvalidState(reason)
+                | StarterWorldError::InvalidManifest(reason) => SetupError::InvalidState(reason),
+                StarterWorldError::Streaming(_) => {
+                    SetupError::InvalidState("starter home streaming is invalid")
+                }
+            },
+        )?;
+    // Shop objects are unowned so the player can buy them atomically; the
+    // existing starter contents are initial household ownership, not purchases.
+    let shop_objects = install_shop_objects(&mut staged.world, &mut staged.district, home_lot)
+        .map_err(|_| SetupError::InvalidState("shop home installation failed"))?;
+    let _ = shop_objects;
+    let _ = shop_objects;
+    register_initial_ownership(
+        &staged.world,
+        &mut staged.context,
+        household,
+        &starter_objects,
+    )
+    .map_err(SetupError::Economy)?;
     let available_cells = available_cells(&staged, home_lot);
     if available_cells.len() < request.members.len() {
         return Err(SetupError::LotCapacityExceeded {
@@ -154,8 +170,25 @@ pub(crate) fn prepare_new_game(
             return Err(SetupError::CapacityExceeded);
         }
         if let Some(career) = draft.career {
-            assign_career(&staged.world, &mut staged.context, sim_id, career)
-                .map_err(SetupError::Work)?;
+            if let Some(definition) = career_definition(career) {
+                // Catalog careers get a real work definition/wage and a
+                // 09:00–17:00 block; legacy non-catalog ids keep the old
+                // assignment-only path.
+                let start = next_work_window_start(staged.world.time.tick, 9);
+                let completion = Tick(start.0.saturating_add(8 * 60 * 60 * 20));
+                assign_career_definition(
+                    &staged.world,
+                    &mut staged.context,
+                    sim_id,
+                    definition,
+                    start,
+                    completion,
+                )
+                .map_err(SetupError::Career)?;
+            } else {
+                assign_career(&staged.world, &mut staged.context, sim_id, career)
+                    .map_err(SetupError::Work)?;
+            }
         }
         if current_life_stage(&staged.world, &staged.context, sim_id) != Some(LifeStage::Adult) {
             return Err(SetupError::FounderNotAdult(sim_id));
@@ -224,6 +257,10 @@ pub fn build_new_game_session(
             replatform_simulation::advance_needs_system,
         )
         .with_phase_system(
+            SimulationPhase::Autonomy,
+            replatform_simulation::advance_autonomous_career_system,
+        )
+        .with_phase_system(
             SimulationPhase::Actions,
             replatform_simulation::advance_action_queues,
         );
@@ -237,6 +274,17 @@ pub fn build_new_game_session(
         scheduler,
         playable_external(),
     );
+    // The playable new-game session owns the bounded catalog career policy:
+    // Adult/Elder Sims without a work block today are assigned at most two per
+    // tick, one 09:00–17:00 block per Sim per day.
+    session.state_mut().context.autonomous_career = replatform_simulation::AutonomousCareerConfig {
+        enabled: true,
+        max_candidates_per_step: 64,
+        max_assignments_per_step: 2,
+        schedule_duration_ticks: 8 * 60 * 60 * 20,
+        use_catalog: true,
+        day_start_hour: 9,
+    };
     let flow = SetupFlow::new(session.state());
     session.begin_setup(flow);
     Ok(session)

@@ -101,6 +101,7 @@ pub enum SetupError {
     Lifecycle(LifecycleError),
     Economy(EconomicError),
     Work(WorkScheduleError),
+    Career(replatform_simulation::CareerError),
     Streaming(StreamFailure),
     Population(PopulationInvariantError),
     InvalidState(&'static str),

@@ -23,6 +23,8 @@ fn setup_frame(display_name: &str) -> PresentationFrame {
         traits: Traits::default(),
         household: None,
         home_lot: Some(LotId(1)),
+        career: None,
+        career_options: Vec::new(),
         free_lots: vec![LotId(1), LotId(2)],
         existing_households: vec![HouseholdId(3)],
         last_rejection: None,

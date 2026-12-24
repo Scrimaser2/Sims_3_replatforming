@@ -657,6 +657,7 @@ fn install_work(
         max_candidates_per_step: 10,
         max_assignments_per_step: 1,
         schedule_duration_ticks: 2,
+        ..Default::default()
     };
     Ok(())
 }

@@ -10,7 +10,7 @@ use std::hash::{Hash, Hasher};
 
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::ButtonState;
-use replatform_simulation::{NeedKind, SimId, TraitKind};
+use replatform_simulation::{career_catalog, NeedKind, ObjectId, SimId, TraitKind};
 use replatform_world::{RegionId, RegionResidency};
 
 use super::*;
@@ -122,6 +122,18 @@ pub(crate) struct NotificationsLabel;
 #[derive(Component)]
 pub(crate) struct OverviewLabel;
 
+#[derive(Component)]
+pub(crate) struct FinancesLabel;
+
+#[derive(Component)]
+pub(crate) struct FinancesCareerLabel;
+
+#[derive(Component)]
+pub(crate) struct FinancesCareerList;
+
+#[derive(Component)]
+pub(crate) struct FinancesCatalogList;
+
 /// Root of the new-game setup form; hidden once setup completes.
 #[derive(Component)]
 pub(crate) struct SetupSection;
@@ -133,6 +145,7 @@ pub(crate) enum SetupText {
     Trait(TraitKind),
     Household,
     Home,
+    Career,
     Feedback,
 }
 
@@ -179,6 +192,21 @@ pub(crate) fn format_intent_outcome(outcome: &IntentOutcome) -> String {
         IntentOutcome::HouseholdRejected(rejection) => {
             format!("Household rejected: {rejection:?}")
         }
+        IntentOutcome::CareerAssigned {
+            sim,
+            career,
+            schedule_id,
+        } => format!(
+            "Career: {} for Sim {} (schedule {schedule_id:?})",
+            replatform_simulation::career_definition(*career).map_or_else(
+                || format!("Career({})", career.0),
+                |definition| definition.name.to_string(),
+            ),
+            sim.0
+        ),
+        IntentOutcome::CareerRejected(error) => format!("Career rejected: {error:?}"),
+        IntentOutcome::PurchaseApplied(outcome) => format!("Purchase: {outcome:?}"),
+        IntentOutcome::PurchaseRejected(error) => format!("Purchase rejected: {error:?}"),
         IntentOutcome::SaveRejected(reason) => {
             format!("Save unavailable: {reason:?} (TASK-143)")
         }
@@ -286,6 +314,27 @@ pub(crate) fn setup_ui(mut commands: Commands) {
                                 );
                             });
                     }
+                    section.spawn((
+                        Text::new("Career: -"),
+                        text_style(PANEL_TEXT_SIZE),
+                        SetupText::Career,
+                    ));
+                    section
+                        .spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            column_gap: Val::Px(6.0),
+                            flex_wrap: bevy::ui::FlexWrap::Wrap,
+                            ..default()
+                        })
+                        .with_children(|row| {
+                            for definition in replatform_simulation::career_catalog() {
+                                button(
+                                    row,
+                                    definition.name,
+                                    UiIntent::Setup(SetupIntent::Career(definition.id)),
+                                );
+                            }
+                        });
                     section.spawn((
                         Text::new("Household: new"),
                         text_style(PANEL_TEXT_SIZE),
@@ -397,8 +446,33 @@ pub(crate) fn setup_ui(mut commands: Commands) {
             });
             with_panel(panel, PanelKind::Finances, "Finances", |body| {
                 body.spawn((
-                    Text::new("M1: finances off (TASK-126)"),
+                    Text::new("Finances: unavailable"),
                     text_style(PANEL_TEXT_SIZE),
+                    FinancesLabel,
+                ));
+                body.spawn((
+                    Text::new("Career: -"),
+                    text_style(PANEL_TEXT_SIZE),
+                    FinancesCareerLabel,
+                ));
+                body.spawn((
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(4.0),
+                        width: Val::Percent(100.0),
+                        ..default()
+                    },
+                    FinancesCareerList,
+                ));
+                body.spawn((Text::new("Catalog:"), text_style(PANEL_TEXT_SIZE)));
+                body.spawn((
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(4.0),
+                        width: Val::Percent(100.0),
+                        ..default()
+                    },
+                    FinancesCatalogList,
                 ));
             });
             with_panel(panel, PanelKind::Notifications, "Notifications", |body| {
@@ -727,6 +801,171 @@ pub(crate) fn refresh_notifications_panel(
     for mut label in &mut labels {
         label.0 = text.clone();
     }
+}
+
+fn controlled_finance(current: &CurrentPresentation) -> Option<&HouseholdFinancesProjection> {
+    let household = current.controlled_household()?;
+    current.finances()?.get(&household)
+}
+
+pub(crate) fn refresh_finances_panel(
+    current: Res<CurrentPresentation>,
+    mut labels: Query<&mut Text, With<FinancesLabel>>,
+) {
+    if !current.is_changed() {
+        return;
+    }
+    let text = match controlled_finance(&current) {
+        None => "Finances: unavailable".to_owned(),
+        Some(finances) => {
+            let recent = if finances.recent_transactions.is_empty() {
+                "  (none)".to_owned()
+            } else {
+                finances
+                    .recent_transactions
+                    .iter()
+                    .map(|transaction| {
+                        format!(
+                            "  #{} t{} {:?} {} ({:?})",
+                            transaction.id,
+                            transaction.tick,
+                            transaction.direction,
+                            transaction.amount,
+                            transaction.source
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            format!(
+                "Household {}\nBalance: {}  Debt: {}\nIncome: {}  Cash expenses: {}  Debt added: {}  Total charges: {}\nRecent:\n{}",
+                finances.household,
+                finances.balance,
+                finances.debt,
+                finances.income_total,
+                finances.expense_total,
+                finances.debt_increases,
+                finances
+                    .expense_total
+                    .saturating_add(finances.debt_increases),
+                recent
+            )
+        }
+    };
+    for mut label in &mut labels {
+        label.0 = text.clone();
+    }
+}
+
+pub(crate) fn refresh_finances_catalog(
+    current: Res<CurrentPresentation>,
+    mut commands: Commands,
+    lists: Query<Entity, With<FinancesCatalogList>>,
+    mut cached: Local<Option<u64>>,
+) {
+    if !current.is_changed() {
+        return;
+    }
+    let Some(finances) = controlled_finance(&current) else {
+        return;
+    };
+    let mut hasher = DefaultHasher::new();
+    for item in &finances.catalog {
+        item.object_id.hash(&mut hasher);
+        item.price.hash(&mut hasher);
+        item.owned.hash(&mut hasher);
+        item.owner.hash(&mut hasher);
+    }
+    let signature = hasher.finish();
+    if *cached == Some(signature) {
+        return;
+    }
+    *cached = Some(signature);
+    let Ok(list) = lists.get_single() else {
+        return;
+    };
+    commands.entity(list).despawn_descendants();
+    commands.entity(list).with_children(|parent| {
+        if finances.catalog.is_empty() {
+            parent.spawn((Text::new("(no catalog)"), text_style(12.0)));
+            return;
+        }
+        for item in &finances.catalog {
+            let title = format!(
+                "{:?}  {}  {}",
+                item.kind,
+                if item.owned {
+                    format!("owned by {}", item.owner.unwrap_or(0))
+                } else {
+                    format!("price {}", item.price)
+                },
+                item.object_id
+            );
+            if item.owned {
+                parent.spawn((Text::new(title), text_style(12.0)));
+            } else {
+                button(
+                    parent,
+                    &format!("Buy {title}"),
+                    UiIntent::PurchaseObject(ObjectId(item.object_id)),
+                );
+            }
+        }
+    });
+}
+
+pub(crate) fn refresh_finances_career(
+    current: Res<CurrentPresentation>,
+    mut commands: Commands,
+    mut labels: Query<&mut Text, With<FinancesCareerLabel>>,
+    lists: Query<Entity, With<FinancesCareerList>>,
+    mut cached: Local<Option<u64>>,
+) {
+    if !current.is_changed() {
+        return;
+    }
+    let controlled = current.controlled_sim();
+    let career = controlled
+        .and_then(|id| current.sims().iter().find(|sim| sim.id == id))
+        .and_then(|sim| sim.career.clone());
+    let mut hasher = DefaultHasher::new();
+    career.as_ref().map(|career| career.id).hash(&mut hasher);
+    for definition in career_catalog() {
+        definition.id.0.hash(&mut hasher);
+    }
+    let signature = hasher.finish();
+    if *cached == Some(signature) {
+        return;
+    }
+    *cached = Some(signature);
+    let text = career.as_ref().map_or_else(
+        || "Career: -".to_owned(),
+        |career| format!("Career: {} (wage {})", career.name, career.wage),
+    );
+    for mut label in &mut labels {
+        label.0 = text.clone();
+    }
+    let Ok(list) = lists.get_single() else {
+        return;
+    };
+    commands.entity(list).despawn_descendants();
+    commands.entity(list).with_children(|parent| {
+        for definition in career_catalog() {
+            let marker = if career
+                .as_ref()
+                .is_some_and(|career| career.id == definition.id.0)
+            {
+                "• "
+            } else {
+                ""
+            };
+            button(
+                parent,
+                &format!("{marker}{}", definition.name),
+                UiIntent::AssignCareer(definition.id),
+            );
+        }
+    });
 }
 
 pub(crate) fn refresh_overview_panel(
@@ -1084,6 +1323,18 @@ pub(crate) fn refresh_setup_panel(
                 || "Home lot: -".to_owned(),
                 |lot| format!("Home lot: {}", lot.0),
             ),
+            SetupText::Career => setup
+                .career
+                .map(|id| {
+                    format!(
+                        "Career: {}",
+                        replatform_simulation::career_definition(id).map_or_else(
+                            || format!("Career({})", id.0),
+                            |definition| definition.name.to_string()
+                        )
+                    )
+                })
+                .unwrap_or_else(|| "Career: -".to_owned()),
             SetupText::Feedback => setup
                 .last_rejection
                 .map_or_else(String::new, |rejection| format!("{rejection:?}")),
@@ -1093,6 +1344,7 @@ pub(crate) fn refresh_setup_panel(
     setup.household.hash(&mut hasher);
     setup.existing_households.hash(&mut hasher);
     setup.home_lot.hash(&mut hasher);
+    setup.career.hash(&mut hasher);
     setup.free_lots.hash(&mut hasher);
     let signature = hasher.finish();
     if *cached == Some(signature) {

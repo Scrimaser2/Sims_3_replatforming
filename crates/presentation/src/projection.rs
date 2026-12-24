@@ -7,8 +7,10 @@
 use std::collections::BTreeMap;
 
 use replatform_simulation::{
-    ActionStatus, EconomicSource, EmotionState, GameTime, HouseholdId, NeedKind, Needs,
-    PopulationEventKind, SimId, SimulationContext, SimulationTrace, Tick, Traits, WorldState,
+    career_definition, household_ledger_summary, recent_household_transactions,
+    shop_items_for_home, ActionStatus, EconomicDirection, EconomicSource, EmotionState, GameTime,
+    HouseholdId, NeedKind, Needs, PopulationEventKind, SimId, SimulationContext, SimulationTrace,
+    Tick, Traits, WorldState,
 };
 use replatform_world::{
     BuildingId, DistrictLayout, LotId, ObjectId, RegionId, RegionResidency, StreamingState,
@@ -113,6 +115,8 @@ pub struct SimInspectionProjection {
     pub location: Option<WorldLocation>,
     /// Residency of the region containing the Sim's location, when known.
     pub region_residency: Option<RegionResidency>,
+    /// Catalog career assigned to the Sim, when any.
+    pub career: Option<CareerProjection>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -138,6 +142,143 @@ pub struct LotOverviewProjection {
     pub household: Option<HouseholdId>,
     /// Sims currently assigned to this lot, in canonical Sim order.
     pub residents: Vec<SimId>,
+}
+
+/// Direction of a canonical economy transaction, projected for display.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransactionDirection {
+    Income,
+    Expense,
+    Debt,
+}
+
+/// Origin of a canonical economy transaction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransactionSource {
+    External,
+    WorkCompletion,
+}
+
+/// Read-only recent ledger entry for the budget panel.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TransactionProjection {
+    pub id: u64,
+    pub tick: u64,
+    pub direction: TransactionDirection,
+    pub amount: u64,
+    pub source: TransactionSource,
+}
+
+/// A purchasable shop object and its current ownership for one household.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CatalogItemProjection {
+    pub object_id: u64,
+    pub kind: WorldObjectKind,
+    pub price: u64,
+    pub owned: bool,
+    pub owner: Option<u64>,
+}
+
+/// The controlled Sim's catalog career, when assigned.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CareerProjection {
+    pub id: u64,
+    pub name: &'static str,
+    pub wage: u64,
+}
+
+/// Read-only budget projection for one household, derived from canonical
+/// ledgers and the home-lot shop catalog. Presentation never owns this data.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HouseholdFinancesProjection {
+    pub household: u64,
+    pub balance: u64,
+    pub debt: u64,
+    pub income_total: u64,
+    /// Cash-funded `Expense` transactions only. Debt-financed charges are in
+    /// `debt_increases`; total charges = `expense_total + debt_increases`.
+    pub expense_total: u64,
+    pub debt_increases: u64,
+    pub recent_transactions: Vec<TransactionProjection>,
+    pub catalog: Vec<CatalogItemProjection>,
+}
+
+fn transaction_direction(direction: EconomicDirection) -> TransactionDirection {
+    match direction {
+        EconomicDirection::Income => TransactionDirection::Income,
+        EconomicDirection::Expense => TransactionDirection::Expense,
+        EconomicDirection::Debt => TransactionDirection::Debt,
+    }
+}
+
+fn transaction_source(source: EconomicSource) -> TransactionSource {
+    match source {
+        EconomicSource::External => TransactionSource::External,
+        EconomicSource::WorkCompletion { .. } => TransactionSource::WorkCompletion,
+    }
+}
+
+/// Projects one household's balance, debt, recent operations and shop catalog.
+pub fn project_household_finances(
+    world: &WorldState,
+    context: &SimulationContext,
+    household: HouseholdId,
+) -> Option<HouseholdFinancesProjection> {
+    if !world
+        .households
+        .iter()
+        .any(|candidate| candidate.id == household)
+    {
+        return None;
+    }
+    let summary = household_ledger_summary(context, household);
+    let recent = recent_household_transactions(context, household, 8)
+        .into_iter()
+        .map(|transaction| TransactionProjection {
+            id: transaction.id.0,
+            tick: transaction.tick.0,
+            direction: transaction_direction(transaction.direction),
+            amount: transaction.amount.0,
+            source: transaction_source(transaction.source),
+        })
+        .collect();
+    let home_lot = context.household_homes.get(&household).copied();
+    let catalog = home_lot
+        .map(|lot| {
+            shop_items_for_home(lot)
+                .into_iter()
+                // Move/split destinations may not have installed shop objects;
+                // never expose a phantom Buy entry for an object that no longer
+                // exists in this home (TASK-126 review F-3).
+                .filter(|item| {
+                    world
+                        .objects
+                        .iter()
+                        .any(|object| object.id == item.object_id)
+                })
+                .map(|item| {
+                    let owner = context.economy.ownership.get(&item.object_id).copied();
+                    CatalogItemProjection {
+                        object_id: item.object_id.0,
+                        kind: item.kind,
+                        price: item.price.0,
+                        owned: owner.is_some(),
+                        owner: owner.map(|id| id.0),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(HouseholdFinancesProjection {
+        household: household.0,
+        balance: summary.balance.0,
+        debt: summary.debt.0,
+        income_total: summary.income.0,
+        expense_total: summary.expenses.0,
+        debt_increases: summary.debt_increases.0,
+        recent_transactions: recent,
+        catalog,
+    })
 }
 
 /// One household in the overview list.
@@ -329,6 +470,15 @@ pub fn project_sim_inspection(
                     .collect(),
                 location,
                 region_residency,
+                career: context
+                    .work_assignments
+                    .get(&sim.id)
+                    .and_then(|career| career_definition(*career))
+                    .map(|definition| CareerProjection {
+                        id: definition.id.0,
+                        name: definition.name,
+                        wage: definition.wage.0,
+                    }),
             }
         })
         .collect()
