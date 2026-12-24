@@ -4,6 +4,8 @@ use replatform_navigation::advance_reserved_movement;
 use replatform_simulation::{SimulationContext, SimulationPhase, SimulationTrace, WorldState};
 use replatform_world::{DistrictLayout, StreamingState};
 
+use crate::advance_daily_step_with_runtime;
+
 use super::TransientRuntime;
 
 /// Disjoint bundle handed to the external system for one scheduler phase.
@@ -34,18 +36,44 @@ pub fn playable_external() -> Box<SessionExternalSystem> {
 
 /// Minimal playable adapter.
 ///
-/// Movement advances an active interaction first and then any reserved
-/// movement. Streaming activity-level policy belongs to TASK-128 and
-/// `FastForwardCleanup` is unreachable because the playable path never
-/// performs a semantic jump.
+/// `Autonomy` runs the app-owned daily loop with its transient runtime memory
+/// (TASK-125 session integration). `Movement` advances an active interaction
+/// first and then any reserved movement. Streaming activity-level policy
+/// belongs to TASK-128 and `FastForwardCleanup` is unreachable because the
+/// playable path never performs a semantic jump.
 #[derive(Default)]
 pub struct PlayableExternal;
 
 impl PlayableExternal {
     fn run(&mut self, step: SessionStep<'_>) {
-        if step.phase != SimulationPhase::Movement {
-            return;
+        match step.phase {
+            SimulationPhase::Autonomy => {
+                let SessionStep {
+                    world,
+                    context,
+                    trace,
+                    district,
+                    streaming,
+                    transients,
+                    ..
+                } = step;
+                let _ = advance_daily_step_with_runtime(
+                    world,
+                    context,
+                    Some(district),
+                    Some(streaming),
+                    &mut transients.reservations,
+                    &mut transients.interactions,
+                    trace,
+                    &mut transients.daily,
+                );
+            }
+            SimulationPhase::Movement => self.run_movement(step),
+            _ => {}
         }
+    }
+
+    fn run_movement(&mut self, step: SessionStep<'_>) {
         let SessionStep {
             world,
             context,

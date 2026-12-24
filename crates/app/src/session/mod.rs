@@ -94,6 +94,20 @@ impl GameSession {
         &self.transients
     }
 
+    /// Mutable access to runtime-only owners for in-crate composition
+    /// (daily runtime configuration and negative-control harness setup).
+    pub(crate) fn transients_mut(&mut self) -> &mut TransientRuntime {
+        &mut self.transients
+    }
+
+    /// Replaces the external phase adapter.
+    ///
+    /// Composition roots set it once at construction; the M1 milestone
+    /// harness uses it for its explicitly disabled-autonomy negative control.
+    pub(crate) fn replace_external(&mut self, external: Box<SessionExternalSystem>) {
+        self.external = external;
+    }
+
     pub fn controlled_sim(&self) -> Option<SimId> {
         self.controlled.sim
     }

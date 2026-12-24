@@ -148,6 +148,50 @@ fn equal_scores_tie_break_by_need_index_and_ignore_object_order() {
 }
 
 #[test]
+fn routine_matrix_flips_contested_choice_by_phase() {
+    // Realistic urgency gap, not equal values: Energy just crossed Low
+    // (0.39) while Social is mid (0.60). At night Energy must win; in
+    // the evening Social must win, proving the routine matrix observably
+    // flips contested choice instead of only multiplying scores.
+    let manifest = AutonomyManifest::default();
+    let night_tick = 2 * 60 * 60 * TICKS_PER_SECOND;
+    let evening_tick = 20 * 60 * 60 * TICKS_PER_SECOND;
+    let needs = |value: f32, tick: u64| {
+        let mut needs = Needs::full_at(GameTime::new(Tick(tick)));
+        needs.energy = need_at(0.39, GameTime::new(Tick(tick)));
+        needs.social = need_at(value, GameTime::new(Tick(tick)));
+        needs
+    };
+    let night = world_at(
+        night_tick,
+        needs(0.59, night_tick),
+        vec![
+            object(1, WorldObjectKind::Bed),
+            object(2, WorldObjectKind::Sofa),
+        ],
+    );
+    let evening = world_at(
+        evening_tick,
+        needs(0.59, evening_tick),
+        vec![
+            object(1, WorldObjectKind::Bed),
+            object(2, WorldObjectKind::Sofa),
+        ],
+    );
+    let context = SimulationContext::new(SimulationSeed(1));
+    let night_selection = arbitrate_needs(&night, &night.sims[0], &context, &manifest);
+    let evening_selection = arbitrate_needs(&evening, &evening.sims[0], &context, &manifest);
+    assert_eq!(
+        night_selection.selected.map(|selected| selected.need),
+        Some(NeedKind::Energy)
+    );
+    assert_eq!(
+        evening_selection.selected.map(|selected| selected.need),
+        Some(NeedKind::Social)
+    );
+}
+
+#[test]
 fn routine_phase_weights_change_competition_deterministically() {
     let manifest = AutonomyManifest::default();
     let context = SimulationContext::new(SimulationSeed(42));

@@ -31,6 +31,7 @@ pub(crate) const BOOLEAN_FLAGS: &[&str] = &[
     "--household-routine-alpha",
     "--relationship-risk",
     "--playable-session",
+    "--m1-day",
 ];
 
 pub(crate) const USAGE: &str = "\
@@ -71,6 +72,7 @@ Flags:
   --household-routine-alpha        Household routine alpha.
   --relationship-risk              Relationship risk scenario.
   --playable-session               One game day through the app-owned playable session (shared with the GUI path).
+  --m1-day                         M1 milestone acceptance: one playable game day with the M1 manifest and gate.
   --help                           Print this help and exit.";
 
 /// Typed command-line validation failure; it is printed before the usage text.

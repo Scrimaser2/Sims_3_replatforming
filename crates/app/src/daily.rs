@@ -9,7 +9,7 @@ use replatform_navigation::{
 };
 use replatform_simulation::{
     cancel_front_action, interrupt_current_action, recover_interrupted_action, try_enqueue_actions,
-    Scheduler, SimId, SimulationContext, SimulationPhase, SimulationTrace, WorldState,
+    NeedKind, Scheduler, SimId, SimulationContext, SimulationPhase, SimulationTrace, WorldState,
 };
 use replatform_world::{DistrictLayout, StreamingState};
 use std::collections::BTreeMap;
@@ -76,12 +76,26 @@ impl DailyStepReport {
 }
 
 /// Bounded counters accumulated across daily runtime steps.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+///
+/// Every field is derived from executed decisions and their reports; the M1
+/// milestone reads this aggregate instead of scanning the bounded trace.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DailyRuntimeCounters {
+    pub decisions: u32,
+    pub actions_enqueued: u32,
+    pub home_steps: u32,
+    pub social_started: u32,
+    pub failures: u32,
     pub interrupts: u32,
     pub preemptions: u32,
     pub recoveries: u32,
     pub abandoned: u32,
+    /// Typed failure reasons across the run.
+    pub failure_kinds: BTreeMap<DailyFailureKind, u32>,
+    /// Decision reasons keyed by their stable trace name.
+    pub decision_reasons: BTreeMap<&'static str, u32>,
+    /// Needs selected by utility arbitration.
+    pub selected_needs: BTreeMap<NeedKind, u32>,
 }
 
 /// Transient cross-tick autonomy memory for the daily loop.
@@ -117,7 +131,7 @@ impl DailyRuntime {
     }
 
     pub fn counters(&self) -> DailyRuntimeCounters {
-        self.counters
+        self.counters.clone()
     }
 
     fn memory_mut(&mut self, sim_id: SimId) -> &mut ActionMemory {
@@ -147,7 +161,7 @@ pub fn advance_daily_step(
         reservations,
         interactions,
         trace,
-        None,
+        &mut None,
     )
 }
 
@@ -165,6 +179,7 @@ pub fn advance_daily_step_with_runtime(
     trace: &mut SimulationTrace,
     runtime: &mut DailyRuntime,
 ) -> DailyStepReport {
+    let mut slot = Some(runtime);
     advance_daily_step_inner(
         world,
         context,
@@ -173,7 +188,7 @@ pub fn advance_daily_step_with_runtime(
         reservations,
         interactions,
         trace,
-        Some(runtime),
+        &mut slot,
     )
 }
 
@@ -188,7 +203,7 @@ fn advance_daily_step_inner(
     reservations: &mut ReservationTable,
     interactions: &mut InteractionCoordinator,
     trace: &mut SimulationTrace,
-    mut runtime: Option<&mut DailyRuntime>,
+    runtime: &mut Option<&mut DailyRuntime>,
 ) -> DailyStepReport {
     let mut report = DailyStepReport::default();
     let mut sim_ids = world.sims.iter().map(|sim| sim.id).collect::<Vec<_>>();
@@ -202,6 +217,14 @@ fn advance_daily_step_inner(
         .map(|runtime| runtime.manifest.clone())
         .unwrap_or_default();
     for sim_id in sim_ids {
+        // An active interaction owns both participants: a new decision for
+        // the target would make the interaction abort as ParticipantBusy.
+        if interactions
+            .active_participants()
+            .is_some_and(|(actor, target)| sim_id == actor || sim_id == target)
+        {
+            continue;
+        }
         let explained = match runtime.as_deref_mut() {
             Some(runtime) => {
                 let memory = runtime.memory_mut(sim_id);
@@ -214,6 +237,16 @@ fn advance_daily_step_inner(
             continue;
         };
         report.decisions = report.decisions.saturating_add(1);
+        if let Some(runtime) = runtime.as_deref_mut() {
+            *runtime
+                .counters
+                .decision_reasons
+                .entry(explained.diagnostic.reason.trace_name())
+                .or_default() += 1;
+            if let Some(need) = explained.diagnostic.selected_need {
+                *runtime.counters.selected_needs.entry(need).or_default() += 1;
+            }
+        }
         let tick = world.time.tick;
         match explained.decision {
             DailyDecision::Action { plan, .. } => {
@@ -243,9 +276,6 @@ fn advance_daily_step_inner(
             DailyDecision::RecoverInterrupted { .. } => {
                 if recover_interrupted_action(world, sim_id, trace) {
                     report.recoveries = report.recoveries.saturating_add(1);
-                    if let Some(runtime) = runtime.as_deref_mut() {
-                        runtime.counters.recoveries = runtime.counters.recoveries.saturating_add(1);
-                    }
                 } else {
                     report.record_failure(DailyFailureKind::InterruptedRecovery);
                 }
@@ -261,9 +291,6 @@ fn advance_daily_step_inner(
                 if interrupt_current_action(world, sim_id, trace) {
                     context.group_sessions.remove_sim(sim_id);
                     report.interrupts = report.interrupts.saturating_add(1);
-                    if let Some(runtime) = runtime.as_deref_mut() {
-                        runtime.counters.interrupts = runtime.counters.interrupts.saturating_add(1);
-                    }
                 } else {
                     report.record_failure(DailyFailureKind::InterruptRejected);
                 }
@@ -279,9 +306,6 @@ fn advance_daily_step_inner(
                 if cancel_front_action(world, sim_id, trace).is_some() {
                     context.group_sessions.remove_sim(sim_id);
                     report.abandoned = report.abandoned.saturating_add(1);
-                    if let Some(runtime) = runtime.as_deref_mut() {
-                        runtime.counters.abandoned = runtime.counters.abandoned.saturating_add(1);
-                    }
                     report.record_failure(DailyFailureKind::StuckAbandoned);
                 } else {
                     report.record_failure(DailyFailureKind::AbandonRejected);
@@ -306,9 +330,6 @@ fn advance_daily_step_inner(
                 if cancel_front_action(world, sim_id, trace).is_some() {
                     context.group_sessions.remove_sim(sim_id);
                     report.abandoned = report.abandoned.saturating_add(1);
-                    if let Some(runtime) = runtime.as_deref_mut() {
-                        runtime.counters.abandoned = runtime.counters.abandoned.saturating_add(1);
-                    }
                     report.record_failure(DailyFailureKind::InterruptedAbandoned);
                 } else {
                     report.record_failure(DailyFailureKind::AbandonRejected);
@@ -332,10 +353,6 @@ fn advance_daily_step_inner(
                                     report.record_failure(DailyFailureKind::ActionQueueTruncated);
                                 }
                                 report.preemptions = report.preemptions.saturating_add(1);
-                                if let Some(runtime) = runtime.as_deref_mut() {
-                                    runtime.counters.preemptions =
-                                        runtime.counters.preemptions.saturating_add(1);
-                                }
                             } else {
                                 report.record_failure(DailyFailureKind::ActionActorMissing);
                             }
@@ -414,6 +431,44 @@ fn advance_daily_step_inner(
             }
             DailyDecision::Social { intent, .. } => {
                 if !interactions.can_attempt(intent) {
+                    // The pair retry budget is spent or another interaction is
+                    // active. Serve the need through a free affordance instead
+                    // of leaving the Sim idle forever.
+                    let plan = world
+                        .sims
+                        .iter()
+                        .find(|sim| sim.id == sim_id)
+                        .and_then(|sim| {
+                            replatform_autonomy::plan_for_need(
+                                world,
+                                sim,
+                                context,
+                                NeedKind::Social,
+                                &manifest,
+                            )
+                        });
+                    if let Some(plan) = plan {
+                        match revalidate_action_plan(world, sim_id, &plan) {
+                            Ok(()) => {
+                                if let Some(sim) =
+                                    world.sims.iter_mut().find(|sim| sim.id == sim_id)
+                                {
+                                    let outcome = try_enqueue_actions(sim, plan.actions);
+                                    if outcome.truncated {
+                                        report
+                                            .record_failure(DailyFailureKind::ActionQueueTruncated);
+                                    }
+                                    report.actions_enqueued =
+                                        report.actions_enqueued.saturating_add(1);
+                                } else {
+                                    report.record_failure(DailyFailureKind::ActionActorMissing);
+                                }
+                            }
+                            Err(failure) => {
+                                report.record_failure(DailyFailureKind::StalePlan(failure));
+                            }
+                        }
+                    }
                     continue;
                 }
                 match interactions.start(world, context, reservations, trace, intent) {
@@ -425,6 +480,26 @@ fn advance_daily_step_inner(
                 }
             }
             DailyDecision::ContinueCurrent { .. } | DailyDecision::Idle { .. } => {}
+        }
+    }
+    if let Some(runtime) = runtime.as_deref_mut() {
+        let counters = &mut runtime.counters;
+        counters.decisions = counters.decisions.saturating_add(report.decisions);
+        counters.actions_enqueued = counters
+            .actions_enqueued
+            .saturating_add(report.actions_enqueued);
+        counters.home_steps = counters.home_steps.saturating_add(report.home_steps);
+        counters.social_started = counters
+            .social_started
+            .saturating_add(report.social_started);
+        counters.failures = counters.failures.saturating_add(report.failures);
+        counters.interrupts = counters.interrupts.saturating_add(report.interrupts);
+        counters.preemptions = counters.preemptions.saturating_add(report.preemptions);
+        counters.recoveries = counters.recoveries.saturating_add(report.recoveries);
+        counters.abandoned = counters.abandoned.saturating_add(report.abandoned);
+        for (kind, count) in &report.failure_kinds {
+            let total = counters.failure_kinds.entry(*kind).or_default();
+            *total = total.saturating_add(*count);
         }
     }
     report
@@ -452,7 +527,7 @@ pub fn advance_daily_step_with_scheduler(
         reservations,
         interactions,
         trace,
-        None,
+        &mut None,
     )
 }
 
@@ -478,7 +553,7 @@ pub fn advance_daily_step_with_scheduler_and_runtime(
         reservations,
         interactions,
         trace,
-        Some(runtime),
+        &mut Some(runtime),
     )
 }
 
@@ -492,7 +567,7 @@ fn advance_daily_step_with_scheduler_inner(
     reservations: &mut ReservationTable,
     interactions: &mut InteractionCoordinator,
     trace: &mut SimulationTrace,
-    mut runtime: Option<&mut DailyRuntime>,
+    runtime: &mut Option<&mut DailyRuntime>,
 ) -> DailyStepReport {
     let mut report = DailyStepReport::default();
     let mut streaming = streaming;
@@ -510,7 +585,7 @@ fn advance_daily_step_with_scheduler_inner(
                     reservations,
                     interactions,
                     trace,
-                    runtime.as_deref_mut(),
+                    runtime,
                 );
             } else if phase == SimulationPhase::Movement && interactions.is_active() {
                 if let Err(failure) = interactions.advance(world, context, reservations, trace) {

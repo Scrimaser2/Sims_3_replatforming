@@ -5,7 +5,7 @@ use replatform_navigation::{MacroLinkReservations, ReservationTable};
 use replatform_simulation::{HouseholdId, SimId, SimulationContext, WorldState};
 use replatform_world::{DistrictLayout, StreamingState};
 
-use crate::InteractionCoordinator;
+use crate::{DailyRuntime, InteractionCoordinator};
 
 /// Canonical state the session owns. Every field has exactly one owner:
 /// `GameSession`.
@@ -23,6 +23,9 @@ pub struct TransientRuntime {
     pub reservations: ReservationTable,
     pub macro_reservations: MacroLinkReservations,
     pub interactions: InteractionCoordinator,
+    /// Cross-tick autonomy memory and counters for the session daily loop.
+    /// Durable session persistence belongs to TASK-143.
+    pub daily: DailyRuntime,
 }
 
 /// Player-controlled scope. The household is derived from the controlled Sim

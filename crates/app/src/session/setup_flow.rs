@@ -78,10 +78,25 @@ impl GameSession {
     /// Commits a fully validated setup candidate.
     pub(crate) fn commit_setup(
         &mut self,
-        state: SessionState,
+        mut state: SessionState,
         household: HouseholdId,
         controlled: replatform_simulation::SimId,
     ) {
+        // The world's active house layout is what navigation resolves
+        // in-building routes against. Keep it equal to the controlled
+        // household's building; multi-household layout switching belongs to
+        // a later milestone.
+        if let Some(lot) = state.context.sim_lots.get(&controlled).copied() {
+            if let Some(building) = state
+                .district
+                .lots
+                .get(&lot)
+                .and_then(|lot| lot.building_id)
+                .and_then(|building| state.district.buildings.get(&building))
+            {
+                state.world.layout = building.layout.clone();
+            }
+        }
         self.state = state;
         self.controlled = ControlledScope {
             sim: Some(controlled),

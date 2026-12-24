@@ -24,6 +24,7 @@ pub mod household_routine;
 pub mod integrated_alpha_day;
 pub mod integrated_society;
 pub mod interaction;
+pub mod m1_day;
 pub mod milestone;
 pub mod mortality_risk;
 pub mod playable_save_load;
@@ -252,6 +253,9 @@ mod integrated_alpha_day_tests;
 #[cfg(test)]
 #[path = "test_modules/integrated_society.rs"]
 mod integrated_society_tests;
+#[cfg(test)]
+#[path = "test_modules/m1_day.rs"]
+mod m1_day_tests;
 #[cfg(test)]
 #[path = "test_modules/milestone.rs"]
 mod milestone_tests;

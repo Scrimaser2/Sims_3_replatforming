@@ -288,12 +288,36 @@ pub fn revalidate_action_plan(
         return Err(PlanRevalidationFailure::MissingSim);
     }
     for action in &plan.actions {
-        if matches!(action.kind, ActionKind::UseObject | ActionKind::Interact(_))
-            && !action
-                .target
-                .is_some_and(|target| world.objects.iter().any(|object| object.id == target))
-        {
-            return Err(PlanRevalidationFailure::MissingTargetObject);
+        match action.kind {
+            ActionKind::Interact(affordance) => {
+                let Some(target) = action.target else {
+                    return Err(PlanRevalidationFailure::MissingTargetObject);
+                };
+                let Some(object) = world.objects.iter().find(|object| object.id == target) else {
+                    return Err(PlanRevalidationFailure::MissingTargetObject);
+                };
+                let Some(definition) = replatform_simulation::affordance_definition(affordance)
+                else {
+                    return Err(PlanRevalidationFailure::MissingTargetObject);
+                };
+                // The object must still match the affordance's object kind:
+                // a bed re-authored as a fridge does not serve the plan.
+                if object.kind != definition.object_kind {
+                    return Err(PlanRevalidationFailure::MissingTargetObject);
+                }
+            }
+            ActionKind::UseObject => {
+                if !action
+                    .target
+                    .is_some_and(|target| world.objects.iter().any(|object| object.id == target))
+                {
+                    return Err(PlanRevalidationFailure::MissingTargetObject);
+                }
+            }
+            ActionKind::SelectFood
+            | ActionKind::PrepareEat
+            | ActionKind::Eat
+            | ActionKind::Sleep => {}
         }
     }
     match plan.explanation.selected_goal {
@@ -308,20 +332,18 @@ pub fn revalidate_action_plan(
         }
         Some(Goal::SatisfyNeed(_)) => {}
         Some(Goal::Rest) => {
-            let bed_target = plan
+            // Legacy Sleep is not object-backed; a content-backed rest plan
+            // (Bed/Crib affordances) was validated per action above.
+            let legacy_sleep = plan
                 .actions
                 .iter()
-                .find(|action| {
-                    matches!(action.kind, ActionKind::UseObject | ActionKind::Interact(_))
-                })
-                .and_then(|action| action.target);
-            let bed_present = bed_target.is_some_and(|target| {
-                world
+                .any(|action| action.kind == ActionKind::Sleep);
+            if legacy_sleep
+                && !world
                     .objects
                     .iter()
-                    .any(|object| object.id == target && object.kind == WorldObjectKind::Bed)
-            });
-            if !bed_present {
+                    .any(|object| object.kind == WorldObjectKind::Bed)
+            {
                 return Err(PlanRevalidationFailure::MissingBedObject);
             }
         }

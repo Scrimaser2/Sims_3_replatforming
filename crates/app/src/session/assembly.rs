@@ -38,5 +38,27 @@ pub fn build_alpha_session(
     if let Some(sim_id) = session.state().world.sims.first().map(|sim| sim.id) {
         session.select_sim(sim_id);
     }
+    // In-building routes use the world's active house layout. The alpha
+    // fixture has one building per household; the first household's layout
+    // is the session's active house (multi-household switching is later).
+    if let Some(lot) = session.state().world.sims.first().and_then(|sim| {
+        session
+            .state()
+            .context
+            .household_homes
+            .get(&sim.household)
+            .copied()
+    }) {
+        if let Some(building) = session
+            .state()
+            .district
+            .lots
+            .get(&lot)
+            .and_then(|lot| lot.building_id)
+            .and_then(|building| session.state().district.buildings.get(&building))
+        {
+            session.state_mut().world.layout = building.layout.clone();
+        }
+    }
     Ok(session)
 }

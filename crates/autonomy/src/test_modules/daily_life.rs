@@ -417,8 +417,11 @@ fn stale_plans_are_rejected_typed_without_mutation() {
         .find(|object| object.id == ObjectId(2))
         .expect("bed fixture")
         .kind = WorldObjectKind::Fridge;
+    // The target still exists but no longer matches the Bed affordance kind:
+    // the plan is stale per action, not via a blanket "Rest needs a Bed"
+    // rule (TASK-125 M1: that rule rejected valid CribSoothe Energy plans).
     assert_eq!(
         revalidate_action_plan(&bed_changed, SimId(1), &rest_plan),
-        Err(PlanRevalidationFailure::MissingBedObject)
+        Err(PlanRevalidationFailure::MissingTargetObject)
     );
 }

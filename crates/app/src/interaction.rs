@@ -89,6 +89,14 @@ impl InteractionCoordinator {
         self.active.is_some()
     }
 
+    /// Participants of the active interaction, if any.
+    ///
+    /// The daily loop uses this to keep the claimed target from receiving an
+    /// autonomy decision that would make the interaction abort.
+    pub fn active_participants(&self) -> Option<(SimId, SimId)> {
+        self.active.map(|active| (active.actor, active.target))
+    }
+
     /// Avoids retrying an intent when its participants are already owned or its retry budget is spent.
     pub fn can_attempt(&self, intent: SocialInteractionIntent) -> bool {
         let pair = (intent.actor, intent.target);

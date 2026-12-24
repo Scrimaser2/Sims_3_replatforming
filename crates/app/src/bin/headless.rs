@@ -74,6 +74,101 @@ fn main() {
         }
         return;
     }
+    if arguments.iter().any(|arg| arg == "--m1-day") {
+        match replatform_app::m1_day::run_m1_day(replatform_app::m1_day::M1DayManifest::default()) {
+            Ok(report) => {
+                println!(
+                    "M1 day: ticks={}, tick={}, replay_hash={}, needs={}, cycles_ok={}, cycles_failed={}, interrupts={}, preemptions={}, recoveries={}, abandoned={}, daily_failures={}, queue_peak={}, invariants={}, stuck_unresolved={}, orphans={}, provenance={}, dropped={}, setup_forbidden={}, gui_automated={}, gui_manual={}, disposition={:?}",
+                    report.ticks,
+                    report.final_tick.0,
+                    report.replay_hash,
+                    report.needs.len(),
+                    report.needs.values().map(|metric| metric.successful_cycles).sum::<u32>(),
+                    report.needs.values().map(|metric| metric.failed_cycles).sum::<u32>(),
+                    report.daily_decision_counters.interrupts,
+                    report.daily_decision_counters.preemptions,
+                    report.daily_decision_counters.recoveries,
+                    report.daily_decision_counters.abandoned,
+                    report.daily_decision_counters.failures,
+                    report.queue_peak,
+                    report.invariants.violations,
+                    report.stuck.unresolved,
+                    report.orphans.total(),
+                    report.provenance.len(),
+                    report.provenance.dropped,
+                    report.setup_audit.forbidden.len(),
+                    report.gui.automated_projection_passed,
+                    report.gui.manual_disposition.label(),
+                    report.headless_disposition(),
+                );
+                for need in replatform_simulation::NeedKind::ALL {
+                    if let Some(metric) = report.needs.get(&need) {
+                        println!(
+                            "M1 need {need:?}: min={:.4}, avg={:.4}, below_low={}, above_comfortable={}, cycles_ok={}, cycles_failed={}",
+                            metric.min,
+                            metric.time_weighted_average,
+                            metric.ticks_below_low,
+                            metric.ticks_above_comfortable,
+                            metric.successful_cycles,
+                            metric.failed_cycles,
+                        );
+                        for receipt in &metric.receipts {
+                            println!("M1 cycle {need:?}: {receipt:?}");
+                        }
+                    }
+                }
+                println!("M1 allocation: {:?}", report.allocation);
+                println!("M1 phase activity: {:?}", report.phase_activity);
+                println!("M1 phase starts: {:?}", report.phase_starts);
+                println!(
+                    "M1 contested pairs: {:?}",
+                    report
+                        .contested
+                        .iter()
+                        .flat_map(|(phase, pairs)| pairs
+                            .iter()
+                            .filter(|(_, count)| **count > 0)
+                            .map(move |((w, l), c)| (*phase, *w, *l, *c)))
+                        .collect::<Vec<_>>()
+                );
+                println!(
+                    "M1 phase variation observed: {}",
+                    report.phase_variation_observed()
+                );
+                println!("M1 actions: {:?}", report.actions);
+                println!(
+                    "M1 recovered after interruption: {}",
+                    report.recovered_after_interruption
+                );
+                println!("M1 setup facts: {:?}", report.setup_audit.facts);
+                println!("M1 setup forbidden: {:?}", report.setup_audit.forbidden);
+                println!(
+                    "M1 decision reasons: {:?}",
+                    report.daily_decision_counters.decision_reasons
+                );
+                println!(
+                    "M1 selected needs: {:?}",
+                    report.daily_decision_counters.selected_needs
+                );
+                println!(
+                    "M1 failure kinds: {:?}",
+                    report.daily_decision_counters.failure_kinds
+                );
+                let failures = report.gate_failures();
+                for failure in &failures {
+                    println!("M1 gate failure: {failure:?}");
+                }
+                if !failures.is_empty() {
+                    std::process::exit(1);
+                }
+            }
+            Err(error) => {
+                eprintln!("M1 day failed: {error:?}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if arguments.iter().any(|arg| arg == "--playable-session") {
         match replatform_app::session::run_playable_session_day() {
             Ok(report) => {

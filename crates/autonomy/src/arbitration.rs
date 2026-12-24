@@ -79,13 +79,22 @@ pub struct GoalWeights {
     pub family: f32,
 }
 
+/// Recalibrated after TASK-125 M1: the first matrix kept every natural
+/// contested resolution identical across phases (identical day replay hash
+/// with and without the change), so the routine never observably flipped
+/// choice. Phase margins must exceed realistic urgency gaps; final
+/// calibration belongs to TASK-145.
 impl Default for RoutineWeights {
     fn default() -> Self {
         Self {
-            night: [0.6, 0.3, 1.6, 0.6, 0.8, 0.4],
-            morning: [1.3, 0.6, 0.8, 1.4, 1.0, 0.5],
-            day: [1.0, 0.9, 0.9, 0.8, 1.0, 0.9],
-            evening: [1.1, 1.3, 1.0, 0.9, 1.0, 1.3],
+            // Phase intent with margins over realistic urgency gaps:
+            // night = rest + basic maintenance (social/fun suppressed),
+            // morning = hygiene/food/bladder wake-up, day/evening =
+            // social daytime priority (TASK-125 M1 flip evidence).
+            night: [0.6, 0.2, 1.8, 0.6, 1.0, 0.4],
+            morning: [1.4, 0.8, 0.8, 1.5, 1.2, 0.5],
+            day: [1.0, 1.6, 0.9, 0.8, 1.1, 1.0],
+            evening: [1.1, 2.2, 0.6, 0.9, 1.0, 1.4],
         }
     }
 }
@@ -526,13 +535,18 @@ pub fn has_food_object(world: &WorldState) -> bool {
     })
 }
 
-/// Lowest-id free object offering an affordance that serves `need`.
+/// Most need-specific free affordance that serves `need`.
+///
+/// Fewest collateral effects first (a multi-effect definition must not mask
+/// another need's own cycle), then catalog id order, then lowest object id.
 pub(crate) fn best_affordance(
     world: &WorldState,
     slots: &ObjectSlotTable,
     need: NeedKind,
 ) -> Option<(AffordanceId, ObjectId)> {
-    for definition in affordances_for_need(need) {
+    let mut definitions = affordances_for_need(need).collect::<Vec<_>>();
+    definitions.sort_by_key(|definition| (definition.effects.len(), definition.id.0));
+    for definition in definitions {
         let object = world
             .objects
             .iter()
