@@ -26,6 +26,7 @@ pub mod integrated_alpha_day;
 pub mod integrated_society;
 pub mod interaction;
 pub mod m1_day;
+pub mod m2_week;
 pub mod milestone;
 pub mod mortality_risk;
 pub mod playable_save_load;
