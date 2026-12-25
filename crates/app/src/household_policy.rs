@@ -452,6 +452,17 @@ pub fn build_autonomous_household_split_request_with_outcome(
     {
         return (None, no_pair);
     }
+    // Do not propose a split when the household cap is reached even if a
+    // free lot exists: the population owner would reject it every tick and
+    // pollute the failed ledger (TASK-128 failure storm).
+    if context
+        .population
+        .policy
+        .max_households
+        .is_some_and(|limit| world.households.len() >= limit)
+    {
+        return (None, no_pair);
+    }
 
     let candidate_limit = context
         .autonomous_policy
@@ -715,4 +726,14 @@ pub fn run_autonomous_household_scenario(
     process_due_events(&mut world, &mut context, &mut trace)
         .map_err(|_| "household fixture population processing failed")?;
     Ok((world, context, report))
+}
+
+/// Scheduler adapter for the household policy; the report is observability
+/// only and the canonical population ledger mutation stays in the policy.
+pub fn advance_autonomous_household_policy_system(
+    world: &mut WorldState,
+    context: &mut SimulationContext,
+    trace: &mut SimulationTrace,
+) {
+    let _ = advance_autonomous_household_policy(world, context, trace);
 }

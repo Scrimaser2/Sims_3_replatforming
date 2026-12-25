@@ -10,7 +10,8 @@ use replatform_navigation::{
 };
 use replatform_simulation::{
     cancel_front_action, interrupt_current_action, recover_interrupted_action, try_enqueue_actions,
-    NeedKind, Scheduler, SimId, SimulationContext, SimulationPhase, SimulationTrace, WorldState,
+    NeedKind, Scheduler, SimId, SimulationContext, SimulationPhase, SimulationTrace, Tick,
+    WorldState,
 };
 use replatform_world::{DistrictLayout, StreamingState};
 use std::collections::BTreeMap;
@@ -232,6 +233,14 @@ fn advance_daily_step_inner(
         .map(|runtime| runtime.manifest.clone())
         .unwrap_or_default();
     for sim_id in sim_ids {
+        let tick = world.time.tick;
+        // Background/Historical Sims are driven by the background society
+        // pass, not by the daily autonomy loop; NearBackground is decided on
+        // its 10-tick batching cadence. This keeps focus-independent policy
+        // cadence while preventing background work duplication.
+        if !daily_decision_allowed(context, sim_id, tick) {
+            continue;
+        }
         // An active interaction owns both participants: a new decision for
         // the target would make the interaction abort as ParticipantBusy.
         if interactions
@@ -631,6 +640,22 @@ fn advance_daily_step_with_scheduler_inner(
         },
     );
     report
+}
+
+fn daily_decision_allowed(context: &SimulationContext, sim_id: SimId, tick: Tick) -> bool {
+    use replatform_simulation::{background_event_due, ActivityLevel};
+    match context
+        .activities
+        .get(&sim_id)
+        .map(|state| state.level)
+        .unwrap_or(ActivityLevel::Active)
+    {
+        ActivityLevel::Active => true,
+        ActivityLevel::NearBackground => {
+            tick.0.is_multiple_of(10) || background_event_due(context, sim_id, tick)
+        }
+        ActivityLevel::Background | ActivityLevel::Historical => false,
+    }
 }
 
 pub fn resolve_daily_decision(

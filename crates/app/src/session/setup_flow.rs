@@ -204,6 +204,7 @@ pub(crate) fn apply_setup_intent(session: &mut GameSession, intent: SetupIntent)
                 }],
                 starting_money: STARTER_HOUSEHOLD_FUNDS,
                 controlled: Some(0),
+                background_households: 0,
             };
             match crate::setup::apply_new_game(session, request) {
                 Ok(outcome) => IntentOutcome::SetupCompleted {

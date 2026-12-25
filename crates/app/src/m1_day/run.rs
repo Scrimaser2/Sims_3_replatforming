@@ -79,6 +79,7 @@ pub fn build_m1_session(manifest: &M1DayManifest) -> Result<GameSession, M1DayEr
         }],
         starting_money: STARTER_HOUSEHOLD_FUNDS,
         controlled: Some(0),
+        background_households: 0,
     };
     apply_new_game(&mut session, request).map_err(M1DayError::Setup)?;
     Ok(session)

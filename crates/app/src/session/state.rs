@@ -26,6 +26,10 @@ pub struct TransientRuntime {
     /// Cross-tick autonomy memory and counters for the session daily loop.
     /// Durable session persistence belongs to TASK-143.
     pub daily: DailyRuntime,
+    /// Bounded autonomous policy preset/budgets (runtime-only).
+    pub policy: crate::session::policy::SessionPolicyConfig,
+    /// Cumulative background society counters (runtime-only).
+    pub background_counters: crate::background::BackgroundCounters,
 }
 
 /// Player-controlled scope. The household is derived from the controlled Sim

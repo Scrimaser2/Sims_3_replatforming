@@ -6,10 +6,10 @@
 
 use replatform_simulation::{
     allocate_household_id, assign_career, assign_career_definition, career_definition,
-    current_life_stage, has_canonical_sim_order, next_sim_id, next_work_window_start,
+    current_life_stage, has_canonical_sim_order, next_sim_id, next_work_window_start, open_account,
     register_birth, register_household, register_initial_ownership, set_activity_level,
-    set_sim_position, ActionQueue, ActivityLevel, ActivityTransitionReason, HouseholdId,
-    HouseholdRegistration, LifeStage, Needs, Scheduler, Sim, SimId, SimulationPhase,
+    set_sim_position, ActionQueue, ActivityLevel, ActivityTransitionReason, CareerId, HouseholdId,
+    HouseholdRegistration, LifeStage, Money, Needs, Scheduler, Sim, SimId, SimulationPhase,
     SimulationTrace, Tick, Traits,
 };
 use replatform_world::{validate_district_layout, LotId};
@@ -205,6 +205,11 @@ pub(crate) fn prepare_new_game(
         )
         .map_err(SetupError::Economy)?;
     }
+    let mut background_members = Vec::new();
+    for index in 0..usize::from(request.background_households) {
+        let (_, members) = register_background_household(&mut staged, index)?;
+        background_members.extend(members);
+    }
     let region = staged
         .district
         .lots
@@ -225,6 +230,7 @@ pub(crate) fn prepare_new_game(
             household,
             controlled,
             members: created,
+            background_members,
         },
     ))
 }
@@ -359,8 +365,25 @@ fn validate_request(state: &SessionState, request: &NewGameRequest) -> Result<()
         .population
         .policy
         .max_active_sims
-        .is_some_and(|limit| state.world.sims.len().saturating_add(request.members.len()) > limit)
+        .is_some_and(|limit| {
+            let background_members = usize::from(request.background_households) * 2;
+            state
+                .world
+                .sims
+                .len()
+                .saturating_add(request.members.len() + background_members)
+                > limit
+        })
     {
+        return Err(SetupError::CapacityExceeded);
+    }
+    let residential_lots = state
+        .district
+        .lots
+        .values()
+        .filter(|lot| lot.building_id.is_some())
+        .count();
+    if usize::from(request.background_households) + 1 > residential_lots {
         return Err(SetupError::CapacityExceeded);
     }
     Ok(())
@@ -411,6 +434,96 @@ fn available_cells(state: &SessionState, home_lot: LotId) -> Vec<replatform_worl
         .map(|(_, cell)| *cell)
         .collect::<std::collections::BTreeSet<_>>();
     cells.difference(&used).copied().collect()
+}
+
+/// Registers one extra autonomous household with two adult, career-bearing
+/// Sims on a free residential lot. Background/NearBackground levels alternate
+/// so exercise and acceptance cover both batched levels.
+fn register_background_household(
+    staged: &mut SessionState,
+    household_index: usize,
+) -> Result<(HouseholdId, Vec<SimId>), SetupError> {
+    let household = allocate_household_id(&staged.world).ok_or(SetupError::IdExhausted)?;
+    let home_lot = free_residential_lots(staged)
+        .into_iter()
+        .next()
+        .ok_or(SetupError::CapacityExceeded)?;
+    let topology_epoch = staged
+        .context
+        .population
+        .policy
+        .topology_epoch
+        .ok_or(SetupError::StaleTopology)?;
+    let known = known_lots(staged);
+    register_household(
+        &mut staged.world,
+        &mut staged.context,
+        &HouseholdRegistration {
+            household,
+            home_lot,
+            topology_epoch,
+        },
+        Some(&known),
+    )
+    .map_err(SetupError::Household)?;
+    open_account(&staged.world, &mut staged.context, household, Money(1_000))
+        .map_err(SetupError::Economy)?;
+
+    let mut members = Vec::with_capacity(2);
+    for slot in 0..2 {
+        let sim_id = next_sim_id(&staged.world, &staged.context).ok_or(SetupError::IdExhausted)?;
+        let sim = founder_sim(sim_id, household, staged.world.time);
+        register_birth(&mut staged.world, &mut staged.context, sim, Tick(0))
+            .map_err(SetupError::Lifecycle)?;
+        staged.context.population.next_sim_id = sim_id.0.saturating_add(1);
+        staged
+            .context
+            .traits
+            .insert(sim_id, Traits::new(10, 10, 80, 10, 5));
+        staged.context.sim_lots.insert(sim_id, home_lot);
+        let cells = available_cells(staged, home_lot);
+        let cell = *cells.get(slot).ok_or(SetupError::LotCapacityExceeded {
+            lot: home_lot,
+            requested: slot + 1,
+            available: cells.len(),
+        })?;
+        if !set_sim_position(&mut staged.world, sim_id, cell) {
+            return Err(SetupError::InvalidState(
+                "background position references an unknown Sim",
+            ));
+        }
+        let definition = career_definition(CareerId(1))
+            .ok_or(SetupError::InvalidState("worker career definition missing"))?;
+        let start = next_work_window_start(staged.world.time.tick, 9);
+        let completion = Tick(start.0.saturating_add(8 * 60 * 60 * 20));
+        assign_career_definition(
+            &staged.world,
+            &mut staged.context,
+            sim_id,
+            definition,
+            start,
+            completion,
+        )
+        .map_err(SetupError::Career)?;
+        let level = if household_index.is_multiple_of(2) {
+            ActivityLevel::Background
+        } else {
+            ActivityLevel::NearBackground
+        };
+        let mut trace = SimulationTrace::default();
+        if !set_activity_level(
+            &staged.world,
+            &mut staged.context,
+            &mut trace,
+            sim_id,
+            level,
+            ActivityTransitionReason::Scenario,
+        ) {
+            return Err(SetupError::CapacityExceeded);
+        }
+        members.push(sim_id);
+    }
+    Ok((household, members))
 }
 
 fn validate_staged(

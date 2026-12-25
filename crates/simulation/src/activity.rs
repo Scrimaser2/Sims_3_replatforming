@@ -1,6 +1,66 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Cadence for scheduled background activity events (600 ticks = 30 seconds
+/// at the fixed 20 ticks/second cadence). Background Sims are batched: their
+/// actions, social contacts and topology moves run on these scheduled events
+/// instead of every tick. The cadence is the batching boundary, not a policy
+/// cadence: policy still runs on the canonical tick for every level.
+pub const BACKGROUND_EVENT_INTERVAL_TICKS: u64 = 600;
+/// NearBackground batching boundary: 10 ticks (half a second).
+pub const NEAR_BACKGROUND_ACTION_CADENCE_TICKS: u64 = 10;
+
+/// Ensures a Background Sim has a due event within the batching horizon.
+/// Returns false when the schedule is full or the Sim is not Background.
+pub fn ensure_background_event(
+    world: &WorldState,
+    context: &mut SimulationContext,
+    trace: &mut SimulationTrace,
+    sim_id: SimId,
+) -> bool {
+    if context
+        .activities
+        .get(&sim_id)
+        .is_some_and(|state| state.level != ActivityLevel::Background)
+    {
+        return false;
+    }
+    let now = world.time.tick;
+    let horizon = Tick(now.0.saturating_add(BACKGROUND_EVENT_INTERVAL_TICKS));
+    let already_scheduled = context
+        .background_events
+        .range(now..=horizon)
+        .any(|(_, sim_ids)| sim_ids.contains(&sim_id));
+    if already_scheduled {
+        return true;
+    }
+    if scheduled_work_len(&context.background_events) >= SCHEDULED_WORK_CAPACITY {
+        return false;
+    }
+    let due = horizon;
+    context
+        .background_events
+        .entry(due)
+        .or_default()
+        .insert(sim_id);
+    trace.push(TraceEvent {
+        tick: now,
+        name: "background_event_scheduled",
+        value: sim_id.0,
+    });
+    true
+}
+
+/// True when a background event for the Sim is scheduled for exactly
+/// `tick`. Past-due events are reaped by the observer boundary, so the action
+/// gate treats an event as a one-shot trigger for its tick.
+pub fn background_event_due(context: &SimulationContext, sim_id: SimId, tick: Tick) -> bool {
+    context
+        .background_events
+        .get(&tick)
+        .is_some_and(|sim_ids| sim_ids.contains(&sim_id))
+}
+
 pub fn set_activity_level(
     world: &WorldState,
     context: &mut SimulationContext,
@@ -39,14 +99,15 @@ pub fn set_activity_level(
         sim_ids.remove(&sim_id);
         !sim_ids.is_empty()
     });
-    if level != ActivityLevel::Historical {
-        context.activities.insert(
-            sim_id,
-            ActivityState {
-                level,
-                next_due_tick,
-            },
-        );
+    context.activities.insert(
+        sim_id,
+        ActivityState {
+            level,
+            next_due_tick,
+        },
+    );
+    if level == ActivityLevel::Background {
+        ensure_background_event(world, context, trace, sim_id);
     }
     if let Some(due_tick) = next_due_tick {
         context
@@ -157,6 +218,11 @@ pub fn advance_activity_system(
             }
         }
     }
+    // Background events are observed by the social/topology owners and
+    // reaped after both observers ran (see `reap_due_background_events`).
+    // Schedulers that do not run those observers keep the historical
+    // behaviour of consuming/announcing due events here; the society session
+    // reaps before calling this system so an event is announced exactly once.
     let event_ticks = context
         .background_events
         .range(..=world.time.tick)
@@ -179,6 +245,37 @@ pub fn advance_activity_system(
                 });
             }
         }
+    }
+    // Re-arm the bounded background schedule. Background Sims are batched:
+    // the next event is within `BACKGROUND_EVENT_INTERVAL_TICKS`, never a
+    // per-tick queue, and the schedule total is capacity-bounded.
+    let background_ids = world
+        .sims
+        .iter()
+        .filter(|sim| {
+            context
+                .activities
+                .get(&sim.id)
+                .is_some_and(|state| state.level == ActivityLevel::Background)
+        })
+        .map(|sim| sim.id)
+        .collect::<Vec<_>>();
+    for sim_id in background_ids {
+        ensure_background_event(world, context, trace, sim_id);
+    }
+}
+
+/// Removes background events whose tick is in the past. Call after all
+/// background observers (social contact and topology-only movement) ran for
+/// the tick, so an event drives exactly one social/topology pass.
+pub fn reap_due_background_events(context: &mut SimulationContext, tick: Tick) {
+    let due_ticks = context
+        .background_events
+        .range(..=tick)
+        .map(|(event_tick, _)| *event_tick)
+        .collect::<Vec<_>>();
+    for event_tick in due_ticks {
+        context.background_events.remove(&event_tick);
     }
 }
 

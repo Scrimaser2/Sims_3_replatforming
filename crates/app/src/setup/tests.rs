@@ -31,6 +31,7 @@ fn request(home: LotId, members: Vec<SimDraft>) -> NewGameRequest {
         members,
         starting_money: STARTER_HOUSEHOLD_FUNDS,
         controlled: Some(0),
+        background_households: 0,
     }
 }
 

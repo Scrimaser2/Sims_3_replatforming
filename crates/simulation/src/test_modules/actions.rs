@@ -54,6 +54,215 @@ fn eat_effect_is_applied_once_when_action_completes() {
 }
 
 #[test]
+fn background_actions_run_only_on_due_event() {
+    let mut world = WorldState {
+        sims: vec![Sim {
+            id: SimId(1),
+            household: HouseholdId(1),
+            needs: Needs::default(),
+            actions: VecDeque::from([Action::new(ActionId(1), ActionKind::Sleep, 5)]),
+            next_action_id: 2,
+        }],
+        ..WorldState::default()
+    };
+    let mut context = SimulationContext::new(SimulationSeed(42));
+    let mut trace = SimulationTrace::default();
+    assert!(set_activity_level(
+        &world,
+        &mut context,
+        &mut trace,
+        SimId(1),
+        ActivityLevel::Background,
+        ActivityTransitionReason::Scenario,
+    ));
+    // The transition arms the first event at the batching horizon; the test
+    // adds an explicit near event to exercise the one-shot gate.
+    assert!(schedule_background_event(
+        &world,
+        &mut context,
+        SimId(1),
+        Tick(1),
+    ));
+
+    // Before the event, the action is not touched; on the due tick it starts;
+    advance_action_queues(&mut world, &mut context, &mut trace);
+    assert_eq!(
+        world.sims[0]
+            .actions
+            .front()
+            .map(|action| action.remaining_ticks),
+        Some(5)
+    );
+
+    world.time.tick = Tick(1);
+    advance_action_queues(&mut world, &mut context, &mut trace);
+    assert_eq!(
+        world.sims[0]
+            .actions
+            .front()
+            .map(|action| action.remaining_ticks),
+        Some(4)
+    );
+
+    world.time.tick = Tick(2);
+    advance_action_queues(&mut world, &mut context, &mut trace);
+    assert_eq!(
+        world.sims[0]
+            .actions
+            .front()
+            .map(|action| action.remaining_ticks),
+        Some(4)
+    );
+
+    world.time.tick = Tick(99);
+    advance_action_queues(&mut world, &mut context, &mut trace);
+    assert_eq!(
+        world.sims[0]
+            .actions
+            .front()
+            .map(|action| action.remaining_ticks),
+        Some(4)
+    );
+
+    schedule_background_event(&world, &mut context, SimId(1), Tick(100));
+    world.time.tick = Tick(100);
+    advance_action_queues(&mut world, &mut context, &mut trace);
+    assert_eq!(
+        world.sims[0]
+            .actions
+            .front()
+            .map(|action| action.remaining_ticks),
+        Some(3)
+    );
+    assert!(trace.work_counters().background_entities_visited > 0);
+}
+
+#[test]
+fn near_background_actions_batch_every_tenth_tick() {
+    let mut world = WorldState {
+        sims: vec![Sim {
+            id: SimId(1),
+            household: HouseholdId(1),
+            needs: Needs::default(),
+            actions: VecDeque::from([Action::new(ActionId(1), ActionKind::Sleep, 5)]),
+            next_action_id: 2,
+        }],
+        ..WorldState::default()
+    };
+    let mut context = SimulationContext::new(SimulationSeed(42));
+    let mut trace = SimulationTrace::default();
+    assert!(set_activity_level(
+        &world,
+        &mut context,
+        &mut trace,
+        SimId(1),
+        ActivityLevel::NearBackground,
+        ActivityTransitionReason::Scenario,
+    ));
+
+    for tick in 1..10 {
+        world.time.tick = Tick(tick);
+        advance_action_queues(&mut world, &mut context, &mut trace);
+        assert_eq!(
+            world.sims[0]
+                .actions
+                .front()
+                .map(|action| action.remaining_ticks),
+            Some(5),
+            "NearBackground must not execute before tick 10"
+        );
+    }
+    world.time.tick = Tick(10);
+    advance_action_queues(&mut world, &mut context, &mut trace);
+    assert_eq!(
+        world.sims[0]
+            .actions
+            .front()
+            .map(|action| action.remaining_ticks),
+        Some(4)
+    );
+}
+
+#[test]
+fn historical_actions_are_not_processed() {
+    let mut world = WorldState {
+        sims: vec![Sim {
+            id: SimId(1),
+            household: HouseholdId(1),
+            needs: Needs::default(),
+            actions: VecDeque::from([Action::new(ActionId(1), ActionKind::Sleep, 5)]),
+            next_action_id: 2,
+        }],
+        ..WorldState::default()
+    };
+    let mut context = SimulationContext::new(SimulationSeed(42));
+    let mut trace = SimulationTrace::default();
+    assert!(set_activity_level(
+        &world,
+        &mut context,
+        &mut trace,
+        SimId(1),
+        ActivityLevel::Historical,
+        ActivityTransitionReason::Scenario,
+    ));
+
+    for tick in 0..100 {
+        world.time.tick = Tick(tick);
+        advance_action_queues(&mut world, &mut context, &mut trace);
+    }
+    assert_eq!(
+        world.sims[0].actions.front().map(|action| action.status),
+        Some(ActionStatus::Queued)
+    );
+    assert_eq!(
+        world.sims[0]
+            .actions
+            .front()
+            .map(|action| action.remaining_ticks),
+        Some(5)
+    );
+    assert_eq!(trace.work_counters().historical_entities_visited, 100);
+}
+
+#[test]
+fn background_events_are_rearmed_within_bounded_horizon() {
+    let mut world = demo_world();
+    let mut context = SimulationContext::new(SimulationSeed(42));
+    let mut trace = SimulationTrace::default();
+    assert!(set_activity_level(
+        &world,
+        &mut context,
+        &mut trace,
+        SimId(1),
+        ActivityLevel::Background,
+        ActivityTransitionReason::Scenario,
+    ));
+
+    advance_activity_system(&mut world, &mut context, &mut trace);
+    let pending = context
+        .background_events
+        .iter()
+        .filter(|(_, sim_ids)| sim_ids.contains(&SimId(1)))
+        .count();
+    assert_eq!(pending, 1);
+    let due = context
+        .background_events
+        .iter()
+        .find_map(|(tick, sim_ids)| sim_ids.contains(&SimId(1)).then_some(*tick));
+    assert!(due.is_some_and(|due| due.0 > Tick(0).0
+        && due.0 <= Tick(1).0.saturating_add(BACKGROUND_EVENT_INTERVAL_TICKS)));
+    assert!(context
+        .background_events
+        .keys()
+        .all(|due| due.0 <= Tick(1).0.saturating_add(BACKGROUND_EVENT_INTERVAL_TICKS)));
+
+    // Re-arming must not duplicate the pending event inside the horizon.
+    let before = scheduled_work_len(&context.background_events);
+    advance_activity_system(&mut world, &mut context, &mut trace);
+    assert_eq!(scheduled_work_len(&context.background_events), before);
+}
+
+#[test]
 fn running_action_can_be_interrupted_and_requeued() {
     let mut world = WorldState {
         sims: vec![Sim {

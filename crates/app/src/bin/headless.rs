@@ -169,6 +169,67 @@ fn main() {
         }
         return;
     }
+    if arguments.iter().any(|arg| arg == "--society-activation") {
+        let ticks = arguments
+            .iter()
+            .position(|arg| arg == "--society-activation-ticks")
+            .and_then(|index| arguments.get(index + 1))
+            .and_then(|value| value.parse::<u64>().ok());
+        let manifest = match ticks {
+            Some(ticks) => {
+                // Bounded debug-suite fixture: 3 background households,
+                // 6 lots, pre-registered 24 sims / 6 households.
+                replatform_app::society_activation::SocietyActivationManifest {
+                    ticks,
+                    background_households: 3,
+                    split_headroom: 2,
+                    max_active_sims: 24,
+                    max_households: 6,
+                    focus_switch_ticks: (ticks / 10).max(1),
+                    checkpoint_interval_ticks: (ticks / 20).max(1),
+                    ..Default::default()
+                }
+            }
+            None => replatform_app::society_activation::SocietyActivationManifest::default(),
+        };
+        match replatform_app::society_activation::run_society_activation(&manifest) {
+            Ok(report) => {
+                println!(
+                    "Society activation: ticks={} days={} baseline_switches={} switched_switches={} repeat_equal={} negative_detected={} positive_e1={} positive_e2={} invariants={} violations={} population={:?} background={:?} gate={} elapsed={:?}",
+                    report.manifest.ticks,
+                    report.manifest.ticks / replatform_simulation::TICKS_PER_DAY,
+                    report.baseline.focus_switches,
+                    report.switched.focus_switches,
+                    report.gate.equal_seed_repeat,
+                    report.gate.negative_control_detected,
+                    report.positive_divergence.e1_exact,
+                    report.positive_divergence.e2_within_bounds,
+                    report.invariants.checkpoints,
+                    report.invariants.violations,
+                    report.population,
+                    report.baseline.background,
+                    report.gate.passed,
+                    report.elapsed,
+                );
+                for entry in &report.positive_divergence.entries {
+                    println!("POSITIVE DIVERGENCE: {entry:?}");
+                }
+                if let Some(divergence) = &report.negative_divergence {
+                    for entry in &divergence.entries {
+                        println!("NEGATIVE DIVERGENCE: {entry:?}");
+                    }
+                }
+                if !report.gate.passed {
+                    std::process::exit(1);
+                }
+            }
+            Err(error) => {
+                eprintln!("society activation failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if arguments.iter().any(|arg| arg == "--playable-session") {
         match replatform_app::session::run_playable_session_day() {
             Ok(report) => {
@@ -1352,6 +1413,36 @@ mod cli_tests {
                 flag: "--save-load-alpha",
                 value: "--autonomy-alpha".to_owned(),
                 expected: "a save directory path",
+            })
+        );
+    }
+
+    #[test]
+    fn society_activation_flags_are_accepted() {
+        assert_eq!(
+            validate_arguments(&arguments(&["--society-activation"])),
+            Ok(())
+        );
+        assert_eq!(
+            validate_arguments(&arguments(&[
+                "--society-activation",
+                "--society-activation-ticks",
+                "150000"
+            ])),
+            Ok(())
+        );
+        assert_eq!(
+            validate_arguments(&arguments(&["--society-activation-ticks"])),
+            Err(CliError::MissingValue {
+                flag: "--society-activation-ticks"
+            })
+        );
+        assert_eq!(
+            validate_arguments(&arguments(&["--society-activation-ticks", "soon"])),
+            Err(CliError::InvalidValue {
+                flag: "--society-activation-ticks",
+                value: "soon".to_owned(),
+                expected: "a positive tick count",
             })
         );
     }

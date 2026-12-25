@@ -290,6 +290,7 @@ mod life_events_tests {
             ],
             starting_money: Money(1_000),
             controlled: Some(0),
+            background_households: 0,
         };
         let outcome = apply_new_game(&mut session, request).expect("setup");
         let household = outcome.household;
@@ -607,6 +608,7 @@ mod debt_report_tests {
             }],
             starting_money: Money(1_000),
             controlled: Some(0),
+            background_households: 0,
         };
         let household = apply_new_game(&mut session, request)
             .expect("setup")

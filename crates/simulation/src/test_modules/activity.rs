@@ -114,7 +114,11 @@ fn set_activity_level_replaces_stale_due_entries_and_clears_them() {
         ActivityLevel::Historical,
         ActivityTransitionReason::Scenario,
     ));
-    assert!(!context.activities.contains_key(&SimId(1)));
+    assert_eq!(
+        context.activities[&SimId(1)].level,
+        ActivityLevel::Historical
+    );
+    assert_eq!(context.activities[&SimId(1)].next_due_tick, None);
     assert!(context.due_activities.is_empty());
 
     // Even manually duplicated stale entries collapse to the new one.

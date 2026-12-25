@@ -1,10 +1,13 @@
 //! External scheduler seam owned by the session.
 
+use crate::background::advance_background_society;
+use crate::daily::advance_daily_step_with_runtime;
+use crate::relationship_policy::advance_autonomous_relationship_policy;
 use replatform_navigation::advance_reserved_movement;
-use replatform_simulation::{SimulationContext, SimulationPhase, SimulationTrace, WorldState};
+use replatform_simulation::{
+    advance_activity_system, SimulationContext, SimulationPhase, SimulationTrace, WorldState,
+};
 use replatform_world::{DistrictLayout, StreamingState};
-
-use crate::advance_daily_step_with_runtime;
 
 use super::TransientRuntime;
 
@@ -57,6 +60,20 @@ impl PlayableExternal {
                     transients,
                     ..
                 } = step;
+                // Relationship policy runs before the daily loop and owns the
+                // live coordinator/reservations. The M2 preset leaves it off,
+                // so the default runtime path is unchanged.
+                if transients.policy.relationship_enabled() {
+                    let config = transients.policy.relationship.clone();
+                    let _ = advance_autonomous_relationship_policy(
+                        world,
+                        context,
+                        &mut transients.interactions,
+                        &mut transients.reservations,
+                        trace,
+                        &config,
+                    );
+                }
                 let _ = advance_daily_step_with_runtime(
                     world,
                     context,
@@ -67,6 +84,23 @@ impl PlayableExternal {
                     trace,
                     &mut transients.daily,
                 );
+            }
+            SimulationPhase::Background => {
+                let SessionStep {
+                    world,
+                    context,
+                    district,
+                    trace,
+                    transients,
+                    ..
+                } = step;
+                if transients.policy.enabled {
+                    let report = advance_background_society(world, context, district, trace);
+                    transients.background_counters.accumulate(&report);
+                    // Reap/observe first, then advance activity due queues and
+                    // re-arm: an event is announced exactly once.
+                    advance_activity_system(world, context, trace);
+                }
             }
             SimulationPhase::Movement => self.run_movement(step),
             _ => {}

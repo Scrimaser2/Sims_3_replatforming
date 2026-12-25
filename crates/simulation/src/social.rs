@@ -1,4 +1,6 @@
 use super::*;
+use rand::{RngCore, SeedableRng};
+use rand_chacha::ChaCha8Rng;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const SOCIAL_POSITIVE_THRESHOLD: i16 = 20;
@@ -290,6 +292,68 @@ pub fn apply_social_interaction(
     trace: &mut SimulationTrace,
     request: SocialInteractionRequest,
 ) -> Result<SocialOutcome, SocialInteractionFailure> {
+    apply_social_interaction_with_resolver(
+        world,
+        context,
+        trace,
+        request,
+        |context: &mut SimulationContext| (context.next_u64() % 3) as i16 - 1,
+    )
+}
+
+/// FNV-1a mixing of `(seed, domain, event_id)` into a stream seed. The mix is
+/// deterministic and dependency-free so a contact's outcome is reproducible
+/// from its canonical event key regardless of what else consumed the global
+/// context RNG in the same tick.
+fn mix_seed(seed: u64, domain: &str, event_id: u64) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in seed.to_le_bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    for byte in domain.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    for byte in event_id.to_le_bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Per-event deterministic RNG stream derived from `(seed, domain, event_id)`.
+pub fn event_rng(seed: u64, domain: &str, event_id: u64) -> ChaCha8Rng {
+    ChaCha8Rng::seed_from_u64(mix_seed(seed, domain, event_id))
+}
+
+/// Applies a social contact using a per-event RNG stream. The relationship
+/// transition, identity checks and provenance are the canonical
+/// [`apply_social_interaction`] path; only the random modifier source differs.
+pub fn apply_social_interaction_streamed(
+    world: &WorldState,
+    context: &mut SimulationContext,
+    trace: &mut SimulationTrace,
+    request: SocialInteractionRequest,
+    domain: &str,
+    event_id: u64,
+) -> Result<SocialOutcome, SocialInteractionFailure> {
+    let mut rng = event_rng(context.seed.0, domain, event_id);
+    apply_social_interaction_with_resolver(world, context, trace, request, move |_context| {
+        (rng.next_u64() % 3) as i16 - 1
+    })
+}
+
+fn apply_social_interaction_with_resolver<F>(
+    world: &WorldState,
+    context: &mut SimulationContext,
+    trace: &mut SimulationTrace,
+    request: SocialInteractionRequest,
+    mut random: F,
+) -> Result<SocialOutcome, SocialInteractionFailure>
+where
+    F: FnMut(&mut SimulationContext) -> i16,
+{
     if !world.sims.iter().any(|sim| sim.id == request.actor) {
         return Err(SocialInteractionFailure::InvalidActor);
     }
@@ -339,7 +403,9 @@ pub fn apply_social_interaction(
         .lot_id
         .map(|lot_id| if lot_id.0 % 2 == 0 { 1 } else { -1 })
         .unwrap_or(0);
-    let random_modifier = (context.next_u64() % 3) as i16 - 1;
+    // Drawn after all validation/duplicate checks so rejected requests do not
+    // consume the global or per-event stream (TASK-128 RNG contract).
+    let random_modifier = random(context);
     let relationship_modifier = history_modifier + emotion_modifier + context_modifier;
     let (affinity_delta, trust_delta, respect_delta, tension_delta, conflict) = social_deltas(
         request.kind,
@@ -422,6 +488,173 @@ pub fn apply_social_interaction(
         relationship: relationship_snapshot,
         conflict,
     })
+}
+
+const BACKGROUND_SOCIAL_DOMAIN: &str = "background_social";
+
+/// Bounded background social contact pass.
+///
+/// Due background events are the only trigger. For each Background Sim the
+/// pass picks a deterministic co-located target from a per-event stream, then
+/// applies the contact through the canonical social owner
+/// (`apply_social_interaction_streamed`). No direct relationship write and no
+/// global-RNG consumption happens here, so the outcome depends on the event
+/// key, not on the interleaving with Active social interactions.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BackgroundSocialReport {
+    pub due_events: usize,
+    pub interactions: usize,
+    pub skipped: usize,
+    pub conflicts: usize,
+}
+
+fn background_interaction_id(
+    now: Tick,
+    actor: SimId,
+    target: SimId,
+    kind: SocialInteractionKind,
+) -> InteractionId {
+    let kind_code = match kind {
+        SocialInteractionKind::Greet => 1u64,
+        SocialInteractionKind::Compliment => 2,
+        SocialInteractionKind::Help => 3,
+        SocialInteractionKind::Insult => 4,
+        SocialInteractionKind::Challenge => 5,
+        SocialInteractionKind::Apologize => 6,
+    };
+    // The target is part of the key: two contacts in the same tick must not
+    // collapse into one idempotent ID.
+    let mixed = mix_seed(
+        now.0,
+        "background_contact",
+        actor.0 ^ (target.0 << 20) ^ kind_code.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+    );
+    InteractionId(mixed | 1)
+}
+
+pub fn advance_background_social(
+    world: &mut WorldState,
+    context: &mut SimulationContext,
+    trace: &mut SimulationTrace,
+) -> BackgroundSocialReport {
+    let now = world.time.tick;
+    let due: Vec<SimId> = context
+        .background_events
+        .range(..=now)
+        .flat_map(|(_, sim_ids)| sim_ids.iter().copied())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut report = BackgroundSocialReport::default();
+    for sim_id in due {
+        report.due_events += 1;
+        if !world.sims.iter().any(|sim| sim.id == sim_id) {
+            report.skipped += 1;
+            continue;
+        }
+        if context
+            .activities
+            .get(&sim_id)
+            .is_some_and(|state| state.level != ActivityLevel::Background)
+        {
+            report.skipped += 1;
+            continue;
+        }
+        trace.push(TraceEvent {
+            tick: now,
+            name: "background_event_tick",
+            value: sim_id.0,
+        });
+        let Some(lot) = context.sim_lots.get(&sim_id).copied() else {
+            report.skipped += 1;
+            continue;
+        };
+        let mut candidates: Vec<SimId> = world
+            .sims
+            .iter()
+            .filter(|sim| sim.id != sim_id)
+            .filter(|sim| context.sim_lots.get(&sim.id) == Some(&lot))
+            .filter(|sim| {
+                context
+                    .lifecycle
+                    .records
+                    .get(&sim.id)
+                    .is_none_or(|record| record.death_tick.is_none())
+            })
+            .filter(|sim| {
+                // Historical Sims are archived and must not be contacted by
+                // background social passes (matrix: Historical social = none).
+                !context
+                    .activities
+                    .get(&sim.id)
+                    .is_some_and(|state| state.level == ActivityLevel::Historical)
+            })
+            .map(|sim| sim.id)
+            .collect();
+        candidates.sort_unstable();
+        if candidates.is_empty() {
+            report.skipped += 1;
+            continue;
+        }
+        let mut rng = event_rng(
+            context.seed.0,
+            BACKGROUND_SOCIAL_DOMAIN,
+            mix_seed(now.0, "target", sim_id.0),
+        );
+        let target = candidates[(rng.next_u64() as usize) % candidates.len()];
+        let kind = if rng.next_u64().is_multiple_of(4) {
+            SocialInteractionKind::Compliment
+        } else {
+            SocialInteractionKind::Greet
+        };
+        let interaction_id = background_interaction_id(now, sim_id, target, kind);
+        if context.applied_interactions.contains(&interaction_id) {
+            report.skipped += 1;
+            continue;
+        }
+        let request = SocialInteractionRequest {
+            interaction_id,
+            actor: sim_id,
+            target,
+            kind,
+            context: SocialContext {
+                tick: now,
+                lot_id: Some(lot),
+            },
+        };
+        match apply_social_interaction_streamed(
+            world,
+            context,
+            trace,
+            request,
+            BACKGROUND_SOCIAL_DOMAIN,
+            interaction_id.0,
+        ) {
+            Ok(outcome) => {
+                report.interactions += 1;
+                if outcome.conflict {
+                    report.conflicts += 1;
+                }
+                trace.push(TraceEvent {
+                    tick: now,
+                    name: "background_social_contact",
+                    value: interaction_id.0,
+                });
+            }
+            Err(_) => report.skipped += 1,
+        }
+    }
+    report
+}
+
+/// Scheduler adapter for the background social pass; the report is
+/// observability-only and the canonical effects remain in the context.
+pub fn advance_background_social_system(
+    world: &mut WorldState,
+    context: &mut SimulationContext,
+    trace: &mut SimulationTrace,
+) {
+    let _ = advance_background_social(world, context, trace);
 }
 
 fn social_deltas(

@@ -32,6 +32,7 @@ pub(crate) const BOOLEAN_FLAGS: &[&str] = &[
     "--relationship-risk",
     "--playable-session",
     "--m1-day",
+    "--society-activation",
 ];
 
 pub(crate) const USAGE: &str = "\
@@ -73,6 +74,8 @@ Flags:
   --relationship-risk              Relationship risk scenario.
   --playable-session               One game day through the app-owned playable session (shared with the GUI path).
   --m1-day                         M1 milestone acceptance: one playable game day with the M1 manifest and gate.
+  --society-activation             TASK-128 society activation/equivalence matrix (default 30 days; opt-in and heavy).
+  --society-activation-ticks <n>   Bounded society-activation matrix (debug suite); overrides the tick count.
   --help                           Print this help and exit.";
 
 /// Typed command-line validation failure; it is printed before the usage text.
@@ -127,6 +130,21 @@ pub(crate) fn validate_arguments(arguments: &[String]) -> Result<(), CliError> {
                 index += 2;
             }
             "--help" => index += 1,
+            "--society-activation-ticks" => {
+                let Some(value) = arguments.get(index + 1) else {
+                    return Err(CliError::MissingValue {
+                        flag: "--society-activation-ticks",
+                    });
+                };
+                if value.is_empty() || value.parse::<u64>().is_err() {
+                    return Err(CliError::InvalidValue {
+                        flag: "--society-activation-ticks",
+                        value: value.clone(),
+                        expected: "a positive tick count",
+                    });
+                }
+                index += 2;
+            }
             known if BOOLEAN_FLAGS.contains(&known) => index += 1,
             unknown => return Err(CliError::UnknownArgument(unknown.to_owned())),
         }

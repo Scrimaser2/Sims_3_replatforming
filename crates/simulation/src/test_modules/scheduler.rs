@@ -92,6 +92,10 @@ fn advance_to_fast_forwards_semantic_phases_and_rejects_backward_time() {
     let scheduler = Scheduler::default()
         .with_phase_system(SimulationPhase::Time, trace_tick)
         .with_phase_system(SimulationPhase::Actions, advance_action_queues)
+        .with_phase_system(
+            SimulationPhase::Background,
+            advance_background_social_system,
+        )
         .with_phase_system(SimulationPhase::Background, advance_activity_system);
 
     assert!(scheduler

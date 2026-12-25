@@ -307,12 +307,30 @@ pub fn advance_action_queues(
     let mut slots = ObjectSlotTable::from_world(world);
 
     for sim in &mut world.sims {
-        trace.record_action_entity_visit(
-            context
-                .activities
-                .get(&sim.id)
-                .map_or(ActivityLevel::Active, |state| state.level),
-        );
+        let level = context
+            .activities
+            .get(&sim.id)
+            .map_or(ActivityLevel::Active, |state| state.level);
+        // Visits are counted for every Sim (bounded scan) but execution is
+        // gated by the activity contract: Active every tick, NearBackground
+        // every 10th tick or on a due event, Background only on a due event,
+        // Historical never. Motives are synced only for Sims whose actions run
+        // (the Motives phase also syncs Active/due Sims lazily).
+        trace.record_action_entity_visit(level);
+        let process = match level {
+            ActivityLevel::Active => true,
+            ActivityLevel::NearBackground => {
+                time.tick
+                    .0
+                    .is_multiple_of(NEAR_BACKGROUND_ACTION_CADENCE_TICKS)
+                    || background_event_due(context, sim.id, time.tick)
+            }
+            ActivityLevel::Background => background_event_due(context, sim.id, time.tick),
+            ActivityLevel::Historical => false,
+        };
+        if !process {
+            continue;
+        }
         sim.needs.sync_all(time);
         let Some(action) = sim.actions.front_mut() else {
             continue;

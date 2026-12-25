@@ -72,6 +72,7 @@ pub fn build_m2_session(manifest: &M2WeekManifest) -> Result<GameSession, M2Erro
         }],
         starting_money: replatform_simulation::Money(manifest.starting_money),
         controlled: Some(0),
+        background_households: 0,
     };
     apply_new_game(&mut session, request).map_err(|error| M2Error::Setup(format!("{error:?}")))?;
     if manifest.disable_autonomous_career {

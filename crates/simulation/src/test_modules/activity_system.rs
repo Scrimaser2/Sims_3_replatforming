@@ -61,7 +61,7 @@ fn background_event_wakes_only_background_sim_and_historical_is_removed_from_sch
         Tick(5),
     ));
     world.time.tick = Tick(5);
-    advance_activity_system(&mut world, &mut context, &mut trace);
+    let _ = advance_background_social(&mut world, &mut context, &mut trace);
     assert!(trace
         .events()
         .any(|event| event.name == "background_event_tick"));
@@ -74,7 +74,15 @@ fn background_event_wakes_only_background_sim_and_historical_is_removed_from_sch
         ActivityLevel::Historical,
         ActivityTransitionReason::Scenario,
     ));
-    assert!(!context.activities.contains_key(&sim_id));
+    assert_eq!(context.activities[&sim_id].level, ActivityLevel::Historical);
+    assert!(!context
+        .due_activities
+        .values()
+        .any(|ids| ids.contains(&sim_id)));
+    assert!(!context
+        .background_events
+        .values()
+        .any(|ids| ids.contains(&sim_id)));
     assert!(!schedule_background_event(
         &world,
         &mut context,

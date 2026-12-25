@@ -5,6 +5,7 @@ pub mod aging_story;
 pub mod alpha_neighborhood;
 pub mod autonomous_century;
 pub mod autonomy_alpha;
+pub mod background;
 pub mod beta_autonomy;
 pub mod birth_residual_risk;
 pub mod birth_risk;
@@ -34,6 +35,8 @@ pub mod relationship_policy;
 pub mod remote_social;
 pub mod session;
 pub mod setup;
+pub mod society;
+pub mod society_activation;
 pub mod story_progression;
 
 pub use daily::{
@@ -267,6 +270,12 @@ mod mortality_risk_tests;
 #[cfg(test)]
 #[path = "test_modules/relationship_policy.rs"]
 mod relationship_policy_tests;
+#[cfg(test)]
+#[path = "test_modules/society_activation.rs"]
+mod society_activation_tests;
+#[cfg(test)]
+#[path = "test_modules/society.rs"]
+mod society_tests;
 #[cfg(test)]
 #[path = "test_modules/story_progression.rs"]
 mod story_progression_tests;

@@ -43,6 +43,9 @@ pub struct NewGameRequest {
     pub starting_money: Money,
     /// Index into `members`; defaults to the first member.
     pub controlled: Option<usize>,
+    /// Additional autonomous households (2 adult Sims each) created by setup.
+    /// Society/milestone harnesses set this; the default GUI path is zero.
+    pub background_households: u8,
 }
 
 impl NewGameRequest {
@@ -58,6 +61,8 @@ pub struct SetupOutcome {
     pub household: HouseholdId,
     pub controlled: SimId,
     pub members: Vec<SimId>,
+    /// Sims of the extra autonomous background households (not controlled).
+    pub background_members: Vec<SimId>,
 }
 
 /// Typed rejection of a setup request or of an owner transition it triggers.

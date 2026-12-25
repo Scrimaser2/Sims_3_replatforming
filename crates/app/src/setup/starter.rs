@@ -192,7 +192,17 @@ pub fn build_starter_world(
     context.population.policy = PopulationPolicy {
         max_active_sims: Some(usize::from(manifest.residential_lots) * MAX_SETUP_MEMBERS),
         max_households: Some(usize::from(manifest.residential_lots)),
-        known_lots: Some(district.lots.keys().copied().collect::<BTreeSet<_>>()),
+        // Known lots for population events are residential lots with a
+        // building; the public lot is not a valid household destination and
+        // must not be proposed by household policy (TASK-128 failure storm).
+        known_lots: Some(
+            district
+                .lots
+                .values()
+                .filter(|lot| lot.building_id.is_some())
+                .map(|lot| lot.id)
+                .collect::<BTreeSet<_>>(),
+        ),
         topology_epoch: Some(STARTER_TOPOLOGY_EPOCH),
         ..PopulationPolicy::default()
     };

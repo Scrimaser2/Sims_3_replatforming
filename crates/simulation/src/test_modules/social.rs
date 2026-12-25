@@ -594,3 +594,109 @@ fn social_validation_rejects_invalid_emotions_and_accepts_live_ones() {
         .insert(SimId(1), vec![emotion(EmotionKind::Joy, 10, 25, Some(45))]);
     assert_eq!(validate_social_state(&later_world, &live), Ok(()));
 }
+
+#[test]
+fn background_social_is_independent_of_global_rng_order() {
+    let (mut world, mut first, mut first_trace) = background_social_fixture();
+    let first_report = advance_background_social(&mut world, &mut first, &mut first_trace);
+    let key = RelationshipKey::new(SimId(1), SimId(2)).expect("pair");
+    let first_state = first.relationships.get(&key).copied();
+
+    let (mut world_second, mut second, mut second_trace) = background_social_fixture();
+    // Consume the global stream heavily before the contact: with a shared
+    // context RNG this would change the outcome; per-event streams must not.
+    for _ in 0..64 {
+        second.next_u64();
+    }
+    let second_report =
+        advance_background_social(&mut world_second, &mut second, &mut second_trace);
+    let second_state = second.relationships.get(&key).copied();
+
+    assert_eq!(first_report.interactions, 1);
+    assert_eq!(second_report.interactions, 1);
+    assert_eq!(first_state, second_state);
+    assert_eq!(first_trace.replay_hash(), second_trace.replay_hash());
+}
+
+#[test]
+fn background_social_contact_is_canonical_and_provenanced() {
+    let (mut world, mut context, mut trace) = background_social_fixture();
+    let report = advance_background_social(&mut world, &mut context, &mut trace);
+    assert_eq!(report.interactions, 1);
+
+    let provenance = trace
+        .events()
+        .find(|event| event.name == "background_social_contact")
+        .expect("background social provenance");
+    let interaction_id = InteractionId(provenance.value);
+    assert!(
+        context.applied_interactions.contains(&interaction_id),
+        "contact must be recorded through the canonical applied-interaction ledger"
+    );
+    let key = RelationshipKey::new(SimId(1), SimId(2)).expect("pair");
+    let relationship = *context
+        .relationships
+        .get(&key)
+        .expect("canonical relationship transition");
+    assert_eq!(relationship.interaction_count, 1);
+    assert_eq!(relationship.last_interaction, Some(Tick(0)));
+
+    // Replaying the same event key is idempotent: the canonical duplicate
+    // guard rejects it without a second relationship mutation.
+    let replay = advance_background_social(&mut world, &mut context, &mut trace);
+    assert_eq!(replay.interactions, 0);
+    assert_eq!(replay.skipped, 1);
+    assert_eq!(
+        context.relationships.get(&key).unwrap().interaction_count,
+        1
+    );
+}
+
+#[test]
+fn background_social_outcome_depends_on_context_seed() {
+    let states: std::collections::BTreeSet<(i16, i16, i16, i16)> = (0..24u64)
+        .map(|seed| {
+            let (mut world, mut context, mut trace) = background_social_fixture_with_seed(seed);
+            advance_background_social(&mut world, &mut context, &mut trace);
+            let relationship = context
+                .relationships
+                .get(&RelationshipKey::new(SimId(1), SimId(2)).expect("pair"))
+                .copied()
+                .expect("relationship");
+            (
+                relationship.affinity,
+                relationship.trust,
+                relationship.respect,
+                relationship.tension,
+            )
+        })
+        .collect();
+    assert!(
+        states.len() > 1,
+        "per-event streams must make background outcomes seed-dependent: {states:?}"
+    );
+}
+
+fn background_social_fixture() -> (WorldState, SimulationContext, SimulationTrace) {
+    background_social_fixture_with_seed(42)
+}
+
+fn background_social_fixture_with_seed(
+    seed: u64,
+) -> (WorldState, SimulationContext, SimulationTrace) {
+    let mut world = social_world();
+    let mut context = SimulationContext::new(SimulationSeed(seed));
+    let trace = SimulationTrace::default();
+    for sim in &mut world.sims {
+        context.sim_lots.insert(sim.id, LotId(1));
+        context.activities.insert(
+            sim.id,
+            ActivityState {
+                level: ActivityLevel::Background,
+                next_due_tick: None,
+            },
+        );
+    }
+    schedule_background_event(&world, &mut context, SimId(1), Tick(0));
+    (world, context, trace)
+}
